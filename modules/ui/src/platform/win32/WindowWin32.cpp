@@ -505,6 +505,10 @@ public:
     // Revoke the OLE target before the window disappears; the wrapper owns the OLE lifetime.
     mDropTarget.reset();
     mSurface.reset();
+    if (mHdc != nullptr) {
+      ReleaseDC(mHwnd, mHdc);
+      mHdc = nullptr;
+    }
     if (mHwnd != nullptr) {
       SetWindowLongPtrW(mHwnd, GWLP_USERDATA, 0);
       DestroyWindow(mHwnd);
@@ -1514,6 +1518,12 @@ private:
     graphics::gpu::WindowSurface::Configuration configuration;
   configuration.hdrOutput = mOptions.hdrOutput;
     configuration.nativeWindow = mHwnd;
+    // The WGL backend needs the window's device context as well as its HWND. Without it the
+    // OpenGL platform reports InvalidArgument and a Vulkan-less build cannot create a native window.
+    if (mHdc == nullptr) {
+      mHdc = GetDC(mHwnd);
+    }
+    configuration.nativeDisplay = mHdc;
     configuration.width = static_cast<uint32_t>(mWidth);
     configuration.height = static_cast<uint32_t>(mHeight);
     configuration.sampleCount = 1;
@@ -2087,6 +2097,7 @@ private:
   Window::Options mOptions;
   backend::Device* mSharedDevice = nullptr;
   HWND mHwnd = nullptr;
+  HDC mHdc = nullptr;
   bool mComInitialized = false;
   bool mOwnsComApartment = false;
   /** Built by Window so the bridge never walks the layer tree itself; called on the UI thread. */
