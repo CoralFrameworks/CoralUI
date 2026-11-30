@@ -51,6 +51,8 @@ struct FlatSnapshot {
     bool selected = false;
     bool editable = false;
     bool enabled = true;
+    bool dragging = false;
+    AccessibilityLiveRegion liveRegion = AccessibilityLiveRegion::Off;
     std::optional<AccessibleRange> range;
     std::optional<AccessibleScroll> scroll;
     std::optional<AccessibleGrid> grid;
@@ -78,6 +80,8 @@ void flattenInto(FlatSnapshot& flat, const AccessibilityNode& node, const int pa
   entry.focusable = node.focusable;
   entry.selected = node.selected;
   entry.editable = node.editable;
+  entry.dragging = node.dragging;
+  entry.liveRegion = node.liveRegion;
   entry.enabled = node.enabled;
   entry.range = node.range;
   entry.scroll = node.scroll;
@@ -114,6 +118,11 @@ constexpr PROPERTYID kIsGridItemPatternAvailablePropertyId = 30029;
 constexpr PROPERTYID kIsGridPatternAvailablePropertyId = 30030;
 constexpr PROPERTYID kIsRangeValuePatternAvailablePropertyId = 30033;
 constexpr PROPERTYID kIsTextPatternAvailablePropertyId = 30040;
+constexpr PROPERTYID kIsExpandCollapsePatternAvailablePropertyId = 30028;
+constexpr PROPERTYID kIsWindowPatternAvailablePropertyId = 30044;
+constexpr PROPERTYID kIsTransformPatternAvailablePropertyId = 30042;
+constexpr PROPERTYID kIsDropTargetPatternAvailablePropertyId = 30141;
+constexpr PROPERTYID kIsDragPatternAvailablePropertyId = 30137;
 constexpr PROPERTYID kIsScrollPatternAvailablePropertyId = 30034;CONTROLTYPEID controlTypeFor(const AccessibilityRole role) {
   switch (role) {
     case AccessibilityRole::Button: return UIA_ButtonControlTypeId;
@@ -640,6 +649,308 @@ class UiaToggle final : public IToggleProvider {
   int mIndex = 0;
 };
 
+/** The Drag pattern for custom controls that opt into being a drag source. */
+class UiaDrag final : public IDragProvider {
+ public:
+  UiaDrag(const bool grabbed, IRawElementProviderSimple* item)
+      : mGrabbed(grabbed), mItem(item) {
+    if (mItem != nullptr) mItem->AddRef();
+  }
+  ~UiaDrag() {
+    if (mItem != nullptr) mItem->Release();
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDragProvider)) {
+      *out = static_cast<IDragProvider*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++mRefCount; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = --mRefCount;
+    if (count == 0) delete this;
+    return count;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsGrabbed(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = mGrabbed ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_DropEffect(BSTR* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = SysAllocString(L"None");
+    return *out != nullptr ? S_OK : E_OUTOFMEMORY;
+  }
+  HRESULT STDMETHODCALLTYPE get_DropEffects(SAFEARRAY** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = SafeArrayCreateVector(VT_BSTR, 0, 3);
+    if (*out == nullptr) return E_OUTOFMEMORY;
+    const wchar_t* effects[] = { L"Copy", L"Move", L"Link" };
+    for (LONG index = 0; index < 3; ++index) {
+      BSTR value = SysAllocString(effects[index]);
+      if (value == nullptr || FAILED(SafeArrayPutElement(*out, &index, value))) {
+        if (value != nullptr) SysFreeString(value);
+        SafeArrayDestroy(*out);
+        *out = nullptr;
+        return E_OUTOFMEMORY;
+      }
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetGrabbedItems(SAFEARRAY** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    const LONG count = mGrabbed && mItem != nullptr ? 1 : 0;
+    *out = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(count));
+    if (*out == nullptr) return E_OUTOFMEMORY;
+    if (count == 1) {
+      mItem->AddRef();
+      LONG index = 0;
+      if (FAILED(SafeArrayPutElement(*out, &index, static_cast<IUnknown*>(mItem)))) {
+        mItem->Release();
+        SafeArrayDestroy(*out);
+        *out = nullptr;
+        return E_OUTOFMEMORY;
+      }
+    }
+    return S_OK;
+  }
+
+ private:
+  std::atomic<ULONG> mRefCount{ 1 };
+  bool mGrabbed = false;
+  IRawElementProviderSimple* mItem = nullptr;
+};
+/** The DropTarget pattern for controls that accept external payloads. */
+class UiaDropTarget final : public IDropTargetProvider {
+ public:
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDropTargetProvider)) {
+      *out = static_cast<IDropTargetProvider*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++mRefCount; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = --mRefCount;
+    if (count == 0) delete this;
+    return count;
+  }
+  HRESULT STDMETHODCALLTYPE get_DropTargetEffect(BSTR* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = SysAllocString(L"Copy");
+    return *out != nullptr ? S_OK : E_OUTOFMEMORY;
+  }
+  HRESULT STDMETHODCALLTYPE get_DropTargetEffects(SAFEARRAY** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = SafeArrayCreateVector(VT_BSTR, 0, 3);
+    if (*out == nullptr) return E_OUTOFMEMORY;
+    const wchar_t* effects[] = { L"Copy", L"Move", L"Link" };
+    for (LONG index = 0; index < 3; ++index) {
+      BSTR value = SysAllocString(effects[index]);
+      if (value == nullptr || FAILED(SafeArrayPutElement(*out, &index, value))) {
+        if (value != nullptr) SysFreeString(value);
+        SafeArrayDestroy(*out);
+        *out = nullptr;
+        return E_OUTOFMEMORY;
+      }
+    }
+    return S_OK;
+  }
+
+ private:
+  std::atomic<ULONG> mRefCount{ 1 };
+};
+/** The Transform pattern for the top-level window; move/resize are physical screen coordinates. */
+class UiaTransform final : public ITransformProvider {
+ public:
+  explicit UiaTransform(const HWND hwnd) : mHwnd(hwnd) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(ITransformProvider)) {
+      *out = static_cast<ITransformProvider*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++mRefCount; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = --mRefCount;
+    if (count == 0) delete this;
+    return count;
+  }
+  HRESULT STDMETHODCALLTYPE Move(const double x, const double y) override {
+    if (mHwnd == nullptr) return UIA_E_ELEMENTNOTAVAILABLE;
+    SetWindowPos(mHwnd, nullptr, static_cast<int>(std::lround(x)),
+      static_cast<int>(std::lround(y)), 0, 0,
+      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Resize(const double width, const double height) override {
+    if (mHwnd == nullptr) return UIA_E_ELEMENTNOTAVAILABLE;
+    SetWindowPos(mHwnd, nullptr, 0, 0, static_cast<int>(std::lround(width)),
+      static_cast<int>(std::lround(height)), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Rotate(const double degrees) override {
+    (void)degrees;
+    return UIA_E_NOTSUPPORTED;
+  }
+  HRESULT STDMETHODCALLTYPE get_CanMove(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = mHwnd != nullptr ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_CanResize(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = mHwnd != nullptr ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_CanRotate(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = FALSE;
+    return S_OK;
+  }
+
+ private:
+  std::atomic<ULONG> mRefCount{ 1 };
+  HWND mHwnd = nullptr;
+};
+/** The Window pattern for the top-level accessibility root. */
+class UiaWindow final : public IWindowProvider {
+ public:
+  UiaWindow(std::shared_ptr<const FlatSnapshot> snapshot, const int index, const HWND hwnd)
+      : mSnapshot(std::move(snapshot)), mIndex(index), mHwnd(hwnd) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IWindowProvider)) {
+      *out = static_cast<IWindowProvider*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++mRefCount; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = --mRefCount;
+    if (count == 0) delete this;
+    return count;
+  }
+  HRESULT STDMETHODCALLTYPE SetVisualState(WindowVisualState state) override {
+    if (mHwnd == nullptr) return UIA_E_ELEMENTNOTAVAILABLE;
+    ShowWindow(mHwnd, state == WindowVisualState_Maximized ? SW_MAXIMIZE
+      : (state == WindowVisualState_Minimized ? SW_MINIMIZE : SW_RESTORE));
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Close() override {
+    if (mHwnd == nullptr) return UIA_E_ELEMENTNOTAVAILABLE;
+    PostMessageW(mHwnd, WM_CLOSE, 0, 0);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE WaitForInputIdle(const int milliseconds, BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    if (mHwnd == nullptr) return UIA_E_ELEMENTNOTAVAILABLE;
+    const UINT timeout = milliseconds > 0 ? static_cast<UINT>(milliseconds) : 1000;
+    DWORD_PTR result = 0;
+    *out = SendMessageTimeoutW(mHwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, timeout, &result) != 0
+      ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_CanMaximize(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = (GetWindowLongPtrW(mHwnd, GWL_STYLE) & WS_MAXIMIZEBOX) != 0 ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_CanMinimize(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = (GetWindowLongPtrW(mHwnd, GWL_STYLE) & WS_MINIMIZEBOX) != 0 ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsModal(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_WindowVisualState(WindowVisualState* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = IsZoomed(mHwnd) ? WindowVisualState_Maximized
+      : (IsIconic(mHwnd) ? WindowVisualState_Minimized : WindowVisualState_Normal);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_WindowInteractionState(WindowInteractionState* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = WindowInteractionState_ReadyForUserInteraction;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsTopmost(BOOL* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = (GetWindowLongPtrW(mHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 ? TRUE : FALSE;
+    return S_OK;
+  }
+
+ private:
+  std::atomic<ULONG> mRefCount{ 1 };
+  std::shared_ptr<const FlatSnapshot> mSnapshot;
+  int mIndex = 0;
+  HWND mHwnd = nullptr;
+};
+/** The ExpandCollapse pattern: a disclosure control reports and toggles its expansion state. */
+class UiaExpandCollapse final : public IExpandCollapseProvider {
+ public:
+  UiaExpandCollapse(std::shared_ptr<const FlatSnapshot> snapshot, const int index)
+      : mSnapshot(std::move(snapshot)), mIndex(index) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IExpandCollapseProvider)) {
+      *out = static_cast<IExpandCollapseProvider*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++mRefCount; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = --mRefCount;
+    if (count == 0) delete this;
+    return count;
+  }
+  HRESULT STDMETHODCALLTYPE Expand() override {
+    if (mSnapshot->nodes[mIndex].value == "Expanded") return S_OK;
+    return toggle();
+  }
+  HRESULT STDMETHODCALLTYPE Collapse() override {
+    if (mSnapshot->nodes[mIndex].value != "Expanded") return S_OK;
+    return toggle();
+  }
+  HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState* out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = mSnapshot->nodes[mIndex].value == "Expanded"
+      ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+    return S_OK;
+  }
+
+ private:
+  HRESULT toggle() {
+    if (!mSnapshot->invoker) return UIA_E_NOTSUPPORTED;
+    return mSnapshot->invoker(mSnapshot->nodes[mIndex].path, AccessibilityAction::Expand,
+      std::string_view{}) ? S_OK : E_FAIL;
+  }
+
+  std::atomic<ULONG> mRefCount{ 1 };
+  std::shared_ptr<const FlatSnapshot> mSnapshot;
+  int mIndex = 0;
+};
 /** The Value pattern: a text field value can be read and replaced. */
 class UiaValue final : public IValueProvider {
  public:
@@ -954,6 +1265,22 @@ class UiaElement final : public IRawElementProviderSimple,
     } else if (patternId == UIA_TogglePatternId &&
         hasAccessibilityPattern(patterns, AccessibilityPattern::Toggle)) {
       *out = static_cast<IUnknown*>(new UiaToggle(mSnapshot, mIndex));
+    } else if (patternId == UIA_ExpandCollapsePatternId &&
+        hasAccessibilityPattern(patterns, AccessibilityPattern::ExpandCollapse)) {
+      *out = static_cast<IUnknown*>(new UiaExpandCollapse(mSnapshot, mIndex));
+    } else if (patternId == UIA_WindowPatternId &&
+        hasAccessibilityPattern(patterns, AccessibilityPattern::Window)) {
+      *out = static_cast<IUnknown*>(new UiaWindow(mSnapshot, mIndex, mHwnd));
+    } else if (patternId == UIA_TransformPatternId &&
+        hasAccessibilityPattern(patterns, AccessibilityPattern::Transform)) {
+      *out = static_cast<IUnknown*>(new UiaTransform(mHwnd));
+    } else if (patternId == UIA_DropTargetPatternId &&
+        hasAccessibilityPattern(patterns, AccessibilityPattern::DropTarget)) {
+      *out = static_cast<IUnknown*>(new UiaDropTarget());
+    } else if (patternId == UIA_DragPatternId &&
+        hasAccessibilityPattern(patterns, AccessibilityPattern::Drag)) {
+      *out = static_cast<IUnknown*>(new UiaDrag(currentNode().dragging,
+        static_cast<IRawElementProviderSimple*>(this)));
     } else if (patternId == UIA_ValuePatternId &&
         hasAccessibilityPattern(patterns, AccessibilityPattern::Value)) {
       *out = static_cast<IUnknown*>(new UiaValue(mSnapshot, mIndex));
@@ -1023,6 +1350,46 @@ class UiaElement final : public IRawElementProviderSimple,
     if (propertyId == kIsSelectionItemPatternAvailablePropertyId) {
       out->vt = VT_BOOL;
       out->boolVal = hasAccessibilityPattern(node.patterns, AccessibilityPattern::SelectionItem)
+        ? VARIANT_TRUE : VARIANT_FALSE;
+      return S_OK;
+    }
+    if (propertyId == UIA_LiveSettingPropertyId) {
+      out->vt = VT_I4;
+      switch (node.liveRegion) {
+        case AccessibilityLiveRegion::Polite: out->lVal = 1; break;
+        case AccessibilityLiveRegion::Assertive: out->lVal = 2; break;
+        case AccessibilityLiveRegion::Off:
+        default: out->lVal = 0; break;
+      }
+      return S_OK;
+    }
+    if (propertyId == kIsDragPatternAvailablePropertyId) {
+      out->vt = VT_BOOL;
+      out->boolVal = hasAccessibilityPattern(node.patterns, AccessibilityPattern::Drag)
+        ? VARIANT_TRUE : VARIANT_FALSE;
+      return S_OK;
+    }
+    if (propertyId == kIsDropTargetPatternAvailablePropertyId) {
+      out->vt = VT_BOOL;
+      out->boolVal = hasAccessibilityPattern(node.patterns, AccessibilityPattern::DropTarget)
+        ? VARIANT_TRUE : VARIANT_FALSE;
+      return S_OK;
+    }
+    if (propertyId == kIsTransformPatternAvailablePropertyId) {
+      out->vt = VT_BOOL;
+      out->boolVal = hasAccessibilityPattern(node.patterns, AccessibilityPattern::Transform)
+        ? VARIANT_TRUE : VARIANT_FALSE;
+      return S_OK;
+    }
+    if (propertyId == kIsWindowPatternAvailablePropertyId) {
+      out->vt = VT_BOOL;
+      out->boolVal = hasAccessibilityPattern(node.patterns, AccessibilityPattern::Window)
+        ? VARIANT_TRUE : VARIANT_FALSE;
+      return S_OK;
+    }
+    if (propertyId == kIsExpandCollapsePatternAvailablePropertyId) {
+      out->vt = VT_BOOL;
+      out->boolVal = hasAccessibilityPattern(node.patterns, AccessibilityPattern::ExpandCollapse)
         ? VARIANT_TRUE : VARIANT_FALSE;
       return S_OK;
     }

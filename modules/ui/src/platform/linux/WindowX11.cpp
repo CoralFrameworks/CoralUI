@@ -15,6 +15,7 @@
  */
 
 #include "../../WindowPlatform.h"
+#include <ui/platform/linux/LinuxWindowExtension.h>
 #if defined(CORAL_UI_HAS_ATSPI)
 #include "AtspiBridge.h"
 #endif
@@ -314,6 +315,10 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   [[nodiscard]] Window::NativePlatform kind() const override {
     return Window::NativePlatform::X11;
   }
+  std::unique_ptr<platform::WindowExtension> createExtension(Window& window) override {
+    return std::make_unique<linux_platform::LinuxWindowExtension>(window);
+  }
+
   [[nodiscard]] bool headless() const override {
     return false;
   }
@@ -494,6 +499,13 @@ class X11Platform final : public WindowPlatform, public ImeHost {
 #else
     (void)path;
     (void)event;
+#endif
+  }
+  void announceAccessibility(const std::string_view message) override {
+#if defined(CORAL_UI_HAS_ATSPI)
+    if (mAccessibility) mAccessibility->announce(message);
+#else
+    (void)message;
 #endif
   }
 

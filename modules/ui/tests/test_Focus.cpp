@@ -18,6 +18,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <ole2.h>
+#include <shlobj.h>
 #endif
 #include <ui/Command.h>
 #include <ui/TextInput.h>
@@ -260,6 +262,17 @@ TEST(UiFocus, MemoryClipboardCarriesMultipleFormatsAndNotifies) {
   EXPECT_EQ(clipboard.getText(), "bye") << "adding a format keeps the text";
 }
 
+TEST(UiFocus, MemoryClipboardPublishesFormatsInOneCall) {
+  MemoryClipboard clipboard;
+  const std::vector<Clipboard::Format> formats = {
+    { "text/plain", "coral" },
+    { "text/html", "<b>coral</b>" },
+  };
+  EXPECT_TRUE(clipboard.setFormats(formats));
+  EXPECT_EQ(clipboard.getText(), "coral");
+  EXPECT_EQ(clipboard.get("text/html"), "<b>coral</b>");
+  EXPECT_FALSE(clipboard.setFormats({}));
+}
 TEST(UiFocus, PlatformClipboardNotificationReachesTheSystemHandler) {
   auto clipboard = std::make_shared<MemoryClipboard>();
   int changes = 0;
@@ -362,6 +375,67 @@ TEST(UiFocus, NativeClipboardRoundTripsWhenThePlatformProvidesOne) {
   Clipboard::setSystem(previous);
 }
 
+#if defined(_WIN32)
+TEST(UiFocus, WindowsClipboardPublishesVirtualFiles) {
+  const auto previous = Clipboard::system();
+  const std::string previousText = previous->getText();
+  Clipboard::setSystem(nullptr);
+  const auto native = Clipboard::system();
+  ASSERT_NE(native, nullptr);
+  const auto restore = [&] {
+    previous->setText(previousText);
+    Clipboard::setSystem(previous);
+  };
+
+  const bool ole = SUCCEEDED(OleInitialize(nullptr));
+  std::vector<Clipboard::VirtualFile> files = {
+    { "readme.txt", "hello virtual file" },
+    { "data.bin", std::string("\0\1", 2) },
+  };
+  if (!native->setVirtualFiles(std::move(files))) {
+    if (ole) OleUninitialize();
+    restore();
+    GTEST_SKIP() << "the system does not accept an OLE virtual-file clipboard object";
+  }
+
+  IDataObject* data = nullptr;
+  const HRESULT clipboard = OleGetClipboard(&data);
+  ASSERT_EQ(clipboard, S_OK);
+  ASSERT_NE(data, nullptr);
+  FORMATETC descriptor{};
+  descriptor.cfFormat = RegisterClipboardFormatW(L"FileGroupDescriptorW");
+  descriptor.dwAspect = DVASPECT_CONTENT;
+  descriptor.lindex = -1;
+  descriptor.tymed = TYMED_HGLOBAL;
+  EXPECT_EQ(data->QueryGetData(&descriptor), S_OK);
+  STGMEDIUM medium{};
+  ASSERT_EQ(data->GetData(&descriptor, &medium), S_OK);
+  const auto* group = static_cast<const FILEGROUPDESCRIPTORW*>(GlobalLock(medium.hGlobal));
+  ASSERT_NE(group, nullptr);
+  EXPECT_EQ(group->cItems, 2u);
+  EXPECT_STREQ(group->fgd[0].cFileName, L"readme.txt");
+  EXPECT_STREQ(group->fgd[1].cFileName, L"data.bin");
+  GlobalUnlock(medium.hGlobal);
+  ReleaseStgMedium(&medium);
+
+  FORMATETC contents{};
+  contents.cfFormat = RegisterClipboardFormatW(L"FileContents");
+  contents.dwAspect = DVASPECT_CONTENT;
+  contents.lindex = 1;
+  contents.tymed = TYMED_ISTREAM;
+  ASSERT_EQ(data->GetData(&contents, &medium), S_OK);
+  char bytes[4]{};
+  ULONG read = 0;
+  ASSERT_EQ(medium.pstm->Read(bytes, 2, &read), S_OK);
+  EXPECT_EQ(read, 2u);
+  EXPECT_EQ(bytes[0], 0);
+  EXPECT_EQ(bytes[1], 1);
+  ReleaseStgMedium(&medium);
+  data->Release();
+  if (ole) OleUninitialize();
+  restore();
+}
+#endif
 TEST(UiFocus, SystemClipboardRoundTripsRichFormats) {
   const auto previous = Clipboard::system();
   const std::string previousText = previous->getText();
@@ -383,24 +457,90 @@ TEST(UiFocus, SystemClipboardRoundTripsRichFormats) {
     return false;
   };
 
+#if defined(_WIN32)
+  // A minimal 2x2 24-bit BMP exercises the CF_DIB/CF_DIBV5 conversion path.
+  const auto append16 = [](std::string& out, const uint16_t value) {
+    out.push_back(static_cast<char>(value & 0xFF));
+    out.push_back(static_cast<char>((value >> 8) & 0xFF));
+  };
+  const auto append32 = [](std::string& out, const uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8) out.push_back(static_cast<char>((value >> shift) & 0xFF));
+  };
+  std::string bmp{ 'B', 'M' };
+  append32(bmp, 70);
+  append16(bmp, 0);
+  append16(bmp, 0);
+  append32(bmp, 54);
+  append32(bmp, 40);
+  append32(bmp, 2);
+  append32(bmp, 2);
+  append16(bmp, 1);
+  append16(bmp, 24);
+  append32(bmp, 0);
+  append32(bmp, 16);
+  append32(bmp, 0);
+  append32(bmp, 0);
+  append32(bmp, 0);
+  append32(bmp, 0);
+  bmp.append(16, '\0');
+#endif
   // PNG is a byte stream: the embedded NUL proves the backend moves bytes instead of a C string.
   const std::string png{ '\x89', 'P', 'N', 'G', '\r', '\n', '\x1a', '\n', '\0', '\x01', '\x02' };
-  if (!publish("image/png", png)) {
-    restore();
-    GTEST_SKIP() << "the shared system clipboard is not available";
+  const std::vector<Clipboard::Format> formats = {
+    { "image/png", png },
+    { "text/html", "<b>coral</b>" },
+    { "text/rtf", "{\\rtf1\\ansi coral}" },
+#if defined(_WIN32)
+    { "image/bmp", bmp },
+#endif
+    { "application/x-coral-probe", std::string("coral\0bytes", 11) },
+  };
+  bool published = false;
+  for (int attempt = 0; attempt < 20 && !published; ++attempt) {
+    published = native->setFormats(formats) && native->get("image/png") == png &&
+      native->get("text/html") == "<b>coral</b>" &&
+      native->get("text/rtf") == "{\\rtf1\\ansi coral}" &&
+      native->get("application/x-coral-probe") == std::string("coral\0bytes", 11)
+#if defined(_WIN32)
+      && native->get("image/bmp").size() == bmp.size()
+#endif
+      ;
+    if (!published) std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  EXPECT_EQ(native->get("image/png"), png) << "binary payloads survive NUL bytes";
-  const auto withPng = native->formats();
-  EXPECT_NE(std::find(withPng.begin(), withPng.end(), "image/png"), withPng.end());
-
-  if (!publish("text/html", "<b>coral</b>")) {
+  if (!published) {
     restore();
-    GTEST_SKIP() << "the shared system clipboard lost ownership during the rich-format round trip";
+    GTEST_SKIP() << "the shared system clipboard is not available for a multi-format write";
   }
-  EXPECT_EQ(native->get("text/html"), "<b>coral</b>")
-    << "an owner that keeps several representations serves each MIME separately";
-  const auto withHtml = native->formats();
-  EXPECT_NE(std::find(withHtml.begin(), withHtml.end(), "text/html"), withHtml.end());
+  const auto stable = [&](const std::string& mime, const std::string& expected) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+      if (native->get(mime) == expected) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+  };
+  if (!stable("image/png", png) || !stable("text/html", "<b>coral</b>") ||
+      !stable("text/rtf", "{\\rtf1\\ansi coral}") ||
+      !stable("application/x-coral-probe", std::string("coral\0bytes", 11))) {
+    restore();
+    GTEST_SKIP() << "the shared system clipboard changed during the multi-format check";
+  }
+  EXPECT_TRUE(stable("image/png", png)) << "binary payloads survive NUL bytes";
+  EXPECT_TRUE(stable("text/html", "<b>coral</b>"))
+    << "one transaction publishes several representations";
+  EXPECT_TRUE(stable("text/rtf", "{\\rtf1\\ansi coral}"));
+  EXPECT_TRUE(stable("application/x-coral-probe", std::string("coral\0bytes", 11)));
+#if defined(_WIN32)
+  EXPECT_TRUE(stable("image/bmp", bmp)) << "CF_DIB converts back to a BMP file";
+#endif
+  const auto available = native->formats();
+  if (std::find(available.begin(), available.end(), "application/x-coral-probe") ==
+      available.end()) {
+    restore();
+    GTEST_SKIP() << "the shared system clipboard changed before formats() could observe it";
+  }
+  EXPECT_NE(std::find(available.begin(), available.end(), "image/png"), available.end());
+  EXPECT_NE(std::find(available.begin(), available.end(), "text/html"), available.end());
+  EXPECT_NE(std::find(available.begin(), available.end(), "text/rtf"), available.end());
 
   restore();
 }

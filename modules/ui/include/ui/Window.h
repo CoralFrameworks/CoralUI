@@ -26,6 +26,7 @@
 #include <ui/RendererCapabilities.h>
 #include <ui/Overlay.h>
 #include <ui/SystemAppearance.h>
+#include <ui/platform/WindowExtension.h>
 #include <ui/Theme.h>
 #include <ui/Undo.h>
 #include <ui/WindowChrome.h>
@@ -228,6 +229,17 @@ struct FrameStatistics {
  * The window and its layers are thread-affine: create, render and destroy them on one thread. The
  * platform message loop also runs there, so no lock is needed around the tree.
  */
+namespace win32 {
+class Win32WindowExtension;
+}
+namespace linux_platform {
+class LinuxWindowExtension;
+}
+
+namespace cocoa {
+class CocoaWindowExtension;
+}
+
 class Window final : public Renderer {
   friend class Application;
  public:
@@ -260,6 +272,8 @@ class Window final : public Renderer {
     bool separator = false;
     bool enabled = true;
     bool checked = false;
+    /** Optional accelerator, for example "Ctrl+S" or "F5". */
+    std::string shortcut;
     std::vector<NativeMenuItem> children;
   };
 
@@ -314,6 +328,21 @@ class Window final : public Renderer {
     Disallowed,
   };
 
+  /** Windows backdrop material; other platforms ignore it. */
+  /** OS power/session transitions a native window reports. */
+  enum class PowerEvent : uint8_t {
+    Suspend,
+    Resume,
+    SessionLock,
+    SessionUnlock,
+    DisplayChange,
+  };
+  using PowerEventHandler = std::function<void(PowerEvent)>;
+  enum class Backdrop : uint8_t {
+    None,
+    Mica,
+    Acrylic,
+  };
   struct Options {
     /**
      * Initial client size.
@@ -330,6 +359,11 @@ class Window final : public Renderer {
     std::string appId = "coral-ui";
     /** Render into an offscreen surface and never create a native window. */
     bool headless = false;
+    /**
+     * Opt into the platform text-services backend (Windows TSF). The default IMM32/IME path remains
+     * active on Windows; TSF is an opt-in client while composition integration is completed.
+     */
+    bool textServices = false;
     /**
      * Force a pure CPU raster frame sink. `Auto` uses the platform GPU path; `Raster` creates a
      * headless bitmap-backed window with no device at all.
@@ -384,6 +418,9 @@ class Window final : public Renderer {
      * Hdr10Pq; an explicit non-Srgb value wins.
      */
     OutputColorSpace outputColorSpace = OutputColorSpace::Srgb;
+
+    /** Windows: DWM backdrop material for a system-framed window. */
+    Backdrop backdrop = Backdrop::None;
 
     /**
      * An existing renderer device to share with this window, or null to create one.
@@ -503,6 +540,8 @@ class Window final : public Renderer {
   /** Moves the native window's top-left to screen coordinates (@p x, @p y), in device pixels. */
   void setPosition(int x, int y);
 
+  /** Loads a native window icon from an image file; empty removes it. */
+  void setIcon(std::string_view path);
   /** Sets the native minimum client size; 0 disables that axis. Already-clamped by the platform. */
   void setMinimumSize(int width, int height);
   [[nodiscard]] int minimumWidth() const noexcept;
@@ -610,6 +649,22 @@ class Window final : public Renderer {
 
   /** Sets the Dock tile badge (macOS only); empty clears it. */
   void setDockBadge(std::string_view text);
+  /** Windows taskbar progress presentation for a long-running operation. */
+  enum class TaskbarProgressState : uint8_t {
+    None,
+    Normal,
+    Indeterminate,
+    Paused,
+    Error,
+  };
+
+  /** One taskbar thumbnail-toolbar button. iconPath must name a file loadable by the platform. */
+  struct TaskbarThumbnailButton {
+    uint32_t id = 0;
+    std::string tooltip;
+    std::string iconPath;
+  };
+
   /** Requests Dock user attention (macOS only). */
   void requestUserAttention(bool critical = false);
   /** Called with the item id when a toolbar item is clicked. */
@@ -631,12 +686,6 @@ class Window final : public Renderer {
    */
   void setSafeAreaChangedHandler(std::function<void(Insets)> handler);
 
-  /**
-   * Shows a native NSMenu at a logical window position. The handler receives the selected item id.
-   * Empty items, or a platform without native menus, is a no-op.
-   */
-  void showNativeContextMenu(std::vector<NativeMenuItem> items, Point position,
-    std::function<void(std::string_view)> handler);
   /** Replaces the native sidebar rows (macOS `NSSplitViewController`); empty removes the sidebar. */
   void setSidebarItems(std::vector<SidebarItem> items);
   void setSidebarVisible(bool visible);
@@ -872,6 +921,30 @@ class Window final : public Renderer {
    * always `width() / uiScale()`; callers must not assume the requested value was preserved.
    */
   bool resize(int width, int height);
+
+  /**
+   * The platform extension for the current backend, or null when it exposes no optional capabilities.
+   *
+   * Use `extension<T>()` with a `coral::ui::platform` capability interface to test and use a specific
+   * platform feature without adding more methods to Window.
+   */
+  [[nodiscard]] platform::WindowExtension* platformExtension() noexcept;
+  [[nodiscard]] const platform::WindowExtension* platformExtension() const noexcept;
+
+  /** Returns this backend's implementation of @p T, or null when the capability is unavailable. */
+  /** True when this backend implements capability @p T. */
+  template <class T>
+  [[nodiscard]] bool supports() const noexcept {
+    return extension<T>() != nullptr;
+  }
+  template <class T>
+  [[nodiscard]] T* extension() noexcept {
+    return dynamic_cast<T*>(platformExtension());
+  }
+  template <class T>
+  [[nodiscard]] const T* extension() const noexcept {
+    return dynamic_cast<const T*>(platformExtension());
+  }
 
   /** The native window handle (HWND/X11 Window/wl_surface), or null for headless. */
   [[nodiscard]] void* nativeHandle() const noexcept;
@@ -1116,6 +1189,31 @@ class Window final : public Renderer {
    * that hands the result to the tree and asks for a frame, so both paths share it.
    */
   void applyResolvedTheme(std::shared_ptr<const Theme> theme);
+
+  friend class win32::Win32WindowExtension;
+  friend class cocoa::CocoaWindowExtension;
+  friend class linux_platform::LinuxWindowExtension;
+
+  // Platform-specific operations live behind WindowExtension interfaces. These private methods are
+  // the compatibility implementation used by the platform extension classes.
+  void setBackdrop(Backdrop backdrop);
+  void setTaskbarProgress(TaskbarProgressState state, float value = 0.0f);
+  void clearTaskbarProgress();
+  void setTaskbarOverlayIcon(std::string_view path, std::string_view description = {});
+  void clearTaskbarOverlayIcon();
+  void setTaskbarThumbnailButtons(std::vector<TaskbarThumbnailButton> buttons,
+    std::function<void(uint32_t)> handler = {});
+  void clearTaskbarThumbnailButtons();
+  void setPowerEventHandler(PowerEventHandler handler);
+  void showNativeContextMenu(std::vector<NativeMenuItem> items, Point position,
+    std::function<void(std::string_view)> handler);
+  void setNativeMenuBar(std::vector<NativeMenuItem> items,
+    std::function<void(std::string_view)> handler = {});
+  void clearNativeMenuBar();
+  void announceAccessibility(std::string_view message);
+  [[nodiscard]] bool textServicesActive() const noexcept;
+  bool setCaptureExclusion(bool enabled);
+  [[nodiscard]] bool captureExclusion() const noexcept;
 
   std::unique_ptr<WindowImpl> mImpl;
 };

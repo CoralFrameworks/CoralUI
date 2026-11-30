@@ -18,26 +18,8 @@ set(PUBLIC_HDRS
     include/ui/DateRangeField.h
     include/ui/DatePickerPanel.h
     include/ui/NativeViewLayer.h
-    include/ui/macos/NativeButton.h
-    include/ui/macos/NativeSearchField.h
-    include/ui/macos/NativePopUpButton.h
-    include/ui/macos/NativeColorWell.h
-    include/ui/macos/NativeSwitch.h
-    include/ui/macos/NativeSlider.h
-    include/ui/macos/NativeProgressIndicator.h
-    include/ui/macos/NativeControlSize.h
-    include/ui/macos/NativeStepper.h
-    include/ui/macos/NativeDatePicker.h
-    include/ui/macos/NativeSegmentedControl.h
-    include/ui/win32/NativeButton.h
-    include/ui/win32/NativeSwitch.h
-    include/ui/win32/NativeSearchField.h
-    include/ui/win32/NativePopUpButton.h
-    include/ui/win32/NativeProgressIndicator.h
-    include/ui/win32/NativeSlider.h
-    include/ui/win32/NativeStepper.h
-    include/ui/win32/NativeDatePicker.h
-    include/ui/win32/NativeControlSize.h
+
+
     include/ui/Binding.h
     include/ui/Button.h
     include/ui/Divider.h
@@ -153,6 +135,7 @@ include/ui/StyledText.h
     include/ui/StepIndicator.h
     include/ui/StatusBar.h
     include/ui/StatusIndicator.h
+    include/ui/DragSource.h
     include/ui/DropZone.h
     include/ui/EmptyState.h
     include/ui/Expander.h
@@ -172,6 +155,8 @@ include/ui/StyledText.h
     include/ui/TextRendererStats.h
     include/ui/SystemFonts.h
     include/ui/SystemImage.h
+    include/ui/SingleInstance.h
+    include/ui/TrayIcon.h
     include/ui/SpellCheck.h
     include/ui/SecurityScopedBookmark.h
     include/ui/InputSource.h
@@ -202,9 +187,24 @@ include/ui/StyledText.h
     include/ui/Tooltip.h
     include/ui/TreeView.h
     include/ui/UiExecutor.h
-    include/ui/Win32DragOut.h
     include/ui/Window.h
     include/ui/WindowChrome.h
+    include/ui/platform/WindowExtension.h
+    include/ui/platform/Taskbar.h
+    include/ui/platform/Backdrop.h
+    include/ui/platform/PowerEvents.h
+    include/ui/platform/AccessibilityAnnouncement.h
+    include/ui/platform/NativeMenuBar.h
+    include/ui/platform/NativeContextMenu.h
+    include/ui/platform/CaptureExclusion.h
+    include/ui/platform/WindowCapture.h
+    include/ui/platform/TextServices.h
+    include/ui/platform/win32/Win32WindowExtension.h
+    include/ui/platform/cocoa/CocoaWindowExtension.h
+    include/ui/platform/linux/LinuxWindowExtension.h
+    include/ui/platform/win32/Win32DragOut.h
+    include/ui/platform/win32/JumpList.h
+    include/ui/platform/win32/ShellIntegration.h
     include/ui/WindowManager.h
 )
 
@@ -242,13 +242,13 @@ set(SRCS
     src/ContentHost.cpp
     src/ContentView.cpp
     src/ColorButton.cpp
-    src/ColorDialog.cpp
     src/ColorInput.cpp
     src/ColorPicker.cpp
     src/ColorLayer.cpp
     src/Dialog.cpp
     src/DockView.cpp
     src/DragDrop.cpp
+    src/DragSource.cpp
     src/FileDialog.cpp
     src/Flex.cpp
     src/FormField.cpp
@@ -328,7 +328,6 @@ set(SRCS
     src/SplitView.cpp
     src/Style.cpp
     src/SystemAppearance.cpp
-    src/SystemLocale.cpp
     src/TabBar.cpp
     src/Motion.cpp
     src/NumberFormat.cpp
@@ -402,40 +401,104 @@ if (WIN32)
   # psapi/dbghelp: process counters and the minidump writer behind `ui/CrashReporter.h`.
   # comctl32: TaskDialogIndirect behind `ui/NativeAlert.h`.
   target_link_libraries(${TARGET} PRIVATE user32 imm32 ole32 shell32 comdlg32 advapi32 psapi dbghelp
-      uiautomationcore comctl32)
+      uiautomationcore comctl32 dwmapi winspool windowsapp wtsapi32 shlwapi d3d11)
   target_sources(${TARGET} PRIVATE src/platform/win32/WindowWin32.cpp
-      src/Win32DragOut.cpp)
+      src/platform/win32/WgcCapture.cpp
+      src/platform/win32/Win32DragOut.cpp)
   target_sources(${TARGET} PRIVATE src/platform/win32/DropTargetWin32.cpp
       src/platform/win32/UiaProvider.cpp
       src/platform/win32/NativeAlertWin32.cpp
-      src/platform/win32/NativeControlWin32.cpp
-      src/platform/win32/NativeButtonWin32.cpp
-      src/platform/win32/NativeSwitchWin32.cpp
-      src/platform/win32/NativeSearchFieldWin32.cpp
-      src/platform/win32/NativePopUpButtonWin32.cpp
-      src/platform/win32/NativeProgressIndicatorWin32.cpp
-      src/platform/win32/NativeSliderWin32.cpp
-      src/platform/win32/NativeStepperWin32.cpp
-      src/platform/win32/NativeDatePickerWin32.cpp)
+      src/platform/win32/JumpListWin32.cpp
+      src/platform/win32/TsfTextStore.cpp
+      src/platform/win32/TsfInput.cpp
+      src/platform/win32/SingleInstanceWin32.cpp
+      src/platform/win32/TrayIconWin32.cpp
+      src/platform/win32/Win32FontFile.cpp
+      src/platform/win32/SystemFontsWin32.cpp
+      src/platform/win32/SystemImageWin32.cpp
+      src/platform/win32/SystemSettingsWin32.cpp
+      src/platform/win32/InputSourceWin32.cpp
+      src/platform/win32/SpellCheckWin32.cpp
+      src/platform/win32/NotificationWin32.cpp
+      src/platform/win32/ColorDialogWin32.cpp
+      src/platform/win32/ProcessStatsWin32.cpp
+      src/platform/win32/SystemLocaleWin32.cpp
+      src/platform/win32/CrashReporterWin32.cpp
+      src/platform/win32/ShellIntegrationWin32.cpp
+      src/platform/win32/ScreenCaptureWin32.cpp
+      src/platform/win32/ColorPanelWin32.cpp
+      src/platform/win32/FontPanelWin32.cpp)
   set(CLIPBOARD_PLATFORM_SOURCE src/platform/win32/ClipboardWin32.cpp)
   set(FILEDIALOG_PLATFORM_SOURCE src/platform/win32/FileDialogWin32.cpp)
 endif ()
 
+# Process-wide platform state: only the Linux backends own one (the shared display connection), so
+# they provide the real shutdown. Everywhere else -- Windows, macOS/iOS and the platforms without a
+# backend -- Application's destructor still calls detail::shutdownPlatform(), so the no-op fallback
+# must be part of the target on those platforms too. Keeping this separate from the Linux source
+# list below matters: the fallback used to be in the `else` of a block that macOS reached through
+# `elseif`, which left the symbol undefined and broke the macOS link.
+if (UNIX AND NOT APPLE)
+  target_sources(${TARGET} PRIVATE src/platform/linux/PlatformLifecycleLinux.cpp)
+else ()
+  target_sources(${TARGET} PRIVATE src/platform/PlatformLifecycleFallback.cpp)
+endif ()
+
+if (UNIX AND NOT APPLE)
+  target_sources(${TARGET} PRIVATE src/platform/linux/LinuxWindowExtension.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/x11/WindowCaptureX11.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WindowCaptureWayland.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/SingleInstanceLinux.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/NotificationLinux.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/TrayIconLinux.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/x11/TrayIconX11.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/linux/wayland/TrayIconWayland.cpp)
+elseif (NOT WIN32)
+  target_sources(${TARGET} PRIVATE src/SingleInstanceFallback.cpp)
+endif ()
+if (WIN32)
+  target_sources(${TARGET} PRIVATE src/platform/win32/ProcessStatsWin32.cpp)
+elseif (UNIX AND NOT APPLE)
+  target_sources(${TARGET} PRIVATE src/platform/linux/ProcessStatsLinux.cpp)
+else ()
+  target_sources(${TARGET} PRIVATE src/platform/ProcessStatsFallback.cpp)
+endif ()
+if (NOT WIN32 AND NOT (UNIX AND NOT APPLE))
+  target_sources(${TARGET} PRIVATE src/TrayIconFallback.cpp)
+endif ()
+if (NOT WIN32)
+  target_sources(${TARGET} PRIVATE src/platform/CrashReporterPosix.cpp)
+  target_sources(${TARGET} PRIVATE src/platform/SystemLocaleFallback.cpp)
+  target_sources(${TARGET} PRIVATE src/ColorDialogFallback.cpp)
+endif ()
+
 if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  target_sources(${TARGET} PRIVATE src/platform/SystemImageFallback.cpp)
+  if (NOT WIN32)
+    target_sources(${TARGET} PRIVATE src/platform/SystemImageFallback.cpp)
+  endif ()
   if (NOT WIN32)
     # Windows has a real TaskDialog backend; the other non-Apple platforms fall back to -1.
     target_sources(${TARGET} PRIVATE src/platform/NativeAlertFallback.cpp)
   endif ()
-  target_sources(${TARGET} PRIVATE src/platform/SpellCheckFallback.cpp)
+  if (NOT WIN32)
+    target_sources(${TARGET} PRIVATE src/platform/SpellCheckFallback.cpp)
+  endif ()
   target_sources(${TARGET} PRIVATE src/platform/SecurityScopedBookmarkFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/InputSourceFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/SystemSettingsFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/SystemFontsFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/FontPanelFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/ScreenCaptureFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/NotificationFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/ColorPanelFallback.cpp)
+  if (NOT WIN32)
+    target_sources(${TARGET} PRIVATE src/platform/InputSourceFallback.cpp)
+    target_sources(${TARGET} PRIVATE src/platform/SystemSettingsFallback.cpp)
+  endif ()
+  if (NOT WIN32)
+    target_sources(${TARGET} PRIVATE src/platform/SystemFontsFallback.cpp)
+    target_sources(${TARGET} PRIVATE src/platform/FontPanelFallback.cpp)
+    target_sources(${TARGET} PRIVATE src/platform/ColorPanelFallback.cpp)
+  endif ()
+  if (NOT WIN32)
+    target_sources(${TARGET} PRIVATE src/platform/ScreenCaptureFallback.cpp)
+    if (NOT UNIX OR APPLE)
+      target_sources(${TARGET} PRIVATE src/platform/NotificationFallback.cpp)
+    endif()
+  endif ()
   target_sources(${TARGET} PRIVATE src/platform/DatePickerPanelFallback.cpp)
 endif ()
 
@@ -464,29 +527,7 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/ScreenCaptureCocoa.mm
       src/platform/darwin/NotificationCocoa.mm
       src/platform/darwin/ColorPanelCocoa.mm
-      src/platform/darwin/DatePickerPanelCocoa.mm
-      src/NativeButton.cpp
-      src/NativeSearchField.cpp
-      src/platform/darwin/NativeButtonCocoa.mm
-      src/platform/darwin/NativeSearchFieldCocoa.mm
-      src/NativePopUpButton.cpp
-      src/NativeColorWell.cpp
-      src/platform/darwin/NativePopUpButtonCocoa.mm
-      src/platform/darwin/NativeColorWellCocoa.mm
-      src/NativeSwitch.cpp
-      src/NativeSlider.cpp
-      src/NativeProgressIndicator.cpp
-      src/NativeStepper.cpp
-      src/platform/darwin/NativeControlSizeCocoa.mm
-      src/platform/darwin/NativeProgressIndicatorCocoa.mm
-      src/platform/darwin/NativeStepperCocoa.mm
-      src/platform/darwin/NativeControlSizeCocoa.mm
-      src/platform/darwin/NativeSwitchCocoa.mm
-      src/platform/darwin/NativeSliderCocoa.mm
-      src/NativeDatePicker.cpp
-      src/NativeSegmentedControl.cpp
-      src/platform/darwin/NativeDatePickerCocoa.mm
-      src/platform/darwin/NativeSegmentedControlCocoa.mm)
+      src/platform/darwin/DatePickerPanelCocoa.mm)
   set_source_files_properties(src/platform/darwin/WindowCocoa.mm
       src/platform/darwin/ClipboardCocoa.mm src/platform/darwin/FileDialogCocoa.mm
       src/platform/darwin/SystemImageCocoa.mm src/platform/darwin/NativeAlertCocoa.mm
@@ -500,17 +541,7 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/NotificationCocoa.mm
       src/platform/darwin/ColorPanelCocoa.mm
       src/platform/darwin/DatePickerPanelCocoa.mm
-      src/platform/darwin/NativeButtonCocoa.mm
-      src/platform/darwin/NativeSearchFieldCocoa.mm
-      src/platform/darwin/NativePopUpButtonCocoa.mm
-      src/platform/darwin/NativeColorWellCocoa.mm
-      src/platform/darwin/NativeSwitchCocoa.mm
-      src/platform/darwin/NativeSliderCocoa.mm
-      src/platform/darwin/NativeProgressIndicatorCocoa.mm
-      src/platform/darwin/NativeStepperCocoa.mm
-      src/platform/darwin/NativeControlSizeCocoa.mm
-      src/platform/darwin/NativeDatePickerCocoa.mm
-      src/platform/darwin/NativeSegmentedControlCocoa.mm
+
       PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(${TARGET} PRIVATE $<BUILD_INTERFACE:${COCOA_FRAMEWORK}>
       $<BUILD_INTERFACE:${METAL_FRAMEWORK}> $<BUILD_INTERFACE:${QUARTZCORE_FRAMEWORK}>
@@ -831,18 +862,10 @@ foreach (_target shaderc_util glslang SPIRV SPIRV-Tools SPIRV-Tools-opt)
   endif ()
 endforeach ()
 
-# Platform-native control extensions are installed only on their platform. The cross-platform
-# headers stay under include/ui; macOS and Win32 interop live under include/ui/macos and
-# include/ui/win32.
-install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET} DESTINATION include
-    PATTERN "macos" EXCLUDE
-    PATTERN "win32" EXCLUDE)
-if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET}/macos DESTINATION include/ui)
-endif ()
-if (WIN32)
-  install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET}/win32 DESTINATION include/ui)
-endif ()
+# The portable headers and the platform-capability interfaces under include/ui/platform are the
+# public SDK surface. The old per-platform include/ui/macos and include/ui/win32 trees were removed
+# with the Native* control wrappers, so there is nothing extra to install for a platform.
+install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET} DESTINATION include)
 
 # Translation catalogues belong to the SDK, not to the demo: `loadCatalogDirectory()` takes a
 # directory, so the installed `share/coral/i18n` is the packaging contract (`CoralUI_I18N_DIR` in the

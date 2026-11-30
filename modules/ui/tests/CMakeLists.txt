@@ -2,6 +2,8 @@ add_executable(test_ui
     test_main.cpp
     test_Layout.cpp
     test_Window.cpp
+    test_LinuxDesktop.cpp
+    test_PlatformExtensions.cpp
     test_RasterRenderer.cpp
     test_Input.cpp
     test_Content.cpp
@@ -54,6 +56,9 @@ add_executable(test_ui
 )
 
 target_link_libraries(test_ui PRIVATE ui mvvm gtest)
+if (CORAL_DBUS_FOUND)
+  target_link_libraries(test_ui PRIVATE PkgConfig::CORAL_DBUS)
+endif()
 if (NOT CORAL_ASSETS_DIR)
   set(CORAL_ASSETS_DIR "${CORAL_TEST_DATA_DIR}")
 endif ()

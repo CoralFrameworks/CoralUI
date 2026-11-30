@@ -50,6 +50,13 @@ struct AccessibilityNode {
   bool editable = false;
   /** False when this node or an ancestor is disabled: assistive technology must announce it. */
   bool enabled = true;
+  /** The node accepts external drop payloads (DropZone). */
+  bool dropTarget = false;
+  /** The node can start a drag (custom controls opt in). */
+  bool dragSource = false;
+  /** True while a drag started by this node is in progress. */
+  bool dragging = false;
+  AccessibilityLiveRegion liveRegion = AccessibilityLiveRegion::Off;
   /** Set when the node exposes a numeric range (slider/progress); see `AccessibleRange`. */
   std::optional<AccessibleRange> range;
   /** Set when the node is a scrollable viewport; see `AccessibleScroll`. */
@@ -76,6 +83,11 @@ enum class AccessibilityPattern : uint32_t {
   Grid = 1u << 7,
   GridItem = 1u << 8,
   Text = 1u << 9,
+  ExpandCollapse = 1u << 10,
+  Window = 1u << 11,
+  Transform = 1u << 12,
+  DropTarget = 1u << 13,
+  Drag = 1u << 14,
 };
 
 [[nodiscard]] constexpr AccessibilityPattern operator|(const AccessibilityPattern left,

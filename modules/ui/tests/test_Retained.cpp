@@ -1012,6 +1012,25 @@ const AccessibilityNode* findNode(const AccessibilityNode& node, const std::stri
 
 } // namespace
 
+TEST(UiRetained, ALayerCanOptIntoTheDragPattern) {
+  ColorLayer source(Color::MakeRGBA8(10, 20, 30, 255));
+  source.setAccessibleDragSource(true);
+  const AccessibilityNode node = accessibilityTree(source);
+  EXPECT_TRUE(hasAccessibilityPattern(accessibilityPatterns(node), AccessibilityPattern::Drag));
+}
+TEST(UiRetained, ALayerCanExposeALiveRegion) {
+  ColorLayer live(Color::MakeRGBA8(1, 2, 3, 255));
+  live.setAccessibleLiveRegion(AccessibilityLiveRegion::Assertive);
+  const AccessibilityNode node = accessibilityTree(live);
+  EXPECT_EQ(node.liveRegion, AccessibilityLiveRegion::Assertive);
+}
+TEST(UiRetained, TheRootExposesWindowAndTransformPatterns) {
+  ColorLayer root(Color::MakeRGBA8(10, 20, 30, 255));
+  const AccessibilityNode node = accessibilityTree(root);
+  const AccessibilityPattern patterns = accessibilityPatterns(node);
+  EXPECT_TRUE(hasAccessibilityPattern(patterns, AccessibilityPattern::Window));
+  EXPECT_TRUE(hasAccessibilityPattern(patterns, AccessibilityPattern::Transform));
+}
 TEST(UiRetained, ASliderExposesItsRangeNotAValue) {
   Window::Options options;
   options.headless = true;

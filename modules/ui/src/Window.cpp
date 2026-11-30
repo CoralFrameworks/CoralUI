@@ -24,6 +24,7 @@
 #include <ui/Motion.h>
 
 #include "WindowPlatform.h"
+#include "platform/PlatformFactory.h"
 #include "TextRenderCache.h"
 
 #include <ui/Command.h>
@@ -325,6 +326,7 @@ struct WindowImpl final : detail::WindowHost {
   }
 
   std::unique_ptr<detail::WindowPlatform> platform;
+  std::unique_ptr<platform::WindowExtension> extension;
   /**
    * Non-null when this window records packets for a render thread. It owns the device and the
    * window/offscreen target; the UI thread never calls `platform->beginFrame`/`present` in this mode.
@@ -2039,9 +2041,18 @@ std::unique_ptr<Window> Window::create(const Options& options) {
   }
   // A fresh window has never rendered, so the first frame is always needed.
   impl->markFrameNeeded();
-  return std::unique_ptr<Window>(new Window(std::move(impl)));
+  auto result = std::unique_ptr<Window>(new Window(std::move(impl)));
+  result->mImpl->extension = result->mImpl->platform->createExtension(*result);
+  return result;
 }
 
+platform::WindowExtension* Window::platformExtension() noexcept {
+  return mImpl != nullptr ? mImpl->extension.get() : nullptr;
+}
+
+const platform::WindowExtension* Window::platformExtension() const noexcept {
+  return mImpl != nullptr ? mImpl->extension.get() : nullptr;
+}
 void Window::setRoot(std::shared_ptr<Layer> root) {
   if (mImpl == nullptr) return;
   mImpl->setFocus(nullptr);
@@ -2137,9 +2148,18 @@ DragEffect Window::beginPlatformDrag(const DragPayload& payload, const DragEffec
   }
   return mImpl->platform->beginDragOut(payload, allowed);
 }
+
 void Window::setPosition(const int x, const int y) {
   if (mImpl == nullptr) return;
   if (mImpl->platform != nullptr) mImpl->platform->setPosition(x, y);
+}
+
+void Window::setBackdrop(const Backdrop backdrop) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) mImpl->platform->setBackdrop(backdrop);
+}
+
+void Window::setIcon(const std::string_view path) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) mImpl->platform->setIcon(path);
 }
 
 void Window::setMinimumSize(const int width, const int height) {
@@ -2244,6 +2264,17 @@ void Window::showNativeContextMenu(std::vector<NativeMenuItem> items, const Poin
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->showNativeContextMenu(std::move(items), position, std::move(handler));
   }
+}
+
+void Window::setNativeMenuBar(std::vector<NativeMenuItem> items,
+    std::function<void(std::string_view)> handler) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) {
+    mImpl->platform->setNativeMenuBar(std::move(items), std::move(handler));
+  }
+}
+
+void Window::clearNativeMenuBar() {
+  setNativeMenuBar({}, {});
 }
 
 void Window::setSidebarItems(std::vector<SidebarItem> items) {
@@ -2388,6 +2419,38 @@ void Window::requestUserAttention(const bool critical) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->requestUserAttention(critical);
   }
+}
+
+void Window::setTaskbarProgress(const TaskbarProgressState state, const float value) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) {
+    mImpl->platform->setTaskbarProgress(state, std::clamp(value, 0.0f, 1.0f));
+  }
+}
+
+void Window::clearTaskbarProgress() {
+  setTaskbarProgress(TaskbarProgressState::None);
+}
+
+void Window::setTaskbarOverlayIcon(const std::string_view path,
+    const std::string_view description) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) {
+    mImpl->platform->setTaskbarOverlayIcon(path, description);
+  }
+}
+
+void Window::clearTaskbarOverlayIcon() {
+  setTaskbarOverlayIcon({}, {});
+}
+
+void Window::setTaskbarThumbnailButtons(std::vector<TaskbarThumbnailButton> buttons,
+    std::function<void(uint32_t)> handler) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) {
+    mImpl->platform->setTaskbarThumbnailButtons(std::move(buttons), std::move(handler));
+  }
+}
+
+void Window::clearTaskbarThumbnailButtons() {
+  setTaskbarThumbnailButtons({}, {});
 }
 
 void Window::setSecureInputEnabled(const bool enabled) {
@@ -2842,6 +2905,27 @@ std::string Window::restorationIdentifier() const {
   return mImpl != nullptr ? mImpl->options.restorationIdentifier : std::string();
 }
 
+bool Window::setCaptureExclusion(bool enabled) {
+  return mImpl != nullptr && mImpl->platform != nullptr &&
+    mImpl->platform->setCaptureExclusion(enabled);
+}
+
+bool Window::captureExclusion() const noexcept {
+  return mImpl != nullptr && mImpl->platform != nullptr && mImpl->platform->captureExclusion();
+}
+void Window::announceAccessibility(std::string_view message) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) {
+    mImpl->platform->announceAccessibility(message);
+  }
+}
+void Window::setPowerEventHandler(PowerEventHandler handler) {
+  if (mImpl != nullptr && mImpl->platform != nullptr) {
+    mImpl->platform->setPowerEventHandler(std::move(handler));
+  }
+}
+bool Window::textServicesActive() const noexcept {
+  return mImpl != nullptr && mImpl->platform != nullptr && mImpl->platform->textServicesActive();
+}
 void* Window::nativeWindowHandle() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
     ? mImpl->platform->nativeWindowHandle() : nullptr;

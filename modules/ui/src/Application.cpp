@@ -19,6 +19,7 @@
 #include <ui/host/ThreadedRenderHost.h>
 
 #include "WindowPlatform.h"
+#include "PlatformLifecycle.h"
 
 #include <backend/Device.h>
 #include <core/event/EventHandler.h>
@@ -112,11 +113,9 @@ Application::~Application() {
   mWindows.clear();
   mDevice.reset();
   mSharedDevice.reset();
-#if defined(__linux__)
-  // The next Application/test gets a fresh Wayland connection instead of inheriting a display whose
-  // EGL state belonged to the device that just went away.
-  detail::shutdownPlatformDisplay();
-#endif
+  // The next Application/test gets a fresh platform connection instead of inheriting process-wide
+  // graphics state that belonged to the device that just went away.
+  detail::shutdownPlatform();
   mQueue.reset();
 }
 

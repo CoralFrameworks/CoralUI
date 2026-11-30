@@ -24,8 +24,10 @@ if [[ ! -f "$PREFIX/lib/cmake/CoralUI/CoralUIConfig.cmake" ]]; then
 fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  if [[ ! -f "$PREFIX/include/ui/macos/NativeControlSize.h" ]]; then
-    echo "missing macOS native headers" >&2
+  # The legacy Native* control wrappers were removed; the Cocoa capability interfaces are the
+  # macOS-only public surface that remains.
+  if [[ ! -f "$PREFIX/include/ui/platform/cocoa/CocoaWindowExtension.h" ]]; then
+    echo "missing macOS Cocoa extension header" >&2
     exit 1
   fi
 fi

@@ -1,0 +1,386 @@
+/*
+ * Copyright (C) 2026 The Coral Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "../TrayIconBackend.h"
+
+#include <graphics/Data.h>
+#include <graphics/Image.h>
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+
+#include <poll.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace coral::ui::detail {
+namespace {
+
+constexpr int kIconSize = 22;
+constexpr int kMenuRowHeight = 24;
+constexpr int kMenuSeparatorHeight = 8;
+constexpr int kMenuWidth = 180;
+
+graphics::Image loadImage(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) return {};
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
+    std::istreambuf_iterator<char>());
+  if (bytes.empty()) return {};
+  return graphics::Image::decode(graphics::Data::makeCopy(bytes));
+}
+
+} // namespace
+
+struct X11TrayIconState {
+  explicit X11TrayIconState(std::string icon, std::string tip)
+      : iconPath(std::move(icon)), tooltip(std::move(tip)) {}
+
+  ~X11TrayIconState() {
+    running.store(false, std::memory_order_release);
+    if (thread.joinable()) thread.join();
+    if (display != nullptr) {
+      if (window != 0) XDestroyWindow(display, window);
+      XCloseDisplay(display);
+    }
+  }
+
+  bool initialize() {
+    display = XOpenDisplay(nullptr);
+    if (display == nullptr) return false;
+    const int screen = DefaultScreen(display);
+    root = RootWindow(display, screen);
+    const std::string selectionName = "_NET_SYSTEM_TRAY_S" + std::to_string(screen);
+    systemTrayAtom = XInternAtom(display, selectionName.c_str(), False);
+    opcodeAtom = XInternAtom(display, "_NET_SYSTEM_TRAY_OPCODE", False);
+    xEmbedInfoAtom = XInternAtom(display, "_XEMBED_INFO", False);
+    trayOwner = XGetSelectionOwner(display, systemTrayAtom);
+    if (trayOwner == None) return false;
+
+    XSetWindowAttributes attributes{};
+    attributes.override_redirect = True;
+    attributes.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
+      StructureNotifyMask | EnterWindowMask;
+    window = XCreateWindow(display, root, 0, 0, kIconSize, kIconSize, 0,
+      CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect | CWEventMask, &attributes);
+    if (window == 0) return false;
+    XStoreName(display, window, tooltip.c_str());
+    const unsigned long embedInfo[2] = { 0, 1 };
+    XChangeProperty(display, window, xEmbedInfoAtom, XA_CARDINAL, 32, PropModeReplace,
+      reinterpret_cast<const unsigned char*>(embedInfo), 2);
+    sendDock();
+    XMapWindow(display, window);
+    iconDirty = true;
+    running.store(true, std::memory_order_release);
+    thread = std::thread([this] { run(); });
+    return true;
+  }
+
+  void sendDock() {
+    XEvent event{};
+    event.xclient.type = ClientMessage;
+    event.xclient.window = trayOwner;
+    event.xclient.message_type = opcodeAtom;
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = CurrentTime;
+    event.xclient.data.l[1] = 0; // SYSTEM_TRAY_REQUEST_DOCK
+    event.xclient.data.l[2] = static_cast<long>(window);
+    XSendEvent(display, trayOwner, False, NoEventMask, &event);
+    XFlush(display);
+  }
+
+  void run() {
+    while (running.load(std::memory_order_acquire)) {
+      while (XPending(display) > 0) {
+        XEvent event{};
+        XNextEvent(display, &event);
+        handle(event);
+      }
+      applyPending();
+      struct pollfd descriptor{};
+      descriptor.fd = ConnectionNumber(display);
+      descriptor.events = POLLIN;
+      ::poll(&descriptor, 1, 50);
+    }
+  }
+
+  void applyPending() {
+    bool redraw = false;
+    bool mapChanged = false;
+    bool visibleNow = true;
+    std::string title;
+    {
+      const std::lock_guard lock(mutex);
+      if (iconDirty) {
+        iconDirty = false;
+        redraw = true;
+      }
+      if (tooltipDirty) {
+        tooltipDirty = false;
+        title = tooltip;
+      }
+      if (visibilityDirty) {
+        visibilityDirty = false;
+        mapChanged = true;
+        visibleNow = visible;
+      }
+    }
+    if (!title.empty()) XStoreName(display, window, title.c_str());
+    if (mapChanged) {
+      if (visibleNow) XMapWindow(display, window);
+      else XUnmapWindow(display, window);
+    }
+    if (redraw) drawIcon();
+  }
+
+  void drawIcon() {
+    std::string path;
+    {
+      const std::lock_guard lock(mutex);
+      path = iconPath;
+    }
+    const graphics::Image image = loadImage(path);
+    if (image.isEmpty()) {
+      XSetWindowBackground(display, window, 0x003A6EA5);
+      XClearWindow(display, window);
+      return;
+    }
+    const int width = kIconSize;
+    const int height = kIconSize;
+    XImage* ximage = XCreateImage(display, DefaultVisual(display, DefaultScreen(display)),
+      DefaultDepth(display, DefaultScreen(display)), ZPixmap, 0, nullptr, width, height, 32, 0);
+    if (ximage == nullptr) return;
+    const graphics::Pixmap source = image.makePixmap();
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) {
+        const int sx = std::min(image.width() - 1, x * image.width() / width);
+        const int sy = std::min(image.height() - 1, y * image.height() / height);
+        const uint32_t argb = source.getPixelARGB32(sx, sy);
+        const unsigned long pixel = ((argb >> 16) & 0xFFu) << 16 |
+          ((argb >> 8) & 0xFFu) << 8 | (argb & 0xFFu);
+        XPutPixel(ximage, x, y, pixel);
+      }
+    }
+    const Pixmap pixmap = XCreatePixmap(display, window, width, height,
+      DefaultDepth(display, DefaultScreen(display)));
+    GC gc = XCreateGC(display, pixmap, 0, nullptr);
+    XPutImage(display, pixmap, gc, ximage, 0, 0, 0, 0, width, height);
+    XSetWindowBackgroundPixmap(display, window, pixmap);
+    XClearWindow(display, window);
+    XFreeGC(display, gc);
+    XFreePixmap(display, pixmap);
+    XDestroyImage(ximage);
+    XFlush(display);
+  }
+
+  void handle(const XEvent& event) {
+    if (event.type == Expose) {
+      drawIcon();
+      return;
+    }
+    if (event.type == ButtonPress) {
+      if (event.xbutton.button == Button1) {
+        std::function<void()> callback;
+        {
+          const std::lock_guard lock(mutex);
+          callback = clickHandler;
+        }
+        if (callback) callback();
+      } else if (event.xbutton.button == Button3) {
+        showMenu();
+      }
+    }
+  }
+
+  void showMenu() {
+    std::vector<TrayMenuItem> entries;
+    std::function<void(uint32_t)> callback;
+    {
+      const std::lock_guard lock(mutex);
+      entries = menu;
+      callback = menuHandler;
+    }
+    if (entries.empty()) return;
+    int height = 0;
+    for (const TrayMenuItem& item: entries) {
+      height += item.separator ? kMenuSeparatorHeight : kMenuRowHeight;
+    }
+    XWindowAttributes rootAttributes{};
+    XGetWindowAttributes(display, root, &rootAttributes);
+    int rootX = 0;
+    int rootY = 0;
+    ::Window child = 0;
+    int windowX = 0;
+    int windowY = 0;
+    unsigned int mask = 0;
+    XQueryPointer(display, root, &root, &child, &rootX, &rootY, &windowX, &windowY, &mask);
+    const int x = std::min(rootX, rootAttributes.width - kMenuWidth);
+    const int y = std::min(rootY, rootAttributes.height - height);
+
+    XSetWindowAttributes attributes{};
+    attributes.override_redirect = True;
+    attributes.background_pixel = 0x00202020;
+    attributes.event_mask = ExposureMask | ButtonReleaseMask | ButtonPressMask;
+    const ::Window popup = XCreateWindow(display, root, std::max(0, x), std::max(0, y),
+      kMenuWidth, height, 1, CopyFromParent, InputOutput, CopyFromParent,
+      CWOverrideRedirect | CWBackPixel | CWEventMask, &attributes);
+    XStoreName(display, popup, "Coral tray menu");
+    XGrabPointer(display, popup, True, ButtonReleaseMask | ButtonPressMask, GrabModeAsync,
+      GrabModeAsync, None, None, CurrentTime);
+    XMapRaised(display, popup);
+    XFlush(display);
+
+    bool open = true;
+    while (open && running.load(std::memory_order_acquire)) {
+      while (XPending(display) > 0) {
+        XEvent event{};
+        XNextEvent(display, &event);
+        if (event.type == Expose) {
+          GC gc = XCreateGC(display, popup, 0, nullptr);
+          XSetForeground(display, gc, 0x00E0E0E0);
+          int row = 0;
+          for (const TrayMenuItem& item: entries) {
+            const int rowHeight = item.separator ? kMenuSeparatorHeight : kMenuRowHeight;
+            if (item.separator) {
+              XSetForeground(display, gc, 0x00606060);
+              XDrawLine(display, popup, gc, 8, row + rowHeight / 2, kMenuWidth - 8,
+                row + rowHeight / 2);
+              XSetForeground(display, gc, 0x00E0E0E0);
+            } else {
+              const std::string label = item.checked ? "* " + item.label : item.label;
+              XDrawString(display, popup, gc, 22, row + 16, label.c_str(),
+                static_cast<int>(label.size()));
+            }
+            row += rowHeight;
+          }
+          XFreeGC(display, gc);
+        } else if (event.type == ButtonRelease) {
+          const int localY = event.xbutton.y;
+          int row = 0;
+          for (const TrayMenuItem& item: entries) {
+            const int rowHeight = item.separator ? kMenuSeparatorHeight : kMenuRowHeight;
+            if (!item.separator && localY >= row && localY < row + rowHeight) {
+              if (item.enabled && callback) callback(item.id);
+              open = false;
+              break;
+            }
+            row += rowHeight;
+          }
+          if (event.xbutton.window != popup) open = false;
+        } else if (event.type == ButtonPress && event.xbutton.window != popup) {
+          open = false;
+        }
+      }
+      if (!open) break;
+      struct pollfd descriptor{};
+      descriptor.fd = ConnectionNumber(display);
+      descriptor.events = POLLIN;
+      ::poll(&descriptor, 1, 50);
+    }
+    XUngrabPointer(display, CurrentTime);
+    XDestroyWindow(display, popup);
+    XFlush(display);
+  }
+
+  Display* display = nullptr;
+  ::Window root = 0;
+  ::Window window = 0;
+  ::Window trayOwner = 0;
+  Atom systemTrayAtom = 0;
+  Atom opcodeAtom = 0;
+  Atom xEmbedInfoAtom = 0;
+  std::thread thread;
+  std::atomic<bool> running{ false };
+  std::mutex mutex;
+  std::string iconPath;
+  std::string tooltip;
+  bool iconDirty = false;
+  bool tooltipDirty = false;
+  bool visibilityDirty = false;
+  bool visible = true;
+  std::vector<TrayMenuItem> menu;
+  std::function<void(uint32_t)> menuHandler;
+  std::function<void()> clickHandler;
+};
+
+
+class X11TrayIconBackend final : public TrayIconBackend {
+ public:
+  X11TrayIconBackend(std::string icon, std::string tooltip)
+      : state(std::make_unique<X11TrayIconState>(std::move(icon), std::move(tooltip))) {
+    started = state->initialize();
+  }
+
+  [[nodiscard]] bool startedSuccessfully() const { return started; }
+
+  bool setIcon(const std::string_view iconPath) override {
+    const std::lock_guard lock(state->mutex);
+    state->iconPath = std::string(iconPath);
+    state->iconDirty = true;
+    return true;
+  }
+
+  bool setTooltip(const std::string_view tooltip) override {
+    const std::lock_guard lock(state->mutex);
+    state->tooltip = std::string(tooltip);
+    state->tooltipDirty = true;
+    return true;
+  }
+
+  bool setMenu(std::vector<TrayMenuItem> items,
+    std::function<void(uint32_t)> handler) override {
+    const std::lock_guard lock(state->mutex);
+    state->menu = std::move(items);
+    state->menuHandler = std::move(handler);
+    return true;
+  }
+
+  void setClickHandler(std::function<void()> handler) override {
+    const std::lock_guard lock(state->mutex);
+    state->clickHandler = std::move(handler);
+  }
+
+  void setVisible(const bool visible) override {
+    const std::lock_guard lock(state->mutex);
+    state->visible = visible;
+    state->visibilityDirty = true;
+  }
+
+ private:
+  std::unique_ptr<X11TrayIconState> state;
+  bool started = false;
+};
+
+std::unique_ptr<TrayIconBackend> createX11TrayIconBackend(const std::string_view iconPath,
+  const std::string_view tooltip) {
+  auto backend = std::make_unique<X11TrayIconBackend>(std::string(iconPath), std::string(tooltip));
+  if (!backend->startedSuccessfully()) return nullptr;
+  return backend;
+}
+
+} // namespace coral::ui::detail

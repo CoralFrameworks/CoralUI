@@ -41,11 +41,35 @@
 #include <ui/TextInput.h>
 #include <ui/TextLayer.h>
 #include <ui/Application.h>
+#include <ui/InputSource.h>
+#include <ui/platform/win32/JumpList.h>
+#include <ui/Notification.h>
+#include <ui/platform/AccessibilityAnnouncement.h>
+#include <ui/platform/Backdrop.h>
+#include <ui/platform/CaptureExclusion.h>
+#include <ui/platform/NativeContextMenu.h>
+#include <ui/platform/NativeMenuBar.h>
+#include <ui/platform/PowerEvents.h>
+#include <ui/platform/Taskbar.h>
+#include <ui/platform/TextServices.h>
+#include <ui/platform/WindowCapture.h>
+#include <ui/ScreenCapture.h>
+#include <ui/platform/win32/ShellIntegration.h>
+#include <ui/SingleInstance.h>
+#include <ui/ApplicationLifecycle.h>
+#include <ui/SystemFonts.h>
+#include <ui/SpellCheck.h>
+#include <ui/SystemSettings.h>
+#include <ui/SystemImage.h>
+#include <ui/TrayIcon.h>
 #include <ui/Window.h>
 #include <ui/WindowChrome.h>
 #include <ui/DragDrop.h>
 #include <ui/WindowManager.h>
 #include <ui/WindowBackend.h>
+#if defined(_WIN32)
+#include "platform/win32/TsfTextStore.h"
+#endif
 #include <ui/CanvasBackend.h>
 #include <ui/host/ThreadedRenderHost.h>
 
@@ -60,7 +84,10 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <wtsapi32.h>
 #endif
+
+
 
 #include <chrono>
 #include <filesystem>
@@ -77,6 +104,8 @@ namespace {
 
 using namespace coral::ui;
 namespace dsx = coral::ui::dsl::experimental;
+
+
 
 #if defined(_WIN32)
 // Catches a regression where the Win32 TaskDialog backend stops being linked and the -1 fallback
@@ -1770,8 +1799,6 @@ TEST(UiWindow, FrameStatsOverlayKeepsAFrameTimeHistory) {
 }
 
 TEST(UiWindow, CatalogDirectoryLoadsTheFallbackChain) {
-  using namespace coral::ui;
-namespace dsx = coral::ui::dsl::experimental;
   namespace fs = std::filesystem;
   const std::string directory = (fs::current_path() /
     ("coral-i18n-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
@@ -1819,8 +1846,6 @@ namespace dsx = coral::ui::dsl::experimental;
 }
 
 TEST(UiWindow, TranslationsLayerAndInterpolate) {
-  using namespace coral::ui;
-namespace dsx = coral::ui::dsl::experimental;
   Translator translator(Locale::parse("zh-CN"));
   std::string error;
   // Base catalog, then the locale catalog on top: a key the locale does not translate keeps the base.
@@ -1851,8 +1876,6 @@ namespace dsx = coral::ui::dsl::experimental;
 }
 
 TEST(UiWindow, LocaleDrivesNumberAndDateFormats) {
-  using namespace coral::ui;
-namespace dsx = coral::ui::dsl::experimental;
   const auto formatNumberIn = [](const char* tag, const double value) {
     return formatNumber(value, numberFormatForLocale(Locale::parse(tag)));
   };
@@ -1877,8 +1900,6 @@ namespace dsx = coral::ui::dsl::experimental;
 }
 
 TEST(UiWindow, TranslationCatalogAndPluralRules) {
-  using namespace coral::ui;
-namespace dsx = coral::ui::dsl::experimental;
   Translator translator(Locale::parse("en-US"));
   std::string error;
   ASSERT_TRUE(translator.load(
@@ -2469,6 +2490,98 @@ TEST(UiWindow, AThreadedNativeWindowRendersThroughItsRenderThread) {
   EXPECT_EQ(resized.height(), window->height());
 }
 #else
+#if defined(__linux__)
+TEST(UiWindow, LinuxNotificationPostsThroughDBus) {
+  if (!supportsUserNotifications()) GTEST_SKIP() << "notification service is unavailable";
+  if (!postUserNotification("Coral notification", "D-Bus notification smoke")) {
+    GTEST_SKIP() << "no notification daemon is available in this session";
+  }
+}
+#endif
+
+TEST(UiWindow, X11WindowCaptureProducesAClientBitmap) {
+#if defined(__linux__)
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  options.platform = Window::NativePlatform::X11;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no X11 session in this environment";
+  window->pump();
+  auto* capture = window->extension<platform::WindowCapture>();
+  if (capture == nullptr) GTEST_SKIP() << "this Linux backend has no capture extension";
+  auto* power = window->extension<platform::PowerEvents>();
+  ASSERT_NE(power, nullptr);
+  power->setHandler([](Window::PowerEvent) {});
+  graphics::Bitmap bitmap;
+  if (!capture->capture(&bitmap)) GTEST_SKIP() << "XGetImage could not read the window";
+  EXPECT_FALSE(bitmap.isEmpty());
+  EXPECT_EQ(bitmap.width(), 320);
+  EXPECT_EQ(bitmap.height(), 200);
+  const auto pixels = bitmap.makePixmap();
+  EXPECT_EQ(pixels.getPixelARGB32(160, 100) >> 24, 0xFFu)
+    << "the captured pixel buffer is fully opaque";
+#else
+  GTEST_SKIP() << "X11 capture is Linux-only";
+#endif
+}
+#if defined(__linux__)
+TEST(UiWindow, LinuxSingleInstanceForwardsOverDbus) {
+  const std::string id = "coral-single-instance-test";
+  std::mutex mutex;
+  std::vector<std::string> opened;
+  int reopened = 0;
+  setOpenFilesHandler([&](std::vector<std::string> files) {
+    const std::lock_guard lock(mutex);
+    opened = std::move(files);
+  });
+  setReopenHandler([&] {
+    const std::lock_guard lock(mutex);
+    ++reopened;
+  });
+
+  auto primary = SingleInstance::acquire(id);
+  if (primary == nullptr) {
+    setOpenFilesHandler({});
+    setReopenHandler({});
+    GTEST_SKIP() << "no session D-Bus is available";
+  }
+  ASSERT_TRUE(primary->isPrimary());
+  auto secondary = SingleInstance::acquire(id);
+  ASSERT_NE(secondary, nullptr);
+  EXPECT_FALSE(secondary->isPrimary());
+  ASSERT_TRUE(secondary->activate({ "/tmp/coral-open.txt" }));
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    {
+      const std::lock_guard lock(mutex);
+      if (!opened.empty()) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  {
+    const std::lock_guard lock(mutex);
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_EQ(opened.front(), "/tmp/coral-open.txt");
+  }
+  ASSERT_TRUE(secondary->activate({}));
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    {
+      const std::lock_guard lock(mutex);
+      if (reopened > 0) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  {
+    const std::lock_guard lock(mutex);
+    EXPECT_GT(reopened, 0);
+  }
+  secondary.reset();
+  primary.reset();
+  setOpenFilesHandler({});
+  setReopenHandler({});
+}
+#endif
 TEST(UiWindow, AThreadedX11WindowRendersThroughItsRenderThread) {
   Window::Options options;
   options.headless = false;
@@ -3426,3 +3539,402 @@ TEST(UiWindow, DslOverlayAcceptsElementContent) {
   EXPECT_TRUE(window->hasOverlay());
   EXPECT_TRUE(overlays.close(dialog));
 }
+
+#if defined(_WIN32)
+#if defined(_WIN32)
+namespace {
+class TsfTestTarget final : public win32detail::TsfTextTarget {
+ public:
+  std::wstring text() const override { return value; }
+  void replaceText(std::wstring next) override { value = std::move(next); }
+  void setSelection(LONG start, LONG end) override {
+    selectionStart = start;
+    selectionEnd = end;
+  }
+  Rect caretRect() const override { return Rect::MakeXYWH(1.0f, 2.0f, 3.0f, 4.0f); }
+
+  std::wstring value;
+  LONG selectionStart = 0;
+  LONG selectionEnd = 0;
+};
+} // namespace
+
+TEST(UiWin32, TextServicesInitializeWhenRequested) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  options.textServices = true;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  auto* textServices = window->extension<platform::TextServices>();
+  ASSERT_NE(textServices, nullptr);
+  EXPECT_FALSE(textServices->active());
+  window->pump();
+  if (!textServices->active()) {
+    GTEST_SKIP() << "TSF thread manager is not available in this session";
+  }
+  EXPECT_TRUE(textServices->active());
+}
+TEST(UiWin32, TsfTextStoreDefersTargetCommitUntilCompositionEnds) {
+  auto target = std::make_shared<TsfTestTarget>();
+  target->value = L"ab";
+  target->selectionStart = 2;
+  target->selectionEnd = 2;
+  win32detail::TsfTextStore store(target, nullptr);
+  int compositionEvents = 0;
+  store.setCompositionCallback([&](std::wstring text) {
+    ++compositionEvents;
+    (void)text;
+  });
+  TS_SELECTION_ACP selection{};
+  selection.acpStart = 2;
+  selection.acpEnd = 2;
+  selection.style.ase = TS_AE_END;
+  ASSERT_EQ(store.SetSelection(1, &selection), S_OK);
+
+  BOOL ok = FALSE;
+  ASSERT_EQ(store.OnStartComposition(nullptr, &ok), S_OK);
+  EXPECT_TRUE(ok);
+  LONG start = -1;
+  LONG end = -1;
+  TS_TEXTCHANGE change{};
+  ASSERT_EQ(store.InsertTextAtSelection(0, L"x", 1, &start, &end, &change), S_OK);
+  EXPECT_EQ(target->value, L"ab");
+  EXPECT_GT(compositionEvents, 0);
+
+  ASSERT_EQ(store.OnEndComposition(nullptr), S_OK);
+  EXPECT_EQ(target->value, L"abx");
+}
+TEST(UiWin32, TextServicesAreOptIn) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  auto* textServices = window->extension<platform::TextServices>();
+  ASSERT_NE(textServices, nullptr);
+  EXPECT_FALSE(textServices->active());
+}
+TEST(UiWin32, TsfTextStoreEditsTextAndSelection) {
+  auto target = std::make_shared<TsfTestTarget>();
+  win32detail::TsfTextStore store(target, nullptr);
+  LONG start = -1;
+  LONG end = -1;
+  TS_TEXTCHANGE change{};
+  ASSERT_EQ(store.InsertTextAtSelection(0, L"ab", 2, &start, &end, &change), S_OK);
+  EXPECT_EQ(target->value, L"ab");
+  EXPECT_EQ(change.acpStart, 0);
+  EXPECT_EQ(change.acpNewEnd, 2);
+
+  TS_SELECTION_ACP selection{};
+  selection.acpStart = 2;
+  selection.acpEnd = 2;
+  selection.style.ase = TS_AE_END;
+  ASSERT_EQ(store.SetSelection(1, &selection), S_OK);
+  TS_SELECTION_ACP defaultSelection{};
+  ULONG fetched = 0;
+  ASSERT_EQ(store.GetSelection(TS_DEFAULT_SELECTION, 1, &defaultSelection, &fetched), S_OK);
+  EXPECT_EQ(fetched, 1u);
+  EXPECT_EQ(defaultSelection.acpStart, 2);
+  EXPECT_EQ(defaultSelection.acpEnd, 2);
+  ASSERT_EQ(store.InsertTextAtSelection(0, L"c", 1, &start, &end, &change), S_OK);
+  EXPECT_EQ(target->value, L"abc");
+  EXPECT_EQ(target->selectionStart, 3);
+  EXPECT_EQ(target->selectionEnd, 3);
+
+  LONG length = 0;
+  ASSERT_EQ(store.GetEndACP(&length), S_OK);
+  EXPECT_EQ(length, 3);
+  WCHAR buffer[8]{};
+  ULONG copied = 0;
+  ULONG runs = 0;
+  LONG next = 0;
+  TS_RUNINFO run{};
+  ASSERT_EQ(store.GetText(0, -1, buffer, 8, &copied, &run, 1, &runs, &next), S_OK);
+  EXPECT_EQ(std::wstring(buffer, copied), L"abc");
+  EXPECT_EQ(runs, 1u);
+  EXPECT_EQ(next, 3);
+  RECT caret{};
+  BOOL clipped = TRUE;
+  ASSERT_EQ(store.GetTextExt(0, 0, 3, &caret, &clipped), S_OK);
+  EXPECT_EQ(caret.left, 1);
+  EXPECT_EQ(caret.top, 2);
+  EXPECT_EQ(caret.right, 4);
+  EXPECT_EQ(caret.bottom, 6);
+  EXPECT_FALSE(clipped);
+}
+
+#endif
+TEST(UiWin32, SystemFontAndSymbolServicesResolve) {
+  const auto font = systemUIFont(12.0f);
+  if (font == nullptr) GTEST_SKIP() << "the shell UI font is not installed in this image";
+  EXPECT_TRUE(supportsSystemSymbols());
+  const graphics::Image image = systemSymbolImage("gear",
+    SystemImageOptions{ .pointSize = 16.0f });
+  if (image.isEmpty()) GTEST_SKIP() << "Segoe MDL2 Assets / Segoe Fluent Icons is not installed";
+  EXPECT_FALSE(systemSymbolImage("u:E713", SystemImageOptions{ .pointSize = 16.0f }).isEmpty());
+  EXPECT_FALSE(systemSymbolImage("house.fill", SystemImageOptions{ .pointSize = 16.0f }).isEmpty());
+  EXPECT_FALSE(systemSymbolImage("arrow.left", SystemImageOptions{ .pointSize = 16.0f }).isEmpty());
+}
+#endif
+
+#if defined(_WIN32)
+TEST(UiWin32, SystemLocaleAndKeyboardSourceResolve) {
+  const SystemLocale locale = currentSystemLocale();
+  EXPECT_FALSE(locale.identifier.empty());
+  EXPECT_GE(locale.firstWeekday, 1);
+  EXPECT_LE(locale.firstWeekday, 7);
+  EXPECT_FALSE(locale.monthNames[0].empty());
+  EXPECT_TRUE(supportsSystemLocaleMonitoring());
+
+  const KeyboardInputSource source = currentKeyboardInputSource();
+  EXPECT_TRUE(source.valid());
+  EXPECT_TRUE(supportsInputSourceMonitoring());
+}
+#endif
+
+#if defined(_WIN32)
+TEST(UiWin32, SpellCheckUsesTheWindowsSpellChecker) {
+  if (!supportsSpellChecking()) {
+    GTEST_SKIP() << "the Windows spell-checking feature is not installed";
+  }
+  const std::vector<SpellIssue> issues = spellCheck("teh cat", "en-US");
+  if (issues.empty()) {
+    GTEST_SKIP() << "the en-US spell-check language pack is not installed";
+  }
+  EXPECT_GE(issues.front().end, issues.front().begin);
+  if (spellCorrection("teh", "en-US").empty()) {
+    // A language pack can report the misspelling while offering only suggestions; the autocorrect
+    // contract then legitimately returns empty. Verify the suggestion path instead of failing the
+    // service, and skip when this image has neither.
+    const std::vector<std::string> suggestions = spellSuggestions("teh", "en-US");
+    if (suggestions.empty()) {
+      GTEST_SKIP() << "the en-US spell checker returned no correction or suggestions";
+    }
+    EXPECT_FALSE(suggestions.empty());
+  }
+}
+TEST(UiWin32, SpellCheckOfAnUnsupportedLanguageReturnsNothing) {
+  // A missing language pack must answer "no issues", not take the process down: the service is
+  // optional and the runner images do not all ship the same language packs.
+  EXPECT_TRUE(spellCheck("teh cat", "zz-ZZ").empty());
+  EXPECT_TRUE(spellCorrection("teh", "zz-ZZ").empty());
+  EXPECT_TRUE(spellSuggestions("teh", "zz-ZZ").empty());
+}
+#endif
+
+#if defined(_WIN32)
+TEST(UiWindow, HeadlessWindowHasNoPlatformExtension) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.headless = true;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  ASSERT_NE(window, nullptr);
+  EXPECT_FALSE(window->supports<platform::Taskbar>());
+  EXPECT_EQ(window->extension<platform::Taskbar>(), nullptr);
+  EXPECT_EQ(window->extension<platform::WindowCapture>(), nullptr);
+}
+TEST(UiWin32, PlatformExtensionsExposeWindowsCapabilities) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  auto* taskbar = window->extension<platform::Taskbar>();
+  auto* menuBar = window->extension<platform::NativeMenuBar>();
+  auto* contextMenu = window->extension<platform::NativeContextMenu>();
+  auto* capture = window->extension<platform::WindowCapture>();
+  auto* exclusion = window->extension<platform::CaptureExclusion>();
+  auto* text = window->extension<platform::TextServices>();
+  auto* backdrop = window->extension<platform::Backdrop>();
+  auto* power = window->extension<platform::PowerEvents>();
+  auto* announcement = window->extension<platform::AccessibilityAnnouncement>();
+  EXPECT_TRUE(window->supports<platform::Taskbar>());
+  ASSERT_NE(taskbar, nullptr);
+  ASSERT_NE(menuBar, nullptr);
+  ASSERT_NE(contextMenu, nullptr);
+  ASSERT_NE(capture, nullptr);
+  ASSERT_NE(exclusion, nullptr);
+  ASSERT_NE(text, nullptr);
+  ASSERT_NE(backdrop, nullptr);
+  ASSERT_NE(power, nullptr);
+  ASSERT_NE(announcement, nullptr);
+  backdrop->setBackdrop(Window::Backdrop::None);
+  power->setHandler({});
+  taskbar->setProgress(Window::TaskbarProgressState::Normal, 0.5f);
+  taskbar->clearProgress();
+  EXPECT_FALSE(text->active());
+}
+TEST(UiWin32, NativeMenuShortcutIsRenderedAndRouted) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  int selected = 0;
+  Window::NativeMenuItem save;
+  save.id = "save";
+  save.title = "Save";
+  save.shortcut = "Ctrl+S";
+  Window::NativeMenuItem file;
+  file.id = "file";
+  file.title = "File";
+  file.children.push_back(save);
+  auto* menuBar = window->extension<platform::NativeMenuBar>();
+  ASSERT_NE(menuBar, nullptr);
+  menuBar->setMenuBar({ file }, [&](std::string_view id) {
+    if (id == "save") ++selected;
+  });
+  window->pump();
+  const HWND hwnd = static_cast<HWND>(window->nativeWindowHandle());
+  ASSERT_NE(hwnd, nullptr);
+  HMENU menu = GetMenu(hwnd);
+  ASSERT_NE(menu, nullptr);
+  HMENU submenu = GetSubMenu(menu, 0);
+  ASSERT_NE(submenu, nullptr);
+  wchar_t text[128]{};
+  ASSERT_GT(GetMenuStringW(submenu, 0, text, 128, MF_BYPOSITION), 0);
+  EXPECT_NE(std::wcsstr(text, L"Ctrl+S"), nullptr);
+  const UINT command = GetMenuItemID(submenu, 0);
+  ::SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(command, 0), 0);
+  EXPECT_EQ(selected, 1);
+}
+TEST(UiWin32, WindowCaptureProducesAClientBitmap) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  window->pump();
+  graphics::Bitmap bitmap;
+  if (!window->captureWindow(&bitmap)) {
+    GTEST_SKIP() << "this desktop cannot capture the window";
+  }
+  EXPECT_FALSE(bitmap.isEmpty());
+  EXPECT_EQ(bitmap.width(), 320);
+  EXPECT_EQ(bitmap.height(), 200);
+}
+TEST(UiWin32, CaptureExclusionCanBeToggled) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  window->pump();
+  auto* exclusion = window->extension<platform::CaptureExclusion>();
+  ASSERT_NE(exclusion, nullptr);
+  if (!exclusion->setExclusion(true)) {
+    GTEST_SKIP() << "this desktop does not support window display affinity";
+  }
+  EXPECT_TRUE(exclusion->exclusion());
+  EXPECT_TRUE(exclusion->setExclusion(false));
+  EXPECT_FALSE(exclusion->exclusion());
+}
+TEST(UiWin32, AccessibilityAnnouncementIsSafeWithoutAClient) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  window->pump();
+  auto* announcement = window->extension<platform::AccessibilityAnnouncement>();
+  ASSERT_NE(announcement, nullptr);
+  announcement->announce("Coral UI is ready");
+}
+TEST(UiWin32, ShellAssociationsRejectEmptyIdentifiers) {
+  ShellAssociation association;
+  EXPECT_FALSE(registerFileAssociation(association));
+  EXPECT_FALSE(registerUrlProtocol(association));
+}
+
+TEST(UiWin32, FileAssociationRegistersAndUnregisters) {
+  ShellAssociation association;
+  association.extension = ".coral-assoc-test";
+  association.progId = "Coral.AssocTest";
+  association.description = "Coral association test";
+  association.executable = "C:\\Windows\\System32\\notepad.exe";
+  association.arguments = "\"%1\"";
+  const bool registered = registerFileAssociation(association);
+  const bool removed = unregisterFileAssociation(association.extension, association.progId);
+  EXPECT_TRUE(registered);
+  EXPECT_TRUE(removed);
+}
+TEST(UiWin32, PowerAndSessionEventsReachTheWindow) {
+  Window::Options options;
+  options.width = 320;
+  options.height = 200;
+  options.frameLimit = 1;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window in this session";
+  std::vector<Window::PowerEvent> events;
+  auto* power = window->extension<platform::PowerEvents>();
+  ASSERT_NE(power, nullptr);
+  power->setHandler([&](Window::PowerEvent event) { events.push_back(event); });
+  window->pump();
+  const HWND hwnd = static_cast<HWND>(window->nativeWindowHandle());
+  ASSERT_NE(hwnd, nullptr);
+  ::SendMessageW(hwnd, WM_POWERBROADCAST, PBT_APMSUSPEND, 0);
+  ::SendMessageW(hwnd, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+  ::SendMessageW(hwnd, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+  ::SendMessageW(hwnd, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
+  ::SendMessageW(hwnd, WM_DISPLAYCHANGE, 0, 0);
+  ASSERT_EQ(events.size(), 5u);
+  EXPECT_EQ(events[0], Window::PowerEvent::Suspend);
+  EXPECT_EQ(events[1], Window::PowerEvent::Resume);
+  EXPECT_EQ(events[2], Window::PowerEvent::SessionLock);
+  EXPECT_EQ(events[3], Window::PowerEvent::SessionUnlock);
+  EXPECT_EQ(events[4], Window::PowerEvent::DisplayChange);
+}
+TEST(UiWin32, AppUserModelShortcutRejectsAnEmptyId) {
+  EXPECT_FALSE(registerAppUserModelShortcut("", "Coral"));
+}
+TEST(UiWin32, NotificationAndScreenCaptureServicesReportNativeSupport) {
+  EXPECT_TRUE(supportsUserNotifications());
+  NotificationAuthorization authorization = NotificationAuthorization::Unavailable;
+  EXPECT_TRUE(requestNotificationAuthorization([&](NotificationAuthorization value) {
+    authorization = value;
+  }));
+  EXPECT_EQ(authorization, NotificationAuthorization::Authorized);
+  EXPECT_EQ(screenCaptureAccess(), ScreenCaptureAccess::Granted);
+  EXPECT_TRUE(requestScreenCaptureAccess());
+}
+#endif
+
+#if defined(_WIN32)
+TEST(UiWin32, SingleInstanceForwardsOpenFilesToThePrimaryProcess) {
+  static int nextId = 0;
+  const std::string id = "coral-test-" + std::to_string(GetCurrentProcessId()) + "-" +
+    std::to_string(++nextId);
+  std::vector<std::string> opened;
+  int reopened = 0;
+  setOpenFilesHandler([&](std::vector<std::string> files) { opened = std::move(files); });
+  setReopenHandler([&] { ++reopened; });
+
+  auto primary = SingleInstance::acquire(id);
+  ASSERT_NE(primary, nullptr);
+  EXPECT_TRUE(primary->isPrimary());
+  auto secondary = SingleInstance::acquire(id);
+  ASSERT_NE(secondary, nullptr);
+  EXPECT_FALSE(secondary->isPrimary());
+  ASSERT_TRUE(secondary->activate({ "alpha.txt", "beta.txt" }));
+  ASSERT_EQ(opened.size(), 2u);
+  EXPECT_EQ(opened[0], "alpha.txt");
+  EXPECT_EQ(opened[1], "beta.txt");
+  EXPECT_TRUE(secondary->activate());
+  EXPECT_EQ(reopened, 1);
+
+  setOpenFilesHandler({});
+  setReopenHandler({});
+  secondary.reset();
+  primary.reset();
+}
+#endif

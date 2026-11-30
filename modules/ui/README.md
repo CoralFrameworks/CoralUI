@@ -89,9 +89,15 @@ separate `modules/mvvm` library; `modules/ui` is the toolkit.
   `zenity`/`kdialog` fallback.
 - Native alerts: Windows `TaskDialogIndirect` with a `MessageBoxW` fallback; macOS `NSAlert`,
   attached as a sheet when the parent window is available.
+- Windows system services: shell UI font and Segoe symbol images, ChooseColor/ChooseFont panels,
+  atomic multi-format clipboard writes, spell checking, WinRT toast with notification-area fallback,
+  native context menus/menu bar, printing, taskbar progress, window opacity and icon, DWM dark title,
+  gestures and `WM_QUERYENDSESSION` handling. See
+  [docs/windows-capability-plan.md](../../docs/windows-capability-plan.md) and
+  [docs/platform-extensions.md](../../docs/platform-extensions.md).
 - Native control hosting: `NativeViewLayer` hosts a platform child view at a layer's absolute
-  bounds; Windows wrappers live under `ui/win32` (child HWNDs) and macOS wrappers under
-  `ui/macos` (`NSView`). The hosted control is an airspace overlay, not part of the GPU frame.
+  bounds; the Native* control wrappers were removed in favour of cross-platform controls. The hosted
+  control is an airspace overlay, not part of the GPU frame.
 - IME: Win32 IMM32, Linux IBus/XIM and Wayland `text-input` v1/v3, including surrounding-text and
   delete-surrounding support; macOS `NSTextInputClient` with marked text and candidate anchoring.
 - System appearance: dark/light, contrast and reduced-motion preferences where the platform
@@ -139,7 +145,7 @@ separate `modules/mvvm` library; `modules/ui` is the toolkit.
 | IME | IMM32 | IBus/XIM | `text-input` v1/v3 | `NSTextInputClient` |
 | Native chrome | Custom | Custom | Custom / server-side | Toolbar, sidebar/outline, titlebar accessory, native menus |
 | Clipboard | Multi-MIME, files, PNG | Multi-MIME, PRIMARY, INCR | Per-MIME, PRIMARY | Multi-MIME, HTML, PNG, file URLs |
-| Drag and drop | OLE | XDND | Not yet | `NSDraggingSource` / destination |
+| Drag and drop | OLE | XDND | Wayland data device | `NSDraggingSource` / destination |
 | File dialogs | Native | Portal, `zenity`/`kdialog` | Portal | `NSOpenPanel`/`NSSavePanel` |
 | Native alerts | `TaskDialog` | In-window `Dialog` | In-window `Dialog` | `NSAlert` |
 | Native control hosting | `NativeViewLayer` child HWND | Not yet | Not yet | `NativeViewLayer` NSView |

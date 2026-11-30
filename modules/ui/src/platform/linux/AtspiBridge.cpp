@@ -228,6 +228,7 @@ class WindowBridge final : public AtspiBridge {
   void setTitle(std::string title) override;
   void raiseFocusEvent() override;
   void raisePropertyEvent(std::string_view relativePath, AccessibilityEvent event) override;
+  void announce(std::string_view message) override;
   [[nodiscard]] uint64_t id() const { return mId; }
   [[nodiscard]] const std::string& title() const { return mTitle; }
   [[nodiscard]] const std::function<AccessibilityNode()>& provider() const { return mProvider; }
@@ -446,6 +447,34 @@ class Server {
     return false;
   }
 
+ public:
+  void emitAnnouncement(WindowBridge* window, const std::string& message) {
+    if (window == nullptr || mConnection == nullptr) return;
+    DBusMessage* signal = dbus_message_new_signal(pathForWindow(window->id()).c_str(),
+      "org.a11y.atspi.Event.Object", "Announcement");
+    if (signal == nullptr) return;
+    DBusMessageIter iter;
+    dbus_message_iter_init_append(signal, &iter);
+    const char* detail = "";
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &detail);
+    int politeness = 1;
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &politeness);
+    int zero = 0;
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &zero);
+    DBusMessageIter variant;
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "s", &variant);
+    const char* text = message.c_str();
+    dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &text);
+    dbus_message_iter_close_container(&iter, &variant);
+    DBusMessageIter properties;
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &properties);
+    dbus_message_iter_close_container(&iter, &properties);
+    dbus_connection_send(mConnection, signal, nullptr);
+    dbus_connection_flush(mConnection);
+    dbus_message_unref(signal);
+  }
+
+ private:
   void sendStateChanged(const std::string& path, const std::string& detail, const int enabled) {
     DBusMessage* signal = dbus_message_new_signal(path.c_str(), "org.a11y.atspi.Event.Object",
       "StateChanged");
@@ -557,6 +586,10 @@ void WindowBridge::raiseFocusEvent() {
 void WindowBridge::raisePropertyEvent(const std::string_view relativePath,
     const AccessibilityEvent event) {
   if (mServer != nullptr) mServer->emitProperty(this, relativePath, event);
+}
+
+void WindowBridge::announce(const std::string_view message) {
+  if (mServer != nullptr) mServer->emitAnnouncement(this, std::string(message));
 }
 
 struct Reply {

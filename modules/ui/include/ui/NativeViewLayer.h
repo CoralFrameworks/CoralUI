@@ -27,11 +27,11 @@ namespace coral::ui {
  * Hosts a native platform view (for example an `NSView*` on macOS) above the Metal content at this
  * layer's absolute logical bounds. The native view is borrowed and must outlive the layer.
  *
- * This is the platform-neutral host for native-control extensions. The core layer only synchronizes
- * attachment, frame and visibility through `Window::setNativeViewBounds`/`removeNativeView`; each
- * `WindowPlatform` backend decides what a native view is. Concrete AppKit controls live under
- * `ui/macos` and `coral::ui::macos`, not in the cross-platform control namespace. On a platform
- * whose backend has not implemented the hooks, the layer is inert.
+ * This is the platform-neutral host for an application-owned native view. The core layer only
+ * synchronizes attachment, frame and visibility through `Window::setNativeViewBounds`/
+ * `removeNativeView`; each `WindowPlatform` backend decides what a native view is. The legacy
+ * AppKit/Win32 control wrappers are gone: use the cross-platform controls for product UI. On a
+ * platform whose backend has not implemented the hooks, the layer is inert.
  */
 class NativeViewLayer : public Layer {
  public:

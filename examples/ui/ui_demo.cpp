@@ -84,14 +84,6 @@
 #include <ui/TextLayer.h>
 #include <ui/Theme.h>
 
-#if defined(__APPLE__)
-#include <ui/macos/NativeButton.h>
-#include <ui/macos/NativePopUpButton.h>
-#include <ui/macos/NativeSearchField.h>
-#include <ui/macos/NativeProgressIndicator.h>
-#include <ui/macos/NativeSwitch.h>
-#include <ui/macos/NativeStepper.h>
-#endif
 #include "gallery_sections.h"
 
 #include <ui/Window.h>

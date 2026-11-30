@@ -26,7 +26,8 @@ namespace coral::ui {
 /**
  * Process-wide handlers for application lifecycle events the OS raises outside a window.
  *
- * The macOS AppKit delegate forwards open/reopen/quit here. They are process-wide rather than
+ * The macOS AppKit delegate forwards open/reopen/quit here; Windows forwards them through
+ * `SingleInstance`. They are process-wide rather than
  * per-Application because AppKit owns exactly one application object; a second Application in the
  * same process would share them.
  */

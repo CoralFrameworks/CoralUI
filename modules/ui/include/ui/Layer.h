@@ -77,6 +77,12 @@ enum class AccessibilityRole : uint8_t {
   Group,
 };
 
+/** How a screen reader should announce changes to a live region. */
+enum class AccessibilityLiveRegion : uint8_t {
+  Off,
+  Polite,
+  Assertive,
+};
 /** How a child aligns itself on the cross axis, overriding the container's rule. */
 enum class AlignSelf : uint8_t {
   Auto,
@@ -993,6 +999,25 @@ public:
    *
    * A platform bridge uses it to implement its range pattern; the default is "no range".
    */
+  void setAccessibleLiveRegion(AccessibilityLiveRegion region) noexcept {
+    mAccessibleLiveRegion = region;
+  }
+  [[nodiscard]] AccessibilityLiveRegion accessibleLiveRegion() const noexcept {
+    return mAccessibleLiveRegion;
+  }
+  /** Opt this layer into the accessibility Drag pattern. */
+  void setAccessibleDragSource(bool enabled) noexcept {
+    mAccessibleDragSource = enabled;
+  }
+  [[nodiscard]] virtual bool accessibleDragSource() const noexcept {
+    return mAccessibleDragSource;
+  }
+  /** True while this layer is acting as an active drag source. */
+  [[nodiscard]] virtual bool accessibleDragging() const noexcept { return false; }
+  /** True when this layer accepts external drop payloads; the accessibility DropTarget pattern. */
+  [[nodiscard]] virtual bool accessibleDropTarget() const {
+    return false;
+  }
   [[nodiscard]] virtual std::optional<AccessibleRange> accessibleRange() const {
     return std::nullopt;
   }
@@ -1320,6 +1345,8 @@ private:
   std::string mAccessibleValue;
   bool mAccessibleSelected = false;
   bool mAccessibleEditable = false;
+  bool mAccessibleDragSource = false;
+  AccessibilityLiveRegion mAccessibleLiveRegion = AccessibilityLiveRegion::Off;
   std::function<void()> mAccessibleOnSelect;
   AccessibilityRole mAccessibleRole = AccessibilityRole::Generic;
   Rect mBounds{};

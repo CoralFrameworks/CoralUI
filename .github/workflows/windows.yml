@@ -66,7 +66,10 @@ jobs:
       - name: Build and test
         shell: cmd
         run: |
-          scripts\build-windows.cmd -Tests > windows-build.log 2>&1
+          rem `call` is required: without it cmd transfers control to the child batch file, so the
+          rem child's `exit /b` ends this script too and neither the errorlevel check nor the log
+          rem dump below ever runs. That is why a failure used to show only the wrapper command.
+          call scripts\build-windows.cmd -Tests > windows-build.log 2>&1
           if errorlevel 1 (
             type windows-build.log
             exit /b 1
@@ -79,7 +82,7 @@ jobs:
           name: windows-build
           path: |
             windows-build.log
-            out/windows/**/*.log
-            out/windows/**/*.png
+            out/windows-x64/**/*.log
+            out/windows-x64/**/*.png
           if-no-files-found: ignore
           retention-days: 7

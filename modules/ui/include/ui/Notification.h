@@ -35,14 +35,21 @@ enum class NotificationAuthorization : uint8_t {
 
 using NotificationAuthorizationHandler =
   std::function<void(NotificationAuthorization)>;
+/** Called when the user activates the most recently posted notification. */
+using NotificationActivationHandler = std::function<void()>;
 
 /**
  * Delivers a local user notification.
  *
  * macOS uses UserNotifications when the process has a bundle identifier and falls back to
- * NSUserNotificationCenter for command-line tools.
+ * NSUserNotificationCenter for command-line tools. Windows prefers a WinRT toast when the process
+ * has a package identity or an explicit AppUserModelID, and otherwise uses the notification area.
+ * Linux uses the session D-Bus `org.freedesktop.Notifications` service and the `default` action;
+ * `onActivate` runs from the D-Bus dispatch thread. `onActivate` runs when the user clicks the most
+ * recently posted notification; on Windows the tray fallback and toast path both invoke it.
  */
-bool postUserNotification(std::string_view title, std::string_view body);
+bool postUserNotification(std::string_view title, std::string_view body,
+  NotificationActivationHandler onActivate = {});
 
 /** Requests alert/sound/badge authorization; the handler runs on the main queue. */
 bool requestNotificationAuthorization(NotificationAuthorizationHandler handler = {});

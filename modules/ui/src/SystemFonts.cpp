@@ -16,6 +16,8 @@
 
 #include <ui/SystemFonts.h>
 
+#include "SystemFontsPaths.h"
+
 #include <graphics/Font.h>
 #include <graphics/FontFallback.h>
 #include <graphics/Typeface.h>
@@ -66,31 +68,8 @@ int priorityFor(const std::string& lowercaseName) {
 }
 
 std::vector<std::string> platformFontDirectories() {
-  std::vector<std::string> directories;
-#if defined(_WIN32)
-  if (const char* windows = std::getenv("WINDIR")) {
-    directories.emplace_back(std::string(windows) + "\\Fonts");
-  }
-  if (const char* local = std::getenv("LOCALAPPDATA")) {
-    directories.emplace_back(std::string(local) + "\\Microsoft\\Windows\\Fonts");
-  }
-#elif defined(__APPLE__)
-  directories.emplace_back("/System/Library/Fonts");
-  directories.emplace_back("/Library/Fonts");
-  if (const char* home = std::getenv("HOME")) {
-    directories.emplace_back(std::string(home) + "/Library/Fonts");
-  }
-#else
-  directories.emplace_back("/usr/share/fonts");
-  directories.emplace_back("/usr/local/share/fonts");
-  if (const char* home = std::getenv("HOME")) {
-    directories.emplace_back(std::string(home) + "/.local/share/fonts");
-    directories.emplace_back(std::string(home) + "/.fonts");
-  }
-#endif
-  return directories;
+  return detail::systemFontDirectories();
 }
-
 bool hasFontExtension(const std::string& lowercaseName) {
   static constexpr const char* kExtensions[] = { ".ttf", ".otf", ".ttc", ".otc" };
   for (const char* extension: kExtensions) {

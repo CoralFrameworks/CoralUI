@@ -21,8 +21,13 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <ole2.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
 
+#include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <cwchar>
 #include <memory>
@@ -152,17 +157,202 @@ struct DropFilesHeader {
   BOOL fWide;
 };
 
+/** Delayed-render IDataObject for CFSTR_FILEDESCRIPTORW / CFSTR_FILECONTENTS. */
+class VirtualFileDataObject final : public IDataObject {
+ public:
+  struct File {
+    std::string name;
+    std::string contents;
+  };
+
+  explicit VirtualFileDataObject(std::vector<File> files) : mFiles(std::move(files)) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) return E_INVALIDARG;
+    *out = nullptr;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDataObject)) {
+      *out = static_cast<IDataObject*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++mRefCount; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = --mRefCount;
+    if (count == 0) delete this;
+    return count;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetData(FORMATETC* format, STGMEDIUM* medium) override {
+    if (format == nullptr || medium == nullptr) return E_INVALIDARG;
+    std::memset(medium, 0, sizeof(*medium));
+    if (format->cfFormat == descriptorFormat() && (format->tymed & TYMED_HGLOBAL) != 0) {
+      return descriptor(*medium);
+    }
+    if (format->cfFormat == contentsFormat() && (format->tymed & TYMED_ISTREAM) != 0 &&
+        format->lindex >= 0 && static_cast<size_t>(format->lindex) < mFiles.size()) {
+      const File& file = mFiles[static_cast<size_t>(format->lindex)];
+      IStream* stream = SHCreateMemStream(reinterpret_cast<const BYTE*>(file.contents.data()),
+        static_cast<UINT>(file.contents.size()));
+      if (stream == nullptr) return E_OUTOFMEMORY;
+      medium->tymed = TYMED_ISTREAM;
+      medium->pstm = stream;
+      return S_OK;
+    }
+    return DV_E_FORMATETC;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* format) override {
+    if (format == nullptr) return E_INVALIDARG;
+    if (format->cfFormat == descriptorFormat()) return (format->tymed & TYMED_HGLOBAL) ? S_OK : DV_E_TYMED;
+    if (format->cfFormat == contentsFormat()) {
+      if ((format->tymed & TYMED_ISTREAM) == 0) return DV_E_TYMED;
+      if (format->lindex < 0 || static_cast<size_t>(format->lindex) >= mFiles.size()) {
+        return DV_E_LINDEX;
+      }
+      return S_OK;
+    }
+    return DV_E_FORMATETC;
+  }
+  HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
+    if (out != nullptr) *out = FORMATETC{};
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD direction, IEnumFORMATETC** out) override {
+    if (direction != DATADIR_GET || out == nullptr) return E_NOTIMPL;
+    FORMATETC formats[2]{};
+    formats[0].cfFormat = descriptorFormat();
+    formats[0].dwAspect = DVASPECT_CONTENT;
+    formats[0].lindex = -1;
+    formats[0].tymed = TYMED_HGLOBAL;
+    formats[1].cfFormat = contentsFormat();
+    formats[1].dwAspect = DVASPECT_CONTENT;
+    formats[1].lindex = -1;
+    formats[1].tymed = TYMED_ISTREAM;
+    return SHCreateStdEnumFmtEtc(2, formats, out);
+  }
+  HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override {
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+  HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override {
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+  HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override {
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+
+ private:
+  static UINT descriptorFormat() {
+    static const UINT format = RegisterClipboardFormatW(L"FileGroupDescriptorW");
+    return format;
+  }
+  static UINT contentsFormat() {
+    static const UINT format = RegisterClipboardFormatW(L"FileContents");
+    return format;
+  }
+
+  HRESULT descriptor(STGMEDIUM& medium) const {
+    if (mFiles.empty()) return E_FAIL;
+    const size_t count = mFiles.size();
+    const size_t bytes = sizeof(FILEGROUPDESCRIPTORW) +
+      (count - 1) * sizeof(FILEDESCRIPTORW);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (memory == nullptr) return E_OUTOFMEMORY;
+    void* locked = GlobalLock(memory);
+    if (locked == nullptr) {
+      GlobalFree(memory);
+      return E_OUTOFMEMORY;
+    }
+    auto* group = static_cast<FILEGROUPDESCRIPTORW*>(locked);
+    group->cItems = static_cast<UINT>(count);
+    for (size_t index = 0; index < count; ++index) {
+      FILEDESCRIPTORW& entry = group->fgd[index];
+      entry.dwFlags = FD_ATTRIBUTES | FD_FILESIZE;
+      entry.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+      entry.nFileSizeHigh = static_cast<DWORD>(mFiles[index].contents.size() >> 32);
+      entry.nFileSizeLow = static_cast<DWORD>(mFiles[index].contents.size() & 0xFFFFFFFFu);
+      const std::wstring name = utf8ToUtf16(mFiles[index].name);
+      const size_t length = std::min<size_t>(name.size(), std::size(entry.cFileName) - 1);
+      std::copy_n(name.data(), length, entry.cFileName);
+      entry.cFileName[length] = L'\0';
+    }
+    GlobalUnlock(memory);
+    medium.tymed = TYMED_HGLOBAL;
+    medium.hGlobal = memory;
+    return S_OK;
+  }
+
+  std::atomic<ULONG> mRefCount{ 1 };
+  std::vector<File> mFiles;
+};
 class Win32Clipboard final : public Clipboard {
 public:
+  bool setVirtualFiles(std::vector<VirtualFile> files) override {
+    std::vector<VirtualFileDataObject::File> entries;
+    for (VirtualFile& file: files) {
+      if (file.name.empty()) continue;
+      entries.push_back({ std::move(file.name), std::move(file.contents) });
+    }
+    if (entries.empty()) return false;
+    auto* data = new VirtualFileDataObject(std::move(entries));
+    const HRESULT result = OleSetClipboard(data);
+    data->Release();
+    return SUCCEEDED(result);
+  }
   [[nodiscard]] std::string get(const std::string& mime) const override {
     if (mime == "text/plain") return readText();
     if (mime == "text/uri-list") return readFiles();
     if (mime == "text/html") return readHtml();
     if (mime == "image/png") return readPng();
+    if (mime == "text/rtf") return readRaw(rtfFormat());
+    if (mime.find("/") != std::string::npos) return readRaw(customFormat(mime));
     return {};
   }
 
+  bool setFormats(const std::vector<Format>& formats) override {
+    if (formats.empty()) return false;
+    OleSetClipboard(nullptr);
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return false;
+    for (const Format& format: formats) {
+      bool written = false;
+      if (format.mime == "text/plain") {
+        written = writeTextLocked(format.data);
+      } else if (format.mime == "text/html") {
+        written = writeHtmlLocked(format.data);
+      } else if (format.mime == "image/png") {
+        written = writePngLocked(format.data);
+      } else if (format.mime == "text/rtf") {
+        written = writeRawLocked(rtfFormat(), format.data);
+      } else if (format.mime.find("/") != std::string::npos) {
+        written = writeRawLocked(customFormat(format.mime), format.data);
+      } else if (format.mime == "text/uri-list") {
+        std::vector<std::string> paths;
+        size_t offset = 0;
+        while (offset < format.data.size()) {
+          size_t end = format.data.find('\n', offset);
+          if (end == std::string::npos) end = format.data.size();
+          std::string line = format.data.substr(offset, end - offset);
+          offset = end + 1;
+          if (!line.empty() && line.back() == '\r') line.pop_back();
+          if (!line.empty() && line.front() != '#') paths.push_back(std::move(line));
+        }
+        written = writeFilesLocked(paths);
+      }
+      if (!written) return false;
+    }
+    notifyChanged();
+    return true;
+  }
   bool set(const std::string& mime, std::string data) override {
+    OleSetClipboard(nullptr);
     if (mime == "text/plain") {
       writeText(std::move(data));
       notifyChanged();
@@ -193,6 +383,16 @@ public:
       notifyChanged();
       return true;
     }
+    if (mime == "text/rtf") {
+      writeRaw(rtfFormat(), std::move(data));
+      notifyChanged();
+      return true;
+    }
+    if (mime.find("/") != std::string::npos) {
+      writeRaw(customFormat(mime), std::move(data));
+      notifyChanged();
+      return true;
+    }
     return false;
   }
 
@@ -202,10 +402,130 @@ public:
     if (IsClipboardFormatAvailable(CF_HDROP) != FALSE) result.emplace_back("text/uri-list");
     if (IsClipboardFormatAvailable(htmlFormat()) != FALSE) result.emplace_back("text/html");
     if (IsClipboardFormatAvailable(pngFormat()) != FALSE) result.emplace_back("image/png");
+    if (IsClipboardFormatAvailable(rtfFormat()) != FALSE) result.emplace_back("text/rtf");
+    ClipboardOpenScope clip;
+    if (clip.isOpen()) {
+      UINT format = 0;
+      while ((format = EnumClipboardFormats(format)) != 0) {
+        if (format < 0xC000) continue;
+        wchar_t name[256]{};
+        const int length = GetClipboardFormatNameW(format, name, static_cast<int>(std::size(name)));
+        if (length <= 0) continue;
+        std::string mime = utf16ToUtf8(name, static_cast<size_t>(length));
+        if (mime.find("/") != std::string::npos &&
+            std::find(result.begin(), result.end(), mime) == result.end()) {
+          result.push_back(std::move(mime));
+        }
+      }
+    }
     return result;
   }
 
 private:
+  static UINT rtfFormat() {
+    static const UINT format = RegisterClipboardFormatW(L"Rich Text Format");
+    return format;
+  }
+
+  static UINT customFormat(const std::string_view mime) {
+    const std::wstring wide = utf8ToUtf16(mime);
+    return wide.empty() ? 0 : RegisterClipboardFormatW(wide.c_str());
+  }
+
+  [[nodiscard]] static std::string readRaw(const UINT format) {
+    if (format == 0) return {};
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen()) return {};
+    const HANDLE data = GetClipboardData(format);
+    if (data == nullptr) return {};
+    GlobalLockScope lock(static_cast<HGLOBAL>(data));
+    if (!lock.valid()) return {};
+    const auto* bytes = lock.as<char>();
+    const SIZE_T size = GlobalSize(static_cast<HGLOBAL>(data));
+    if (bytes == nullptr || size == 0) return {};
+    return std::string(bytes, size);
+  }
+
+  static bool writeRawLocked(const UINT format, const std::string& data) {
+    if (format == 0 || data.empty()) return false;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, data.size());
+    if (memory == nullptr) return false;
+    GlobalFreeScope freeScope(memory);
+    {
+      GlobalLockScope lock(memory);
+      if (!lock.valid()) return false;
+      std::memcpy(lock.as<char>(), data.data(), data.size());
+    }
+    if (SetClipboardData(format, memory) == nullptr) return false;
+    freeScope.release();
+    return true;
+  }
+
+  static void writeRaw(const UINT format, std::string data) {
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return;
+    (void)writeRawLocked(format, data);
+  }
+
+  static uint32_t readU32(const char* bytes) {
+    uint32_t value = 0;
+    std::memcpy(&value, bytes, sizeof(value));
+    return value;
+  }
+
+  static uint32_t dibPaletteBytes(const std::string& dib) {
+    if (dib.size() < 40) return 0;
+    const uint32_t header = readU32(dib.data());
+    if (header < 40) return 0;
+    const uint32_t bitCount = readU32(dib.data() + 14);
+    uint32_t colors = readU32(dib.data() + 32);
+    if (colors == 0 && bitCount <= 8) colors = 1u << bitCount;
+    return colors * 4;
+  }
+
+  [[nodiscard]] static std::string readBitmap() {
+    std::string dib = readRaw(CF_DIBV5);
+    UINT format = CF_DIBV5;
+    if (dib.empty()) {
+      dib = readRaw(CF_DIB);
+      format = CF_DIB;
+    }
+    (void)format;
+    if (dib.size() < 40) return {};
+    const uint32_t header = readU32(dib.data());
+    if (header < 40 || header > dib.size()) return {};
+    uint32_t palette = dibPaletteBytes(dib);
+    if (palette > dib.size() - header) palette = static_cast<uint32_t>(dib.size() - header);
+    const uint32_t offset = 14u + header + palette;
+    if (offset > 14u + dib.size()) return {};
+    BITMAPFILEHEADER file{};
+    file.bfType = 0x4D42;
+    file.bfSize = static_cast<DWORD>(14u + dib.size());
+    file.bfOffBits = offset;
+    std::string bmp(sizeof(BITMAPFILEHEADER), '\0');
+    std::memcpy(bmp.data(), &file, sizeof(file));
+    bmp += dib;
+    return bmp;
+  }
+
+  static bool writeBitmapLocked(const std::string& bmp) {
+    if (bmp.size() < sizeof(BITMAPFILEHEADER) + 40) return false;
+    BITMAPFILEHEADER file{};
+    std::memcpy(&file, bmp.data(), sizeof(file));
+    if (file.bfType != 0x4D42 || file.bfOffBits < 14) return false;
+    std::string dib = bmp.substr(14);
+    if (dib.size() < 40) return false;
+    const uint32_t header = readU32(dib.data());
+    UINT format = header >= 124 ? CF_DIBV5 : CF_DIB;
+    return writeRawLocked(format, dib);
+  }
+
+  static void writeBitmap(std::string bmp) {
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return;
+    (void)writeBitmapLocked(bmp);
+  }
+
   static UINT htmlFormat() {
     static const UINT format = RegisterClipboardFormatW(L"HTML Format");
     return format;
@@ -248,19 +568,25 @@ private:
     return std::string(bytes, size);
   }
 
-  static void writePng(std::string png) {
-    ClipboardOpenScope clipboard;
-    if (!clipboard.isOpen()) return;
-    if (EmptyClipboard() == FALSE) return;
+  static bool writePngLocked(std::string png) {
+    if (png.empty()) return false;
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, png.size());
-    if (memory == nullptr) return;
+    if (memory == nullptr) return false;
     GlobalFreeScope freeScope(memory);
     {
       GlobalLockScope lock(memory);
-      if (!lock.valid()) return;
+      if (!lock.valid()) return false;
       std::memcpy(lock.as<char>(), png.data(), png.size());
     }
-    if (SetClipboardData(pngFormat(), memory) != nullptr) freeScope.release();
+    if (SetClipboardData(pngFormat(), memory) == nullptr) return false;
+    freeScope.release();
+    return true;
+  }
+
+  static void writePng(std::string png) {
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return;
+    (void)writePngLocked(std::move(png));
   }
   [[nodiscard]] static std::string readHtml() {
     ClipboardOpenScope clipboard;
@@ -308,7 +634,7 @@ private:
     return list;
   }
 
-  static void writeFiles(const std::vector<std::string>& paths) {
+  static bool writeFilesLocked(const std::vector<std::string>& paths) {
     std::wstring block;
     for (const std::string& path: paths) {
       const std::wstring wide = utf8ToUtf16(path);
@@ -316,69 +642,74 @@ private:
       block += wide;
       block.push_back(L'\0');
     }
-    if (block.empty()) return;
+    if (block.empty()) return false;
     block.push_back(L'\0');
     const size_t bytes = sizeof(DropFilesHeader) + block.size() * sizeof(wchar_t);
-    ClipboardOpenScope clipboard;
-    if (!clipboard.isOpen()) return;
-    if (EmptyClipboard() == FALSE) return;
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (memory == nullptr) return;
+    if (memory == nullptr) return false;
     GlobalFreeScope freeScope(memory);
     {
       GlobalLockScope lock(memory);
-      if (!lock.valid()) return;
+      if (!lock.valid()) return false;
       auto* drop = lock.as<DropFilesHeader>();
       drop->pFiles = static_cast<DWORD>(sizeof(DropFilesHeader));
       drop->fWide = TRUE;
       std::memcpy(reinterpret_cast<char*>(drop) + sizeof(DropFilesHeader), block.data(),
         block.size() * sizeof(wchar_t));
     }
-    if (SetClipboardData(CF_HDROP, memory) != nullptr) freeScope.release();
+    if (SetClipboardData(CF_HDROP, memory) == nullptr) return false;
+    freeScope.release();
+    return true;
+  }
+
+  static void writeFiles(const std::vector<std::string>& paths) {
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return;
+    (void)writeFilesLocked(paths);
+  }
+
+  static bool writeHtmlLocked(std::string html) {
+    const size_t bytes = html.size() + 1;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (memory == nullptr) return false;
+    GlobalFreeScope freeScope(memory);
+    {
+      GlobalLockScope lock(memory);
+      if (!lock.valid()) return false;
+      std::memcpy(lock.as<char>(), html.c_str(), bytes);
+    }
+    if (SetClipboardData(htmlFormat(), memory) == nullptr) return false;
+    freeScope.release();
+    return true;
   }
 
   static void writeHtml(std::string html) {
-    const size_t bytes = html.size() + 1;
     ClipboardOpenScope clipboard;
-    if (!clipboard.isOpen()) return;
-    if (EmptyClipboard() == FALSE) return;
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (memory == nullptr) return;
-    GlobalFreeScope freeScope(memory);
-    {
-      GlobalLockScope lock(memory);
-      if (!lock.valid()) return;
-      std::memcpy(lock.as<char>(), html.c_str(), bytes);
-    }
-    if (SetClipboardData(htmlFormat(), memory) != nullptr) freeScope.release();
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return;
+    (void)writeHtmlLocked(std::move(html));
   }
 
-  static void writeText(std::string text) {
+  static bool writeTextLocked(std::string text) {
     const std::wstring wide = utf8ToUtf16(text);
-    ClipboardOpenScope clipboard;
-    if (!clipboard.isOpen()) {
-      return;
-    }
-    if (EmptyClipboard() == FALSE) {
-      return;
-    }
     const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (memory == nullptr) {
-      return;
-    }
+    if (memory == nullptr) return false;
     GlobalFreeScope freeScope(memory);
     {
       GlobalLockScope lock(memory);
-      if (!lock.valid()) {
-        return;
-      }
+      if (!lock.valid()) return false;
       std::memcpy(lock.as<wchar_t>(), wide.c_str(), bytes);
     }
     // On success the clipboard owns the handle; on failure the scope frees it.
-    if (SetClipboardData(CF_UNICODETEXT, memory) != nullptr) {
-      freeScope.release();
-    }
+    if (SetClipboardData(CF_UNICODETEXT, memory) == nullptr) return false;
+    freeScope.release();
+    return true;
+  }
+
+  static void writeText(std::string text) {
+    ClipboardOpenScope clipboard;
+    if (!clipboard.isOpen() || EmptyClipboard() == FALSE) return;
+    (void)writeTextLocked(std::move(text));
   }
 };
 

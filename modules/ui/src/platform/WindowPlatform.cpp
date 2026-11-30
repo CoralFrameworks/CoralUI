@@ -15,6 +15,7 @@
  */
 
 #include "WindowPlatform.h"
+#include "PlatformFactory.h"
 
 #include <cstdlib>
 #include <cstdio>
