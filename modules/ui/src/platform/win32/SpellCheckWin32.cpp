@@ -228,17 +228,20 @@ ComPtr<ISpellChecker> createChecker(const std::string_view language) {
 
 } // namespace
 
-std::vector<SpellIssue> spellCheck(const std::string_view text, const std::string_view language) {
-  std::vector<SpellIssue> issues;
-  if (text.empty()) return issues;
+namespace {
+
+void spellCheckImpl(std::vector<SpellIssue>* out, const std::string_view text,
+    const std::string_view language) {
+  out->clear();
+  if (text.empty()) return;
   ComApartment apartment;
-  if (!apartment.usable()) return issues;
+  if (!apartment.usable()) return;
   const ComPtr<ISpellChecker> checker = createChecker(language);
-  if (checker == nullptr) return issues;
+  if (checker == nullptr) return;
   const std::wstring wide = utf16(text);
-  if (wide.empty()) return issues;
+  if (wide.empty()) return;
   ComPtr<IEnumSpellingError> errors;
-  if (!checkText(checker.Get(), wide.c_str(), errors.GetAddressOf())) return issues;
+  if (!checkText(checker.Get(), wide.c_str(), errors.GetAddressOf())) return;
   for (;;) {
     ComPtr<ISpellingError> error;
     if (!nextError(errors.Get(), error.GetAddressOf())) break;
@@ -247,56 +250,119 @@ std::vector<SpellIssue> spellCheck(const std::string_view text, const std::strin
     if (!errorRange(error.Get(), &start, &length)) continue;
     const std::size_t begin = utf8Offset(wide, start);
     const std::size_t end = utf8Offset(wide, start + length);
-    if (end > begin) issues.push_back({ begin, end });
+    if (end > begin) out->push_back({ begin, end });
   }
+}
+
+void spellSuggestionsImpl(std::vector<std::string>* out, const std::string_view word,
+    const std::string_view language) {
+  out->clear();
+  if (word.empty()) return;
+  ComApartment apartment;
+  if (!apartment.usable()) return;
+  const ComPtr<ISpellChecker> checker = createChecker(language);
+  if (checker == nullptr) return;
+  const std::wstring wide = utf16(word);
+  if (wide.empty()) return;
+  ComPtr<IEnumString> values;
+  if (!suggestRaw(checker.Get(), wide.c_str(), values.GetAddressOf())) return;
+  for (;;) {
+    LPOLESTR value = nullptr;
+    ULONG fetched = 0;
+    if (!nextSuggestion(values.Get(), &value, &fetched)) break;
+    out->push_back(fromBstr(value));
+    CoTaskMemFree(value);
+    if (out->size() >= 8) break;
+  }
+}
+
+void spellCorrectionImpl(std::string* out, const std::string_view word,
+    const std::string_view language) {
+  out->clear();
+  if (word.empty()) return;
+  ComApartment apartment;
+  if (!apartment.usable()) return;
+  const ComPtr<ISpellChecker> checker = createChecker(language);
+  if (checker == nullptr) return;
+  const std::wstring wide = utf16(word);
+  if (wide.empty()) return;
+  ComPtr<IEnumSpellingError> errors;
+  if (!checkText(checker.Get(), wide.c_str(), errors.GetAddressOf())) return;
+  ComPtr<ISpellingError> error;
+  if (!nextError(errors.Get(), error.GetAddressOf())) return;
+  BstrOwner correction;
+  if (!correctionFor(error.Get(), correction.address())) return;
+  *out = fromBstr(correction.get());
+}
+
+// The public entry points add a last-resort SEH boundary around the whole call. The spell-checking
+// service can AV after a partially successful COM call, including while the COM objects are being
+// released; guarding only the individual API call would then crash in a destructor outside that
+// guard. SEH does not run the C++ destructors of the nested call, so a COM object that may be
+// corrupt is leaked instead of being released through a broken vtable.
+
+void spellCheckSafe(std::vector<SpellIssue>* out, const std::string_view text,
+    const std::string_view language) {
+  __try {
+    spellCheckImpl(out, text, language);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
+void spellSuggestionsSafe(std::vector<std::string>* out, const std::string_view word,
+    const std::string_view language) {
+  __try {
+    spellSuggestionsImpl(out, word, language);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
+void spellCorrectionSafe(std::string* out, const std::string_view word,
+    const std::string_view language) {
+  __try {
+    spellCorrectionImpl(out, word, language);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
+bool supportsSpellCheckingImpl() noexcept {
+  ComApartment apartment;
+  if (!apartment.usable()) return false;
+  ComPtr<ISpellCheckerFactory> factory;
+  return createFactoryRaw(factory.GetAddressOf());
+}
+
+bool supportsSpellCheckingSafe() noexcept {
+  __try {
+    return supportsSpellCheckingImpl();
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+} // namespace
+
+std::vector<SpellIssue> spellCheck(const std::string_view text, const std::string_view language) {
+  std::vector<SpellIssue> issues;
+  spellCheckSafe(&issues, text, language);
   return issues;
 }
 
 std::vector<std::string> spellSuggestions(const std::string_view word,
     const std::string_view language) {
   std::vector<std::string> suggestions;
-  if (word.empty()) return suggestions;
-  ComApartment apartment;
-  if (!apartment.usable()) return suggestions;
-  const ComPtr<ISpellChecker> checker = createChecker(language);
-  if (checker == nullptr) return suggestions;
-  const std::wstring wide = utf16(word);
-  if (wide.empty()) return suggestions;
-  ComPtr<IEnumString> values;
-  if (!suggestRaw(checker.Get(), wide.c_str(), values.GetAddressOf())) return suggestions;
-  for (;;) {
-    LPOLESTR value = nullptr;
-    ULONG fetched = 0;
-    if (!nextSuggestion(values.Get(), &value, &fetched)) break;
-    suggestions.push_back(fromBstr(value));
-    CoTaskMemFree(value);
-    if (suggestions.size() >= 8) break;
-  }
+  spellSuggestionsSafe(&suggestions, word, language);
   return suggestions;
 }
 
 std::string spellCorrection(const std::string_view word, const std::string_view language) {
-  if (word.empty()) return {};
-  ComApartment apartment;
-  if (!apartment.usable()) return {};
-  const ComPtr<ISpellChecker> checker = createChecker(language);
-  if (checker == nullptr) return {};
-  const std::wstring wide = utf16(word);
-  if (wide.empty()) return {};
-  ComPtr<IEnumSpellingError> errors;
-  if (!checkText(checker.Get(), wide.c_str(), errors.GetAddressOf())) return {};
-  ComPtr<ISpellingError> error;
-  if (!nextError(errors.Get(), error.GetAddressOf())) return {};
-  BstrOwner correction;
-  if (!correctionFor(error.Get(), correction.address())) return {};
-  return fromBstr(correction.get());
+  std::string correction;
+  spellCorrectionSafe(&correction, word, language);
+  return correction;
 }
 
 bool supportsSpellChecking() noexcept {
-  ComApartment apartment;
-  if (!apartment.usable()) return false;
-  ComPtr<ISpellCheckerFactory> factory;
-  return createFactoryRaw(factory.GetAddressOf());
+  return supportsSpellCheckingSafe();
 }
 
 } // namespace coral::ui
