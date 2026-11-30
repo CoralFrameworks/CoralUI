@@ -3707,6 +3707,13 @@ TEST(UiWin32, SpellCheckUsesTheWindowsSpellChecker) {
   EXPECT_GE(issues.front().end, issues.front().begin);
   EXPECT_FALSE(spellCorrection("teh", "en-US").empty());
 }
+TEST(UiWin32, SpellCheckOfAnUnsupportedLanguageReturnsNothing) {
+  // A missing language pack must answer "no issues", not take the process down: the service is
+  // optional and the runner images do not all ship the same language packs.
+  EXPECT_TRUE(spellCheck("teh cat", "zz-ZZ").empty());
+  EXPECT_TRUE(spellCorrection("teh", "zz-ZZ").empty());
+  EXPECT_TRUE(spellSuggestions("teh", "zz-ZZ").empty());
+}
 #endif
 
 #if defined(_WIN32)

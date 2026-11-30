@@ -19,6 +19,12 @@
  *
  * Windows Spell Checking API (ISpellCheckerFactory). COM failures map to "unsupported/no issues";
  * every COM pointer, BSTR and apartment is released by an RAII owner, including early returns.
+ *
+ * The API is a COM service backed by per-language packs. On an image where the factory is registered
+ * but the requested language pack is incomplete, the service can raise an access violation inside
+ * `Check`/`Next` instead of returning an error. Spelling is an optional service, so the calls that
+ * cross into it are isolated behind SEH and degrade to "no issues" rather than terminating the
+ * process.
  */
 
 #include <ui/SpellCheck.h>
@@ -107,18 +113,116 @@ class BstrOwner final {
   BSTR mValue = nullptr;
 };
 
+// The service boundary. Each helper has only POD locals because a function that needs C++
+// unwinding cannot use `__try`; the owning ComPtr/BSTR objects stay in their callers.
+
+bool createFactoryRaw(ISpellCheckerFactory** factory) {
+  if (factory == nullptr) return false;
+  __try {
+    return SUCCEEDED(CoCreateInstance(__uuidof(SpellCheckerFactory), nullptr, CLSCTX_INPROC_SERVER,
+             __uuidof(ISpellCheckerFactory), reinterpret_cast<void**>(factory))) &&
+      *factory != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *factory = nullptr;
+    return false;
+  }
+}
+
+bool isLanguageSupported(ISpellCheckerFactory* factory, const wchar_t* tag) {
+  if (factory == nullptr || tag == nullptr) return false;
+  __try {
+    BOOL supported = FALSE;
+    return SUCCEEDED(factory->IsSupported(tag, &supported)) && supported;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }}
+
+bool createCheckerRaw(ISpellCheckerFactory* factory, const wchar_t* tag,
+    ISpellChecker** checker) {
+  if (factory == nullptr) return false;
+  __try {
+    return SUCCEEDED(factory->CreateSpellChecker(tag, checker)) && *checker != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *checker = nullptr;
+    return false;
+  }
+}
+
+bool checkText(ISpellChecker* checker, const wchar_t* text, IEnumSpellingError** errors) {
+  if (checker == nullptr || text == nullptr || errors == nullptr) return false;
+  __try {
+    return SUCCEEDED(checker->Check(text, errors)) && *errors != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *errors = nullptr;
+    return false;
+  }
+}
+
+bool nextError(IEnumSpellingError* errors, ISpellingError** error) {
+  if (errors == nullptr || error == nullptr) return false;
+  __try {
+    return errors->Next(error) == S_OK && *error != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *error = nullptr;
+    return false;
+  }
+}
+
+bool errorRange(ISpellingError* error, ULONG* start, ULONG* length) {
+  if (error == nullptr || start == nullptr || length == nullptr) return false;
+  __try {
+    return SUCCEEDED(error->get_StartIndex(start)) && SUCCEEDED(error->get_Length(length));
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *start = 0;
+    *length = 0;
+    return false;
+  }
+}
+
+bool nextSuggestion(IEnumString* values, LPOLESTR* value, ULONG* fetched) {
+  if (values == nullptr || value == nullptr || fetched == nullptr) return false;
+  __try {
+    return values->Next(1, value, fetched) == S_OK && *fetched == 1 && *value != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *value = nullptr;
+    *fetched = 0;
+    return false;
+  }
+}
+
+bool suggestRaw(ISpellChecker* checker, const wchar_t* word, IEnumString** values) {
+  if (checker == nullptr || word == nullptr || values == nullptr) return false;
+  __try {
+    return SUCCEEDED(checker->Suggest(word, values)) && *values != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *values = nullptr;
+    return false;
+  }
+}
+
+bool correctionFor(ISpellingError* error, BSTR* replacement) {
+  if (error == nullptr || replacement == nullptr) return false;
+  __try {
+    CORRECTIVE_ACTION action = CORRECTIVE_ACTION_NONE;
+    return SUCCEEDED(error->get_CorrectiveAction(&action)) &&
+      action == CORRECTIVE_ACTION_REPLACE &&
+      SUCCEEDED(error->get_Replacement(replacement));
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *replacement = nullptr;
+    return false;
+  }
+}
+
 ComPtr<ISpellChecker> createChecker(const std::string_view language) {
   ComPtr<ISpellCheckerFactory> factory;
-  if (FAILED(CoCreateInstance(__uuidof(SpellCheckerFactory), nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&factory))) || factory == nullptr) {
-    return {};
-  }
+  if (!createFactoryRaw(factory.GetAddressOf())) return {};
   const std::wstring languageWide = utf16(language);
   const wchar_t* tag = language.empty() ? nullptr : languageWide.c_str();
+  // Ask the factory first: creating a checker for a language whose pack is not installed is what
+  // reaches the broken state this file guards against.
+  if (tag != nullptr && !isLanguageSupported(factory.Get(), tag)) return {};
   ComPtr<ISpellChecker> checker;
-  if (FAILED(factory->CreateSpellChecker(tag, &checker)) || checker == nullptr) {
-    return {};
-  }
+  if (!createCheckerRaw(factory.Get(), tag, checker.GetAddressOf())) return {};
   return checker;
 }
 
@@ -134,13 +238,13 @@ std::vector<SpellIssue> spellCheck(const std::string_view text, const std::strin
   const std::wstring wide = utf16(text);
   if (wide.empty()) return issues;
   ComPtr<IEnumSpellingError> errors;
-  if (FAILED(checker->Check(wide.c_str(), &errors)) || errors == nullptr) return issues;
+  if (!checkText(checker.Get(), wide.c_str(), errors.GetAddressOf())) return issues;
   for (;;) {
     ComPtr<ISpellingError> error;
-    if (errors->Next(&error) != S_OK || error == nullptr) break;
+    if (!nextError(errors.Get(), error.GetAddressOf())) break;
     ULONG start = 0;
     ULONG length = 0;
-    if (FAILED(error->get_StartIndex(&start)) || FAILED(error->get_Length(&length))) continue;
+    if (!errorRange(error.Get(), &start, &length)) continue;
     const std::size_t begin = utf8Offset(wide, start);
     const std::size_t end = utf8Offset(wide, start + length);
     if (end > begin) issues.push_back({ begin, end });
@@ -159,11 +263,11 @@ std::vector<std::string> spellSuggestions(const std::string_view word,
   const std::wstring wide = utf16(word);
   if (wide.empty()) return suggestions;
   ComPtr<IEnumString> values;
-  if (FAILED(checker->Suggest(wide.c_str(), &values)) || values == nullptr) return suggestions;
+  if (!suggestRaw(checker.Get(), wide.c_str(), values.GetAddressOf())) return suggestions;
   for (;;) {
     LPOLESTR value = nullptr;
     ULONG fetched = 0;
-    if (values->Next(1, &value, &fetched) != S_OK || fetched != 1 || value == nullptr) break;
+    if (!nextSuggestion(values.Get(), &value, &fetched)) break;
     suggestions.push_back(fromBstr(value));
     CoTaskMemFree(value);
     if (suggestions.size() >= 8) break;
@@ -180,13 +284,11 @@ std::string spellCorrection(const std::string_view word, const std::string_view 
   const std::wstring wide = utf16(word);
   if (wide.empty()) return {};
   ComPtr<IEnumSpellingError> errors;
-  if (FAILED(checker->Check(wide.c_str(), &errors)) || errors == nullptr) return {};
+  if (!checkText(checker.Get(), wide.c_str(), errors.GetAddressOf())) return {};
   ComPtr<ISpellingError> error;
-  if (errors->Next(&error) != S_OK || error == nullptr) return {};
-  CORRECTIVE_ACTION action = CORRECTIVE_ACTION_NONE;
-  if (FAILED(error->get_CorrectiveAction(&action)) || action != CORRECTIVE_ACTION_REPLACE) return {};
+  if (!nextError(errors.Get(), error.GetAddressOf())) return {};
   BstrOwner correction;
-  if (FAILED(error->get_Replacement(correction.address()))) return {};
+  if (!correctionFor(error.Get(), correction.address())) return {};
   return fromBstr(correction.get());
 }
 
@@ -194,8 +296,7 @@ bool supportsSpellChecking() noexcept {
   ComApartment apartment;
   if (!apartment.usable()) return false;
   ComPtr<ISpellCheckerFactory> factory;
-  return SUCCEEDED(CoCreateInstance(__uuidof(SpellCheckerFactory), nullptr, CLSCTX_INPROC_SERVER,
-           IID_PPV_ARGS(&factory))) && factory != nullptr;
+  return createFactoryRaw(factory.GetAddressOf());
 }
 
 } // namespace coral::ui
