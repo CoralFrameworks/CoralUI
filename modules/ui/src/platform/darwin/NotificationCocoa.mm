@@ -41,7 +41,8 @@ bool hasBundleIdentifier() {
 
 } // namespace
 
-bool postUserNotification(const std::string_view title, const std::string_view body) {
+bool postUserNotification(const std::string_view title, const std::string_view body,
+    NotificationActivationHandler) {
   if (![NSThread isMainThread]) return false;
   @autoreleasepool {
     NSString* nativeTitle = title.empty() ? nil

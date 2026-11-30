@@ -42,8 +42,10 @@ struct SystemImageOptions {
  * Loads a platform system image (SF Symbols on macOS) as a regular `graphics::Image`.
  *
  * On macOS this is `NSImage imageWithSystemSymbolName:accessibilityDescription:`, rendered into a
- * bitmap at the requested scale. The result can be drawn by `ImageLayer`/`IconButton` like any other
- * image. A platform without system images returns an empty image.
+ * bitmap at the requested scale. On Windows, names are resolved through a curated SF-name to Segoe
+ * Fluent Icons/MDL2 map; arbitrary glyphs can be requested as `u:E713`, `U+E713` or `0xE713`. The
+ * result can be drawn by `ImageLayer`/`IconButton` like any other image. A platform without system
+ * images returns an empty image.
  */
 [[nodiscard]] graphics::Image systemSymbolImage(std::string_view name,
   const SystemImageOptions& options = {});

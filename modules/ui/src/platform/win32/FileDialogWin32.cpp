@@ -91,6 +91,7 @@ void configureDialog(IFileDialog* dialog, const FileDialogOptions& options,
   DWORD flags = 0;
   dialog->GetOptions(&flags);
   flags |= FOS_FORCEFILESYSTEM;
+  if (!save && options.canChooseDirectories) flags |= FOS_PICKFOLDERS;
   if (!save && options.allowMultiple) flags |= FOS_ALLOWMULTISELECT;
   if (save) flags |= FOS_OVERWRITEPROMPT;
   dialog->SetOptions(flags);

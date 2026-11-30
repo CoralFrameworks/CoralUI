@@ -67,17 +67,6 @@ These sizes apply when a control is constructed without a font, which is useful 
 | `Badge` | 18 high |
 | `Link` | 20 high |
 
-## Native macOS
-
-| Control | Default / option |
-|---|---|
-| `NativeProgressIndicator` | bar 160×12, spinning 20×20 |
-| `NativeStepper` | 19×27 |
-| `NativeControlSize` | Small / Regular / Large → NSControlSize |
-
-The native wrappers expose `preferredSize()`/`setPreferredSize()` so Flex/Stack can lay them out.
-Gallery uses a Flex row for the native block.
-
 ## Theme tokens
 
 Spacing comes from `Theme::spacing` and control metrics from `Theme::controls`; a theme can set the

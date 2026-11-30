@@ -35,8 +35,8 @@ namespace coral::ui {
 /**
  * A multi-format clipboard.
  *
- * Formats are MIME types ("text/plain", "text/uri-list", "text/html", "image/png", or an
- * application-private type). `get`/`set` are synchronous because `TextInput` needs the data in the
+ * Formats are MIME types ("text/plain", "text/uri-list", "text/html", "image/png", "image/bmp",
+ * "text/rtf", or an application-private type). Windows registers an unknown MIME type as a clipboard format with\n * the same name, so both ends of a private transfer agree on the representation. `get`/`set` are synchronous because `TextInput` needs the data in the
  * same event; a backend that can only read asynchronously (Wayland's data device) waits internally,
  * which is what the current Linux backends do.
  *
@@ -49,18 +49,56 @@ class Clipboard {
   /** Called after the content changed (a local `set`, or a platform notification). */
   using ChangeHandler = std::function<void()>;
 
+  /** One in-memory file exposed as a promised/virtual file, without a real path. */
+  struct VirtualFile {
+    std::string name;
+    std::string contents;
+  };
+  /** One representation published in a single clipboard transaction. */
+  struct Format {
+    std::string mime;
+    std::string data;
+  };
+
   virtual ~Clipboard() = default;
 
   /** Reads @p mime; an empty string when the format is absent. */
   [[nodiscard]] virtual std::string get(const std::string& mime) const = 0;
   /**
+   * Publishes several representations in one clipboard transaction.
+   *
+   * A backend that can own multiple formats atomically (Win32) clears the clipboard once and writes
+   * every entry before returning. The default implementation calls `set` in order; a failure leaves
+   * the formats already written in place. Empty @p formats is a no-op that returns false.
+   */
+  virtual bool setFormats(const std::vector<Format>& formats) {
+    if (formats.empty()) return false;
+    for (const Format& format: formats) {
+      if (!set(format.mime, format.data)) return false;
+    }
+    return true;
+  }
+
+  /**
    * Stores one representation for @p mime; whether earlier formats survive is backend-defined.
    *
    * A selection-owner backend (X11 CLIPBOARD, Wayland data source) and `MemoryClipboard` keep the
    * other formats, so a copy can publish text plus `text/html` plus `image/png`; the Win32
-   * pasteboard is replaced on every write. @return false when the backend cannot produce @p mime.
+   * pasteboard replaces on `set` and writes atomically through `setFormats`. @return false when the
+   * backend cannot produce @p mime.
    */
   virtual bool set(const std::string& mime, std::string data) = 0;
+  /**
+   * Publishes in-memory files as promised files (`CFSTR_FILEDESCRIPTORW` +
+   * `CFSTR_FILECONTENTS`) instead of real paths.
+   *
+   * Windows only; other backends return false. A shell drop target can request each file's contents
+   * lazily, so the application does not need a temporary directory.
+   */
+  virtual bool setVirtualFiles(std::vector<VirtualFile> files) {
+    (void)files;
+    return false;
+  }
   /** The formats currently available; the order is backend-defined. */
   [[nodiscard]] virtual std::vector<std::string> formats() const = 0;
 

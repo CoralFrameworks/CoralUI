@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Copyright (C) 2026 The Coral Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -17,7 +17,7 @@
 #include <gtest/gtest.h>
 
 #if defined(_WIN32)
-#include <ui/Win32DragOut.h>
+#include <ui/platform/win32/Win32DragOut.h>
 
 #include <windows.h>
 #include <shellapi.h>

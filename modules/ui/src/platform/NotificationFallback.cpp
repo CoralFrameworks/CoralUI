@@ -18,7 +18,7 @@
 
 namespace coral::ui {
 
-bool postUserNotification(std::string_view, std::string_view) {
+bool postUserNotification(std::string_view, std::string_view, NotificationActivationHandler) {
   return false;
 }
 

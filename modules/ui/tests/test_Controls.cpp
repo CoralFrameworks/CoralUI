@@ -95,6 +95,7 @@
 #include <ui/Undo.h>
 #include <ui/Tooltip.h>
 #include <ui/TreeView.h>
+#include <ui/DragSource.h>
 #include <ui/DropZone.h>
 #include <ui/EmptyState.h>
 #include <ui/Expander.h>
@@ -416,6 +417,19 @@ TEST(UiControls, DropZoneAcceptsFilesAndText) {
   EXPECT_STREQ(zone.defaultStyleName(), "dropzone");
 }
 
+TEST(UiControls, DragSourceExposesTheDragPattern) {
+  auto source = std::make_shared<DragSource>(
+    std::make_shared<ColorLayer>(Color::MakeRGBA8(20, 30, 40, 255)));
+  const AccessibilityNode node = accessibilityTree(*source);
+  EXPECT_TRUE(hasAccessibilityPattern(accessibilityPatterns(node), AccessibilityPattern::Drag));
+  EXPECT_FALSE(node.dragging);
+}
+TEST(UiControls, DropZoneExposesTheDropTargetPattern) {
+  DropZone zone("Drop files", nullptr);
+  const AccessibilityNode node = accessibilityTree(zone);
+  EXPECT_TRUE(hasAccessibilityPattern(accessibilityPatterns(node),
+    AccessibilityPattern::DropTarget));
+}
 TEST(UiControls, TimelineLaysOutEntriesAndStates) {
   const auto font = testFont();
   if (font == nullptr) {
@@ -1883,6 +1897,16 @@ TEST(UiControls, ExpanderTogglesItsContent) {
   EXPECT_GE(expander.measure({ 240.0f, 0.0f }).height, 40.0f);
 }
 
+TEST(UiControls, ExpanderExposesTheExpandCollapsePattern) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  auto content = std::make_shared<ColorLayer>(Color::MakeRGBA8(20, 30, 40, 255));
+  content->setBounds(Rect::MakeWH(100.0f, 20.0f));
+  Expander expander("Details", font, content);
+  const AccessibilityNode root = accessibilityTree(expander);
+  EXPECT_TRUE(hasAccessibilityPattern(accessibilityPatterns(root),
+    AccessibilityPattern::ExpandCollapse));
+}
 TEST(UiControls, ExpanderAnimatesContentHeight) {
   const auto font = testFont();
   if (font == nullptr) {
@@ -1935,6 +1959,8 @@ TEST(UiControls, CalendarHitTestUsesTheFirstWeekdaySlot) {
   }
   Calendar calendar(std::chrono::year_month_day{ std::chrono::year{2027},
     std::chrono::January, std::chrono::day{1} }, font);
+  // The production default follows the system locale; this hit test specifies Sunday-first.
+  calendar.setFirstWeekday(0);
   calendar.setBounds(Rect::MakeWH(280.0f, 230.0f));
   // January 2027 starts on Friday; Saturday the 2nd is the rightmost cell of the first row.
   const float cellWidth = (280.0f - 20.0f) / 7.0f;

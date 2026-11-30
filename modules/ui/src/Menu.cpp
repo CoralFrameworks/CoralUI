@@ -16,6 +16,7 @@
 
 #include <ui/Menu.h>
 #include <ui/Window.h>
+#include <ui/platform/NativeContextMenu.h>
 
 #include <ui/Positioner.h>
 #include "TextPainter.h"
@@ -275,7 +276,9 @@ void Menu::showAt(const Rect& anchor) {
   // changed since it last closed.
   refreshCommands();
   const bool useNative = mNativePresentation || (window() != nullptr && window()->nativeMenusEnabled());
-  if (useNative && window() != nullptr) {
+  auto* nativeMenus = window() != nullptr
+    ? window()->extension<platform::NativeContextMenu>() : nullptr;
+  if (useNative && nativeMenus != nullptr && window() != nullptr) {
     const auto build = [&](const auto& self, const Menu& source,
         const std::string& prefix) -> std::vector<Window::NativeMenuItem> {
       std::vector<Window::NativeMenuItem> entries;
@@ -295,7 +298,7 @@ void Menu::showAt(const Rect& anchor) {
       }
       return entries;
     };
-    window()->showNativeContextMenu(build(build, *this, {}),
+    nativeMenus->showContextMenu(build(build, *this, {}),
       Point{ anchor.getLeft(), anchor.getBottom() },
       [this](const std::string_view path) { activateNativePath(path); });
     return;

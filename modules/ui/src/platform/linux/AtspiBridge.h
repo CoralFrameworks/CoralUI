@@ -41,6 +41,8 @@ class AtspiBridge {
   virtual void raiseFocusEvent() = 0;
   /** Announces one value/state/structure change the window already resolved to a node. */
   virtual void raisePropertyEvent(std::string_view relativePath, AccessibilityEvent event) = 0;
+  /** Sends an AT-SPI Event.Object.Announcement for a screen reader. */
+  virtual void announce(std::string_view message) = 0;
 };
 
 /**

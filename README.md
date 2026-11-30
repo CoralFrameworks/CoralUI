@@ -153,6 +153,11 @@ the wrapper checklist and the list of gaps are in
 | Native chrome | Custom | Custom | Custom / server-side | Toolbar, sidebar/outline, titlebar accessory, native menus |
 | Accessibility | UI Automation | AT-SPI | AT-SPI | `NSAccessibility` tree, actions, text, grid, hit test |
 
+
+Windows native-service coverage and its remaining gaps are tracked in
+[docs/windows-capability-plan.md](docs/windows-capability-plan.md) and
+[docs/platform-extensions.md](docs/platform-extensions.md).
+
 Headless and software-raster targets work on every platform and are what the tests and examples
 use. The macOS window backend presents through Metal using the same `graphics::gpu::WindowSurface`
 path as the other native backends; Android has no native window backend yet.

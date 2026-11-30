@@ -79,6 +79,10 @@ AccessibilityNode visit(const Layer& layer, const Layer* focused, const std::str
   node.bounds = layer.bounds();
   node.focused = &layer == focused;
   node.enabled = layer.inputEnabled();
+  node.dropTarget = layer.accessibleDropTarget();
+  node.dragSource = layer.accessibleDragSource();
+  node.dragging = layer.accessibleDragging();
+  node.liveRegion = layer.accessibleLiveRegion();
   node.focusable = layer.focusable() && node.enabled;
   node.selected = layer.accessibleSelected();
   node.editable = layer.accessibleEditable();
@@ -121,6 +125,17 @@ AccessibilityPattern accessibilityPatterns(const AccessibilityNode& node) {
   }
   if (hasAccessibilityAction(node.actions, AccessibilityAction::Toggle)) {
     patterns = patterns | AccessibilityPattern::Toggle;
+  }
+
+  if (node.dropTarget) patterns = patterns | AccessibilityPattern::DropTarget;
+  if (node.dragSource) patterns = patterns | AccessibilityPattern::Drag;  if (hasAccessibilityAction(node.actions, AccessibilityAction::Expand) ||
+      (node.role == AccessibilityRole::Group &&
+       (node.value == "Expanded" || node.value == "Collapsed"))) {
+    patterns = patterns | AccessibilityPattern::ExpandCollapse;
+  }
+  // The root node is the top-level window element for native accessibility clients.
+  if (node.path.empty()) {
+    patterns = patterns | AccessibilityPattern::Window | AccessibilityPattern::Transform;
   }
   // A range control reports SetValue as well, but its pattern is RangeValue: a bridge that offers a
   // text field instead would show a slider as an editable string.

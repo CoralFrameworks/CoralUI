@@ -36,6 +36,7 @@
 #include "../../WindowRestorationInternal.h"
 
 #include <ui/Command.h>
+#include <ui/platform/cocoa/CocoaWindowExtension.h>
 
 #include <gpu/WindowSurface.h>
 #include <graphics/Image.h>
@@ -1253,6 +1254,9 @@ class CocoaPlatform final : public WindowPlatform {
     applySidebarContextActions();
   }
 
+  std::unique_ptr<platform::WindowExtension> createExtension(Window& window) override {
+    return std::make_unique<cocoa::CocoaWindowExtension>(window);
+  }
   bool captureWindow(graphics::Bitmap* out) override {
     if (out == nullptr || mWindow == nil) return false;
     if (@available(macOS 14.0, *)) {

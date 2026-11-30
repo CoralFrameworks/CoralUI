@@ -47,3 +47,21 @@ std::shared_ptr<const graphics::Font> systemUIFont(const float pointSize) {
 }
 
 } // namespace coral::ui
+
+#include "../../SystemFontsPaths.h"
+
+#include <cstdlib>
+
+namespace coral::ui::detail {
+
+std::vector<std::string> systemFontDirectories() {
+  std::vector<std::string> directories;
+  directories.emplace_back("/System/Library/Fonts");
+  directories.emplace_back("/Library/Fonts");
+  if (const char* home = std::getenv("HOME")) {
+    directories.emplace_back(std::string(home) + "/Library/Fonts");
+  }
+  return directories;
+}
+
+} // namespace coral::ui::detail

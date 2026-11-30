@@ -38,12 +38,12 @@ namespace backend {
 class Device;
 }
 
+namespace coral::ui::platform {
+class WindowExtension;
+}
+
 namespace coral::ui::detail {
 
-#if defined(__linux__)
-/** Drops process-wide Wayland/EGL state after the last window and device are gone. */
-void shutdownPlatformDisplay();
-#endif
 
 /** The internal backend enum for a public API preference; `Auto` means "let the platform choose". */
 inline backend::Backend toBackend(const RendererApi api) {
@@ -182,6 +182,19 @@ class WindowPlatform {
  public:
   virtual ~WindowPlatform() = default;
 
+  /** Exclude the window from screen capture, where the platform supports it. */
+  virtual bool setCaptureExclusion(bool) { return false; }
+  [[nodiscard]] virtual bool captureExclusion() const { return false; }
+  /** Announce a status message through platform accessibility, when supported. */
+  virtual void announceAccessibility(std::string_view) {}
+  /** Install the window's power/session handler; platforms without events ignore it. */
+  virtual void setPowerEventHandler(Window::PowerEventHandler) {}
+  /** True when a platform text-services backend is active; Windows TSF overrides this. */
+  [[nodiscard]] virtual bool textServicesActive() const { return false; }
+  /** Creates the optional extension for this backend; null when it exposes none. */
+  virtual std::unique_ptr<platform::WindowExtension> createExtension(Window&) {
+    return nullptr;
+  }
   [[nodiscard]] virtual Window::NativePlatform kind() const = 0;
   [[nodiscard]] virtual bool headless() const = 0;
   [[nodiscard]] virtual int width() const = 0;
@@ -307,6 +320,12 @@ class WindowPlatform {
     (void)width;
     (void)height;
   }
+  virtual void setIcon(std::string_view path) {
+    (void)path;
+  }
+  virtual void setBackdrop(Window::Backdrop backdrop) {
+    (void)backdrop;
+  }
   virtual void setFullscreen(bool fullscreen) { (void)fullscreen; }
   /** Makes this window transient for @p parent (Wayland `xdg_toplevel.set_parent`, X11 WM_TRANSIENT_FOR). */
   virtual void setTransientFor(WindowPlatform* parent) { (void)parent; }
@@ -375,6 +394,11 @@ class WindowPlatform {
   [[nodiscard]] virtual Insets safeAreaInsets() const {
     return {};
   }
+  virtual void setNativeMenuBar(std::vector<Window::NativeMenuItem> items,
+      std::function<void(std::string_view)> handler) {
+    (void)items;
+    (void)handler;
+  }
   virtual void setSidebarItems(std::vector<Window::SidebarItem> items) {
     (void)items;
   }
@@ -440,6 +464,21 @@ class WindowPlatform {
   }
   virtual void setDockBadge(std::string_view text) {
     (void)text;
+  }
+  virtual void setTaskbarProgress(Window::TaskbarProgressState state, float value) {
+    (void)state;
+    (void)value;
+  }
+
+  virtual void setTaskbarOverlayIcon(std::string_view path, std::string_view description) {
+    (void)path;
+    (void)description;
+  }
+
+  virtual void setTaskbarThumbnailButtons(std::vector<Window::TaskbarThumbnailButton> buttons,
+      std::function<void(uint32_t)> handler) {
+    (void)buttons;
+    (void)handler;
   }
   virtual void requestUserAttention(bool critical) {
     (void)critical;
@@ -569,31 +608,6 @@ class WindowPlatform {
 };
 
 /** Creates the platform selected by the options, including Linux's Wayland鈫扻11 fallback. */
-[[nodiscard]] std::unique_ptr<WindowPlatform> createWindowPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-
-[[nodiscard]] std::unique_ptr<WindowPlatform> createHeadlessPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-
-[[nodiscard]] std::unique_ptr<WindowPlatform> createRasterPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-
-#if defined(_WIN32)
-[[nodiscard]] std::unique_ptr<WindowPlatform> createWin32Platform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-#elif defined(CORAL_UI_COCOA)
-[[nodiscard]] std::unique_ptr<WindowPlatform> createCocoaPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-#elif defined(CORAL_UI_X11)
-[[nodiscard]] std::unique_ptr<WindowPlatform> createX11Platform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-#endif
-
-#if defined(CORAL_UI_WAYLAND)
-[[nodiscard]] std::unique_ptr<WindowPlatform> createWaylandPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-#endif
-
 } // namespace coral::ui::detail
 
 #endif // CORAL_UI_WINDOWPLATFORM_H

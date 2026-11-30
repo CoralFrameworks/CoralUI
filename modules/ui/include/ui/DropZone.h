@@ -47,6 +47,7 @@ class DropZone final : public Layer {
   }
 
   Size measure(const Size& available) override;
+  [[nodiscard]] bool accessibleDropTarget() const override { return true; }
   void drawSelf(RenderContext& context) override;
   DragEffect onDragEnter(const DragEvent& event) override;
   DragEffect onDragOver(const DragEvent& event) override;

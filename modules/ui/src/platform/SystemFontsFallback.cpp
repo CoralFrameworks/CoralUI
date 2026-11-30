@@ -23,3 +23,22 @@ std::shared_ptr<const Font> systemUIFont(float) {
 }
 
 } // namespace coral::ui
+
+#include "../SystemFontsPaths.h"
+
+#include <cstdlib>
+
+namespace coral::ui::detail {
+
+std::vector<std::string> systemFontDirectories() {
+  std::vector<std::string> directories;
+  directories.emplace_back("/usr/share/fonts");
+  directories.emplace_back("/usr/local/share/fonts");
+  if (const char* home = std::getenv("HOME")) {
+    directories.emplace_back(std::string(home) + "/.local/share/fonts");
+    directories.emplace_back(std::string(home) + "/.fonts");
+  }
+  return directories;
+}
+
+} // namespace coral::ui::detail
