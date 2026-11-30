@@ -432,8 +432,19 @@ if (WIN32)
   set(FILEDIALOG_PLATFORM_SOURCE src/platform/win32/FileDialogWin32.cpp)
 endif ()
 
+# Process-wide platform state: only the Linux backends own one (the shared display connection), so
+# they provide the real shutdown. Everywhere else -- Windows, macOS/iOS and the platforms without a
+# backend -- Application's destructor still calls detail::shutdownPlatform(), so the no-op fallback
+# must be part of the target on those platforms too. Keeping this separate from the Linux source
+# list below matters: the fallback used to be in the `else` of a block that macOS reached through
+# `elseif`, which left the symbol undefined and broke the macOS link.
 if (UNIX AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/linux/PlatformLifecycleLinux.cpp)
+else ()
+  target_sources(${TARGET} PRIVATE src/platform/PlatformLifecycleFallback.cpp)
+endif ()
+
+if (UNIX AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/linux/LinuxWindowExtension.cpp)
   target_sources(${TARGET} PRIVATE src/platform/linux/x11/WindowCaptureX11.cpp)
   target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WindowCaptureWayland.cpp)
@@ -444,8 +455,6 @@ if (UNIX AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/linux/wayland/TrayIconWayland.cpp)
 elseif (NOT WIN32)
   target_sources(${TARGET} PRIVATE src/SingleInstanceFallback.cpp)
-else ()
-  target_sources(${TARGET} PRIVATE src/platform/PlatformLifecycleFallback.cpp)
 endif ()
 if (WIN32)
   target_sources(${TARGET} PRIVATE src/platform/win32/ProcessStatsWin32.cpp)
@@ -518,7 +527,6 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/ScreenCaptureCocoa.mm
       src/platform/darwin/NotificationCocoa.mm
       src/platform/darwin/ColorPanelCocoa.mm
-      src/platform/darwin/DatePickerPanelCocoa.mm
       src/platform/darwin/DatePickerPanelCocoa.mm)
   set_source_files_properties(src/platform/darwin/WindowCocoa.mm
       src/platform/darwin/ClipboardCocoa.mm src/platform/darwin/FileDialogCocoa.mm
@@ -854,18 +862,10 @@ foreach (_target shaderc_util glslang SPIRV SPIRV-Tools SPIRV-Tools-opt)
   endif ()
 endforeach ()
 
-# Platform-native control extensions are installed only on their platform. The cross-platform
-# headers stay under include/ui; macOS and Win32 interop live under include/ui/macos and
-# include/ui/win32.
-install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET} DESTINATION include
-    PATTERN "macos" EXCLUDE
-    PATTERN "win32" EXCLUDE)
-if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET}/macos DESTINATION include/ui)
-endif ()
-if (WIN32)
-  install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET}/win32 DESTINATION include/ui)
-endif ()
+# The portable headers and the platform-capability interfaces under include/ui/platform are the
+# public SDK surface. The old per-platform include/ui/macos and include/ui/win32 trees were removed
+# with the Native* control wrappers, so there is nothing extra to install for a platform.
+install(DIRECTORY ${PUBLIC_HDR_DIR}/${TARGET} DESTINATION include)
 
 # Translation catalogues belong to the SDK, not to the demo: `loadCatalogDirectory()` takes a
 # directory, so the installed `share/coral/i18n` is the packaging contract (`CoralUI_I18N_DIR` in the

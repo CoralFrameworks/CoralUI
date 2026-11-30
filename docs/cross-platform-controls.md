@@ -1,7 +1,9 @@
 # Cross-platform controls
 
-These controls live in the core `coral::ui` namespace and are custom-drawn on every platform. A
-platform-native control belongs in `coral::ui::macos` or `coral::ui::win32`, never in this list.
+These controls live in the core `coral::ui` namespace and are custom-drawn on every platform. The
+legacy `coral::ui::macos` and `coral::ui::win32` native-widget wrappers were removed; system services
+that genuinely belong to the platform (file/colour/font dialogs, menus, notifications, print) stay
+platform-specific.
 
 ## Gallery
 
