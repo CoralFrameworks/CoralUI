@@ -768,7 +768,7 @@ P2（框架完整性）：
 | 2026-12-02 | 原生 Sheet：`presentAsSheet/dismissSheet/isSheet/sheetParent/presentedSheet`、Cocoa `beginSheet/endSheet`、parent 持有生命周期、completion 一次、嵌套 sheet 级联/递归渲染、键盘 Esc 根回退、输入 host 绑定；`Dialog::setFillsBounds/setDimmed` 让 sheet 内容覆盖系统卡片；长消息通过 `TextLayout` 换行并增高面板；sheet 关闭 AppKit shadow、present 后聚焦首个控件；headless/native smoke/demo | 完成，系统 sheet material 仍由 WindowServer 控制 |
 | 2026-12-02 | 文档生命周期基础：`setCloseRequestHandler` 异步关闭、`markDocumentSaved/markDocumentEdited/documentPath`；headless/native smoke 覆盖 veto | 完成基础，最近文档待补 |
 | 2026-12-02 | macOS 文档关闭流程：`--document-demo` 的 Cancel/Discard/Save sheet、保存到 `/tmp/coral-document.txt`、`markDocumentSaved`、recent documents、关闭协商 | 完成 macOS close 流程，open/save-as 面板仍由产品接入 |
-| 2026-12-02 | 最近文档：`Application::addRecentDocument/clearRecentDocuments`，macOS `NSDocumentController`；Windows/Linux no-op fallback | 完成 macOS，JumpList/Linux 待补 |
+| 2026-12-02 | 最近文档：`Application::addRecentDocument/clearRecentDocuments`，macOS `NSDocumentController`，Windows `SHAddToRecentDocs/clearJumpList`；Linux no-op fallback | 完成 macOS/Windows，Linux 待补 |
 | 2026-12-02 | Sheet 输入：present 前绑定 child `WindowHost`，parent frame loop 驱动 child；真实指针点击 Accept 可关闭 | 完成，键盘焦点/Esc 待手工 |
 | 2026-12-01 | Gesture priority：`Layer::setGesturePriority`，Began 按优先级排序；test_ui 覆盖 | 完成基础优先级 |
 | 2026-12-01 | `FileDialogOptions.parent` / `NativeAlert parent` 直接映射 `nativeWindowHandle()`；TrayIcon 点击同时触发 handler 和菜单 | 完成 |

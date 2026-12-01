@@ -172,8 +172,8 @@ class Application {
   /**
    * Adds @p path to the platform recent-documents list.
    *
-   * macOS uses `NSDocumentController`; other platforms currently keep no persistent list (the
-   * Windows JumpList/Linux recent-file integration is a later platform task).
+   * macOS uses `NSDocumentController`; Windows uses the shell Jump List through
+   * `SHAddToRecentDocs`. Linux currently keeps no persistent list.
    */
   void addRecentDocument(std::string path);
   /** Clears the platform recent-documents list where the backend supports it. */

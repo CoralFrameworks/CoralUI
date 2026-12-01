@@ -383,11 +383,10 @@ Expected:
   file set; the product may then call `Application::addRecentDocument(path)`;
 - `clearRecentDocuments()` clears the platform list.
 
-Not implemented yet:
-
-- Windows JumpList recent items;
-- Linux recent-file integration;
-- a custom Open Recent menu for the framework's non-NSDocument windows.
+Windows already provides the shell Jump List through
+`ui/platform/win32/JumpList.h` (`SHAddToRecentDocs` / `clearJumpList`), and
+`Application::addRecentDocument` now forwards to it. Linux recent-file integration and a custom Open
+Recent menu for the framework's non-NSDocument windows remain follow-up work.
 
 ## 6j. Document close flow
 

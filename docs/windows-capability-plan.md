@@ -61,9 +61,10 @@ These are product-level or platform-service gaps, not regressions in the cross-p
   `TsfTextStore` (`ITextStoreACP`). The default remains IMM32. `ITfContextOwnerCompositionSink` now forwards composition text to the
   focused editor as a marked preedit; candidate anchoring is supplied through `ITextStoreACP::GetTextExt`; candidate-window behaviour and
   commit/cancel edge cases still need real desktop IME testing.
-- **Notification identity**: `registerAppUserModelShortcut` can create the Start-menu shortcut with\n  `PKEY_AppUserModel_ID`; the caller still owns choosing the AUMID, installing/updating the helper,\n  and calling `setAppUserModelId` before creating windows. Package identity remains an installer\n  concern.\n- **Taskbar extras**: recent documents, custom Jump List tasks and clearing are exposed; user-pinned
-  Jump List items remain shell-owned. Progress, attention, overlay icons, thumbnail toolbar and tray
-  icons are implemented.
+- **Notification identity**: `registerAppUserModelShortcut` can create the Start-menu shortcut with\n  `PKEY_AppUserModel_ID`; the caller still owns choosing the AUMID, installing/updating the helper,\n  and calling `setAppUserModelId` before creating windows. Package identity remains an installer\n  concern.\n- **Taskbar extras**: recent documents, custom Jump List tasks and clearing are exposed through
+  `ui/platform/win32/JumpList.h`; `Application::addRecentDocument` /
+  `Application::clearRecentDocuments` forward to it. User-pinned Jump List items remain shell-owned.
+  Progress, attention, overlay icons, thumbnail toolbar and tray icons are implemented.
 - **Mica / Acrylic**: available through `Window::setBackdrop` on Windows 11 22H2+; the caller still
   owns the transparent content/clear-colour choice.
 - **Application lifecycle**: `setOpenFilesHandler` and `setReopenHandler` are still macOS AppKit
