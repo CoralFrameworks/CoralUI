@@ -388,3 +388,24 @@ Not implemented yet:
 - Windows JumpList recent items;
 - Linux recent-file integration;
 - a custom Open Recent menu for the framework's non-NSDocument windows.
+
+## 6j. Document close flow
+
+Launch:
+
+```sh
+open -n cmake-build-debug/examples/ui/ui_demo.app --args --document-demo --toolbar
+```
+
+The gallery is marked edited. Close it with the window close button or Cmd+W; the close request
+opens a native sheet with `Cancel`, `Discard`, and `Save`.
+
+- `Cancel` completes the close handler with `false`, so the window stays open;
+- `Discard` completes with `true` and closes without writing;
+- `Save` writes `/tmp/coral-document.txt`, calls `markDocumentSaved(path)`, adds the path to the
+  macOS recent-documents list and closes.
+
+The sheet uses the same `Dialog::setDimmed(false)` + `setFillsBounds(true)` styling as the sheet
+demo, and the first sheet control receives focus.
+
+![Document close sheet](images/macos-desktop-acceptance-document-close.png)

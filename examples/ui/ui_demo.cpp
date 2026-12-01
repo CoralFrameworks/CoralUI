@@ -72,6 +72,7 @@
 #include <ui/ColorPicker.h>
 #include <ui/Popup.h>
 #include <ui/Command.h>
+#include <ui/Application.h>
 #include <ui/ColorLayer.h>
 #include <ui/Dialog.h>
 #include <ui/FileDialog.h>
@@ -207,6 +208,7 @@ int main(int argc, char** argv) {
   bool platformServices = false;
   bool sheetDemo = false;
   bool nestedSheetDemo = false;
+  bool documentDemo = false;
   int gallerySection = 0;
   std::string galleryControl;
   float clickX = -1.0f;
@@ -255,6 +257,8 @@ int main(int argc, char** argv) {
     } else if (argument == "--nested-sheet-demo") {
       sheetDemo = true;
       nestedSheetDemo = true;
+    } else if (argument == "--document-demo") {
+      documentDemo = true;
     } else if (argument == "--full-size") {
       fullSizeContentView = true;
     } else if (argument == "--render-host") {
@@ -285,7 +289,7 @@ int main(int argc, char** argv) {
         "[--platform auto|cocoa|x11|wayland] [--render-host same-thread|render-thread] "
         "[--scale S] [--theme dark|light] [--color-space srgb|p3|linear-p3|hdr10] "
         "[--focus-input] [--toolbar] [--native-disabled] [--ime-demo] [--acceptance] [--full-size] "
-        "[--platform-services] [--sheet-demo] [--nested-sheet-demo] "
+        "[--platform-services] [--sheet-demo] [--nested-sheet-demo] [--document-demo] "
         "[--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
       return 0;
     }
@@ -602,6 +606,59 @@ int main(int argc, char** argv) {
         }
       }
     }
+  }
+  std::shared_ptr<Application> documentApplication;
+  if (documentDemo) {
+    window->markDocumentEdited();
+    documentApplication = Application::create();
+    const std::string documentPath = "/tmp/coral-document.txt";
+    window->setCloseRequestHandler([w = window.get(), theme, documentPath,
+                                     documentApplication = documentApplication.get()](
+                                     std::function<void(bool)> done) {
+      Window::Options promptOptions;
+      promptOptions.headless = false;
+      promptOptions.width = 360;
+      promptOptions.height = 220;
+      promptOptions.title = "Unsaved changes";
+      std::shared_ptr<Window> prompt(Window::create(promptOptions).release());
+      if (prompt == nullptr) {
+        done(true);
+        return;
+      }
+      prompt->setTheme(theme);
+      auto dialog = std::make_shared<Dialog>("Unsaved changes", theme.body);
+      dialog->setMessage("Save the document before closing it?");
+      dialog->setDimmed(false);
+      dialog->setFillsBounds(true);
+      dialog->setBounds(Rect::MakeWH(
+        static_cast<float>(prompt->width()) / std::max(1.0f, prompt->uiScale()),
+        static_cast<float>(prompt->height()) / std::max(1.0f, prompt->uiScale())));
+      dialog->addButton("Cancel", {});
+      dialog->addButton("Discard", {});
+      dialog->addButton("Save", {});
+      dialog->setDefaultButton(2);
+      dialog->setOnResult([raw = prompt.get()](int result) {
+        raw->dismissSheet(static_cast<int>(result));
+      });
+      dialog->show();
+      prompt->setRoot(dialog);
+      w->presentAsSheet(prompt, [w, done = std::move(done), documentPath,
+                                   documentApplication](int result) mutable {
+        if (result == 0) {
+          done(false);
+          return;
+        }
+        if (result == 2) {
+          std::ofstream file(documentPath);
+          file << "CoralUI document demo\n";
+          w->markDocumentSaved(documentPath);
+          if (documentApplication != nullptr) {
+            documentApplication->addRecentDocument(documentPath);
+          }
+        }
+        done(true);
+      });
+    });
   }
   if (clickX >= 0.0f && clickY >= 0.0f) {
     PointerEvent click;

@@ -1826,9 +1826,16 @@ TEST(UiWindow, PresentingASheetFocusesItsFirstControl) {
   auto focus = std::make_shared<FocusLayer>();
   focus->setBounds(Rect::MakeWH(100.0f, 32.0f));
   root->addChild(focus);
+  auto second = std::make_shared<FocusLayer>();
+  second->setBounds(Rect::MakeXYWH(0.0f, 40.0f, 100.0f, 32.0f));
+  root->addChild(second);
   sheet->setRoot(root);
   ASSERT_TRUE(parent->presentAsSheet(sheet, {}));
-  EXPECT_EQ(sheet->focusedLayer(), focus.get());
+  ASSERT_EQ(sheet->focusedLayer(), focus.get());
+  KeyEvent tab;
+  tab.key = Key::Tab;
+  sheet->keyDown(tab);
+  EXPECT_EQ(sheet->focusedLayer(), second.get()) << "Tab stays inside the sheet focus scope";
 }
 
 TEST(UiWindow, SheetRootReceivesEscapeWithoutAFocusedChild) {
