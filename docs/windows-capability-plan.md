@@ -37,7 +37,7 @@ file/color/font dialogs, notifications, print) remain platform services.
 | Gestures | `WM_GESTURE` zoom/rotate/pan into `GestureEvent` | `Window::gesture` |
 | Drag and drop | OLE drop target, pointer-threshold `DragSource` and drag-out | `DragPayload` |
 | Accessibility | UI Automation provider including ExpandCollapse, Window, Transform, DropTarget and Drag; `LiveSetting` and live announcements | `Accessibility`, `Window::announceAccessibility` |
-| Tray icon | Owned NOTIFYICONDATA, HICON and HMENU with click/menu callbacks | `TrayIcon` |\n| Jump List | Recent documents, custom tasks and clear through `ICustomDestinationList`; Start-menu AUMID shortcut helper | `addRecentDocument`, `setJumpListTasks`, `clearJumpList`, `registerAppUserModelShortcut` |\n| Single instance | Named mutex + hidden `WM_COPYDATA` activation window | `SingleInstance::acquire` |
+| Tray icon | Owned NOTIFYICONDATA, HICON and HMENU with click/menu callbacks | `TrayIcon` |\n| Jump List | Recent documents, custom tasks and clear through `ICustomDestinationList`; Start-menu AUMID shortcut helper | `addJumpListRecentDocument`, `setJumpListTasks`, `clearJumpList`, `registerAppUserModelShortcut` |\n| Single instance | Named mutex + hidden `WM_COPYDATA` activation window | `SingleInstance::acquire` |
 | Power/session | Suspend/resume, session lock/unlock and display changes | `Window::setPowerEventHandler` |\n| Session end | `WM_QUERYENDSESSION` honors the shared terminate veto | `setShouldTerminateHandler` |
 | Crash reporting | minidump + text report | `installCrashReporter` |
 
@@ -63,7 +63,9 @@ These are product-level or platform-service gaps, not regressions in the cross-p
   commit/cancel edge cases still need real desktop IME testing.
 - **Notification identity**: `registerAppUserModelShortcut` can create the Start-menu shortcut with\n  `PKEY_AppUserModel_ID`; the caller still owns choosing the AUMID, installing/updating the helper,\n  and calling `setAppUserModelId` before creating windows. Package identity remains an installer\n  concern.\n- **Taskbar extras**: recent documents, custom Jump List tasks and clearing are exposed through
   `ui/platform/win32/JumpList.h`; `Application::addRecentDocument` /
-  `Application::clearRecentDocuments` forward to it. User-pinned Jump List items remain shell-owned.
+  `Application::clearRecentDocuments` cover the portable recent-document service. The Win32 advanced
+  entry point is `addJumpListRecentDocument`; `clearRecentDocuments` uses the shell recent list and
+  does not delete custom tasks. User-pinned Jump List items remain shell-owned.
   Progress, attention, overlay icons, thumbnail toolbar and tray icons are implemented.
 - **Mica / Acrylic**: available through `Window::setBackdrop` on Windows 11 22H2+; the caller still
   owns the transparent content/clear-colour choice.

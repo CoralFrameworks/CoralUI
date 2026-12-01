@@ -1,5 +1,9 @@
 # Platform extensions
 
+> Before adding or choosing a platform API, read [platform-api-contract.md](platform-api-contract.md).
+> It is the source of truth for portable services, capability interfaces and platform-only advanced
+> APIs.
+
 CoralUI keeps the portable UI in `include/ui/` and platform-only capabilities in
 `include/ui/platform/<platform>/`. A platform capability is discovered from a `Window` through a
 capability interface, so the common API does not grow another `#ifdef` method for every OS.
@@ -50,6 +54,10 @@ platform backend and owned by the window.
 
 A null extension is a capability answer, not a failure. Use the portable control instead when a
 platform does not expose the feature.
+
+Recent documents are not a `Window` capability: they are application-scoped, so `Application` owns
+the portable API. Win32's custom Jump List tasks remain a platform-only advanced API; see
+[platform-api-contract.md](platform-api-contract.md).
 
 ## Rules
 

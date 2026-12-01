@@ -18,15 +18,18 @@
 
 #include <ui/platform/win32/JumpList.h>
 
+#include <ShlObj.h>
+
 namespace coral::ui::detail {
 
 void addRecentDocument(const std::string_view path) {
   if (path.empty()) return;
-  (void) coral::ui::addRecentDocument(path);
+  (void) coral::ui::addJumpListRecentDocument(path);
 }
 
 void clearRecentDocuments() {
-  (void) coral::ui::clearJumpList();
+  // Clear the shell-owned recent-document list without deleting custom Jump List tasks.
+  SHAddToRecentDocs(SHARD_PIDL, nullptr);
 }
 
 } // namespace coral::ui::detail

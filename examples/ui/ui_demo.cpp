@@ -609,7 +609,7 @@ int main(int argc, char** argv) {
   }
   std::shared_ptr<Application> documentApplication;
   if (documentDemo) {
-    window->markDocumentEdited();
+    window->setDocumentEdited(true);
     documentApplication = Application::create();
     const std::string documentPath = "/tmp/coral-document.txt";
     window->setCloseRequestHandler([w = window.get(), theme, documentPath,

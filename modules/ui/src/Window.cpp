@@ -2420,14 +2420,6 @@ void Window::markDocumentSaved(std::string path) {
   setDocumentEdited(false);
 }
 
-void Window::markDocumentEdited() {
-  setDocumentEdited(true);
-}
-
-const std::string& Window::documentPath() const noexcept {
-  return representedFile();
-}
-
 
 DragEffect Window::beginPlatformDrag(const DragPayload& payload, const DragEffect allowed) {
   if (mImpl == nullptr || mImpl->platform == nullptr || mImpl->platform->headless()) {

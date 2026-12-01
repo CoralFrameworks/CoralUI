@@ -103,4 +103,5 @@ path or touch it, and run `lsregister -f <path>` when necessary.
 - Registering file types at runtime (macOS does not expose a supported per-user API).
 - Replacing the Dock menu with an arbitrary menu tree (the AppKit delegate owns it; use
   `CommandRegistry::Info`).
-- A portable `JumpList` abstraction; the Windows `JumpList.h` remains Win32-only.
+- A portable custom-JumpList API. `Application::addRecentDocument` is the portable recent-document
+  service; the Windows `JumpList.h` custom tasks/clear API remains Win32-only.

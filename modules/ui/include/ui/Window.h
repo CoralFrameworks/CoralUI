@@ -552,9 +552,6 @@ class Window final : public Renderer {
   [[nodiscard]] const std::string& representedFile() const noexcept;
   /** Convenience: set the represented path (when non-empty) and clear the edited state. */
   void markDocumentSaved(std::string path = {});
-  /** Convenience: mark the document dirty. */
-  void markDocumentEdited();
-  [[nodiscard]] const std::string& documentPath() const noexcept;
   /**
    * macOS document-edited dot in the close button; other platforms keep the state for the window.
    */

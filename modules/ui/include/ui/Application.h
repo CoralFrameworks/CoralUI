@@ -176,7 +176,11 @@ class Application {
    * `SHAddToRecentDocs`. Linux currently keeps no persistent list.
    */
   void addRecentDocument(std::string path);
-  /** Clears the platform recent-documents list where the backend supports it. */
+  /**
+   * Clears the platform recent-documents list where the backend supports it.
+   *
+   * This is narrower than Win32 `clearJumpList`: custom Jump List tasks are preserved.
+   */
   void clearRecentDocuments();
 
   /**

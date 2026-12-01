@@ -1909,11 +1909,11 @@ TEST(UiWindow, DocumentStateHelpersUpdateTheWindow) {
   options.headless = true;
   const auto window = Window::create(options);
   ASSERT_NE(window, nullptr);
-  window->markDocumentEdited();
+  window->setDocumentEdited(true);
   EXPECT_TRUE(window->isDocumentEdited());
   window->markDocumentSaved("/tmp/coral-document.coral");
   EXPECT_FALSE(window->isDocumentEdited());
-  EXPECT_EQ(window->documentPath(), "/tmp/coral-document.coral");
+  EXPECT_EQ(window->representedFile(), "/tmp/coral-document.coral");
   EXPECT_EQ(window->representedFile(), "/tmp/coral-document.coral");
 }
 
