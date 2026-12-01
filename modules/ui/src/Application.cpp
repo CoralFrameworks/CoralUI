@@ -165,7 +165,8 @@ std::vector<WindowLayout> Application::captureWindowLayout() const {
   std::vector<WindowLayout> layout;
   layout.reserve(mWindows.size());
   for (const std::shared_ptr<Window>& window: mWindows) {
-    layout.push_back(WindowLayout{ window->title(), window->bounds(), window->isFullscreen() });
+    layout.push_back(WindowLayout{ window->title(), window->bounds(), window->isFullscreen(),
+      window->representedFile(), window->isDocumentEdited(), window->isActive() });
   }
   return layout;
 }
@@ -174,11 +175,13 @@ bool Application::saveWindowLayout(const std::string_view path) const {
   if (path.empty()) return false;
   std::ofstream file{ std::string(path), std::ios::binary | std::ios::trunc };
   if (!file) return false;
-  file << "CORAL_WINDOW_LAYOUT 1\n";
+  file << "CORAL_WINDOW_LAYOUT 3\n";
   for (const WindowLayout& entry: captureWindowLayout()) {
     file << (entry.fullscreen ? 1 : 0) << ' ' << entry.bounds.getLeft() << ' '
          << entry.bounds.getTop() << ' ' << entry.bounds.getRight() << ' '
-         << entry.bounds.getBottom() << ' ' << std::quoted(entry.title) << '\n';
+         << entry.bounds.getBottom() << ' ' << std::quoted(entry.title) << ' '
+         << (entry.documentEdited ? 1 : 0) << ' ' << std::quoted(entry.representedFile) << ' '
+         << (entry.active ? 1 : 0) << '\n';
   }
   return file.good();
 }
@@ -189,7 +192,9 @@ bool Application::loadWindowLayout(const std::string_view path) {
   if (!file) return false;
   std::string header;
   std::getline(file, header);
-  if (header != "CORAL_WINDOW_LAYOUT 1") return false;
+  const int version = header == "CORAL_WINDOW_LAYOUT 3" ? 3
+    : (header == "CORAL_WINDOW_LAYOUT 2" ? 2 : (header == "CORAL_WINDOW_LAYOUT 1" ? 1 : 0));
+  if (version == 0) return false;
   std::vector<WindowLayout> layout;
   std::string line;
   while (std::getline(file, line)) {
@@ -206,6 +211,16 @@ bool Application::loadWindowLayout(const std::string_view path) {
     }
     entry.bounds = Rect::MakeLTRB(left, top, right, bottom);
     entry.fullscreen = fullscreen != 0;
+    if (version >= 2) {
+      int edited = 0;
+      if (!(input >> edited >> std::quoted(entry.representedFile))) return false;
+      entry.documentEdited = edited != 0;
+    }
+    if (version >= 3) {
+      int active = 0;
+      if (!(input >> active)) return false;
+      entry.active = active != 0;
+    }
     layout.push_back(std::move(entry));
   }
   return applyWindowLayout(layout);
@@ -214,8 +229,12 @@ bool Application::loadWindowLayout(const std::string_view path) {
 bool Application::applyWindowLayout(const std::vector<WindowLayout>& layout) {
   if (layout.size() != mWindows.size()) return false;
   for (size_t i = 0; i < mWindows.size(); ++i) {
+    mWindows[i]->setTitle(layout[i].title);
+    mWindows[i]->setRepresentedFile(layout[i].representedFile);
+    mWindows[i]->setDocumentEdited(layout[i].documentEdited);
     mWindows[i]->restoreGeometry(layout[i].bounds);
     mWindows[i]->setFullscreen(layout[i].fullscreen);
+    if (layout[i].active) mWindows[i]->raise();
   }
   return true;
 }

@@ -44,18 +44,21 @@
 #include <dispatch/dispatch.h>
 
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -266,11 +269,26 @@ uint32_t argbFromColor(NSColor* color) {
 } // namespace coral::ui::detail
 
 /** The content view: first responder, pointer tracking, AppKit event translation and IME. */
+@class CoralUIView;
+
+/** A generated AX element. The cache in CoralUIView keeps its identity stable across snapshots. */
+@interface CoralAXElement : NSAccessibilityElement
+@property(nonatomic, assign) void* coralPayload;
+@property(nonatomic, weak) CoralUIView* coralOwner;
+@property(nonatomic, weak) id coralParent;
+- (BOOL)coralIsLiveRegion;
+- (NSInteger)coralLiveRegion;
+- (NSString*)coralAnnouncementText;
+@end
+
 @interface CoralUIView : NSView <NSTextInputClient>
 @property(nonatomic, assign) void* platform;
 @property(nonatomic, strong) NSTrackingArea* coralTrackingArea;
 /** The marked (composing) text's range in UTF-16 units of the surrounding text. */
 @property(nonatomic) NSRange coralMarkedRange;
+/** Stable NSAccessibilityElement identities keyed by the layer's child-index path. */
+@property(nonatomic, strong) NSMutableDictionary<NSString*, id>* coralAXCache;
+- (id)coralAXElementForPath:(NSString*)path;
 @end
 
 /** A borderless window still has to accept key/main status, or client-decorated windows lose input. */
@@ -288,6 +306,12 @@ static NSMenu* __strong gCoralDockMenu = nil;
 @property(nonatomic, assign) void* platform;
 @property(nonatomic, assign) NSDragOperation allowed;
 @end
+
+/** Writes CoralUI's in-memory promised files when a drop target asks for them. */
+@interface CoralDragPromiseDelegate : NSObject <NSFilePromiseProviderDelegate>
+@end
+
+static CoralDragPromiseDelegate* gDragPromiseDelegate = nil;
 
 @interface CoralCommandTarget : NSObject
 @property(nonatomic, assign) void* platform;
@@ -338,6 +362,28 @@ static NSMenu* __strong gCoralDockMenu = nil;
 - (void)select:(NSMenuItem*)item;
 @end
 
+/** Menu-bar item target; the main menu is process-wide, so it owns a separate callback. */
+@interface CoralNativeMenuBarTarget : NSObject
+@property(nonatomic, assign) void* platform;
+- (void)select:(NSMenuItem*)item;
+@end
+
+/**
+ * The Dock tile content view for taskbar-style progress and an overlay icon.
+ *
+ * macOS has no taskbar thumbnail toolbar, so the extension maps what the Dock supports: a progress
+ * bar drawn over the application icon and a small overlay image in the corner.
+ */
+@interface CoralDockTileView : NSView
+@property(nonatomic) float progress;
+@property(nonatomic) NSInteger progressState;
+@property(nonatomic, strong) NSImage* overlayImage;
+@property(nonatomic, copy) NSString* overlayDescription;
+@property(nonatomic) CGFloat indeterminatePhase;
+@property(nonatomic, strong) NSTimer* animationTimer;
+- (void)updateIndeterminateAnimation;
+@end
+
 /** A 1px vertical separator that survives NSToolbar unified-style merging. */
 @interface CoralToolbarSeparatorView : NSView
 @end
@@ -372,6 +418,21 @@ static NSMenu* __strong gCoralDockMenu = nil;
 
 namespace coral::ui::detail {
 
+namespace {
+
+NSString* dragPromiseFileType(NSString* name) {
+  NSString* extension = name.pathExtension;
+  if (extension.length > 0) {
+    if (@available(macOS 11.0, *)) {
+      UTType* type = [UTType typeWithFilenameExtension:extension];
+      if (type != nil) return type.identifier;
+    }
+  }
+  return @"public.data";
+}
+
+} // namespace
+
 /**
  * The macOS `WindowPlatform`.
  *
@@ -379,6 +440,27 @@ namespace coral::ui::detail {
  * `RenderHostKind::RenderThread` the surface is created and presented by CoralUI's render thread, so
  * this object only publishes the layer handle and the logical size in that mode.
  */
+/** Only these event types support -subtype; other mouse events throw when it is queried. */
+bool isTabletPointerEvent(NSEvent* event) {
+  if (event == nil) return false;
+  switch (event.type) {
+    case NSEventTypeTabletPoint:
+      return true;
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeLeftMouseUp:
+    case NSEventTypeLeftMouseDragged:
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeRightMouseUp:
+    case NSEventTypeRightMouseDragged:
+    case NSEventTypeOtherMouseDown:
+    case NSEventTypeOtherMouseUp:
+    case NSEventTypeOtherMouseDragged:
+      return event.subtype == NSEventSubtypeTabletPoint;
+    default:
+      return false;
+  }
+}
+
 class CocoaPlatform final : public WindowPlatform {
  public:
   /** True when every open Cocoa window's close interceptor allows closing. */
@@ -389,9 +471,25 @@ class CocoaPlatform final : public WindowPlatform {
   
   CocoaPlatform(Window::Options options, backend::Device* sharedDevice)
     : mOptions(std::move(options)), mSharedDevice(sharedDevice),
-      mWidth(std::max(1, mOptions.width)), mHeight(std::max(1, mOptions.height)) {}
+      mWidth(std::max(1, mOptions.width)), mHeight(std::max(1, mOptions.height)) {
+    mPowerObservers = [NSMutableArray array];
+  }
 
   ~CocoaPlatform() override {
+    for (id token in mPowerObservers) {
+      [[NSNotificationCenter defaultCenter] removeObserver:token];
+      [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:token];
+    }
+    mPowerObservers = nil;
+    removeNativeMenuBarItems();
+    if (mNativeMenuBarTarget != nil) mNativeMenuBarTarget.platform = nullptr;
+    mNativeMenuBarTarget = nil;
+    if (mDockTileView != nil) {
+      if ([NSApp dockTile].contentView == mDockTileView) {
+        [[NSApp dockTile] setContentView:nil];
+      }
+      mDockTileView = nil;
+    }
     if (mActiveDragSource != nil) {
       mActiveDragSource.platform = nullptr;
       mActiveDragSource = nil;
@@ -546,9 +644,10 @@ class CocoaPlatform final : public WindowPlatform {
     mView.wantsLayer = YES;
     // Finder files, plain text and URL strings. The view implements the destination side;
     // NSDraggingSource is a later phase.
-    [mView registerForDraggedTypes:@[
-      NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL
-    ]];
+    NSMutableArray<NSString*>* draggedTypes = [NSMutableArray arrayWithObjects:
+      NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL, nil];
+    [draggedTypes addObjectsFromArray:NSFilePromiseReceiver.readableDraggedTypes];
+    [mView registerForDraggedTypes:draggedTypes];
     if (![mView.layer isKindOfClass:[CAMetalLayer class]]) {
       if (diagnostics != nullptr) *diagnostics = "the Cocoa content view has no CAMetalLayer";
       return false;
@@ -1058,29 +1157,194 @@ class CocoaPlatform final : public WindowPlatform {
     if (mNativeContextAction) mNativeContextAction(identifier);
   }
 
-  NSMenu* buildNativeMenu(const std::vector<Window::NativeMenuItem>& items,
-      CoralNativeMenuTarget* target) {
+  void nativeMenuBarSelected(const std::string_view identifier) {
+    if (mNativeMenuBarAction) mNativeMenuBarAction(identifier);
+  }
+
+  /** Applies a "Ctrl+S" / "Cmd+Shift+Z" / "F5" NativeMenuItem shortcut to an AppKit item. */
+  static void applyShortcut(NSMenuItem* item, const std::string& shortcut) {
+    if (item == nil || shortcut.empty()) return;
+    std::vector<std::string> parts;
+    std::string current;
+    for (const char character: shortcut) {
+      if (character == '+') {
+        if (!current.empty()) parts.push_back(current);
+        current.clear();
+      } else {
+        current.push_back(character);
+      }
+    }
+    if (!current.empty()) parts.push_back(current);
+    if (parts.empty()) return;
+
+    std::string key = parts.back();
+    parts.pop_back();
+    NSEventModifierFlags modifiers = 0;
+    for (const std::string& part: parts) {
+      std::string lower = part;
+      for (char& character: lower) {
+        character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+      }
+      if (lower == "ctrl" || lower == "control") {
+        modifiers |= NSEventModifierFlagControl;
+      } else if (lower == "cmd" || lower == "command" || lower == "meta" ||
+                 lower == "cmdorctrl") {
+        modifiers |= NSEventModifierFlagCommand;
+      } else if (lower == "alt" || lower == "option" || lower == "opt") {
+        modifiers |= NSEventModifierFlagOption;
+      } else if (lower == "shift") {
+        modifiers |= NSEventModifierFlagShift;
+      }
+    }
+    if (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z') {
+      key[0] = static_cast<char>(key[0] - 'A' + 'a');
+    }
+    std::string lowerKey = key;
+    for (char& character: lowerKey) {
+      character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    }
+    NSString* keyEquivalent = nil;
+    if (key.size() >= 2 && (key[0] == 'F' || key[0] == 'f') &&
+        std::all_of(key.begin() + 1, key.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+      const int number = std::stoi(key.substr(1));
+      static const unichar functionKeys[] = {
+        NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey, NSF4FunctionKey,
+        NSF5FunctionKey, NSF6FunctionKey, NSF7FunctionKey, NSF8FunctionKey,
+        NSF9FunctionKey, NSF10FunctionKey, NSF11FunctionKey, NSF12FunctionKey,
+      };
+      if (number >= 1 && number <= 12) {
+        const unichar functionKey = functionKeys[number - 1];
+        keyEquivalent = [NSString stringWithCharacters:&functionKey length:1];
+      }
+    } else if (lowerKey == "escape" || lowerKey == "esc") {
+      keyEquivalent = @"\e";
+    } else if (lowerKey == "enter" || lowerKey == "return") {
+      keyEquivalent = @"\r";
+    } else if (lowerKey == "tab") {
+      keyEquivalent = @"\t";
+    } else if (lowerKey == "backspace") {
+      keyEquivalent = @"\b";
+    } else if (lowerKey == "delete" || lowerKey == "del") {
+      keyEquivalent = @"\x7f";
+    } else if (lowerKey == "space") {
+      keyEquivalent = @" ";
+    } else if (lowerKey == "left" || lowerKey == "arrowleft") {
+      const unichar c = NSLeftArrowFunctionKey;
+      keyEquivalent = [NSString stringWithCharacters:&c length:1];
+    } else if (lowerKey == "right" || lowerKey == "arrowright") {
+      const unichar c = NSRightArrowFunctionKey;
+      keyEquivalent = [NSString stringWithCharacters:&c length:1];
+    } else if (lowerKey == "up" || lowerKey == "arrowup") {
+      const unichar c = NSUpArrowFunctionKey;
+      keyEquivalent = [NSString stringWithCharacters:&c length:1];
+    } else if (lowerKey == "down" || lowerKey == "arrowdown") {
+      const unichar c = NSDownArrowFunctionKey;
+      keyEquivalent = [NSString stringWithCharacters:&c length:1];
+    }
+    item.keyEquivalent = keyEquivalent != nil
+      ? keyEquivalent : [NSString stringWithUTF8String:key.c_str()];
+    item.keyEquivalentModifierMask = modifiers;
+  }
+
+  NSMenuItem* makeNativeMenuItem(const Window::NativeMenuItem& item, id target,
+      NSMutableArray<NSMenuItem*>* tracker) {
+    if (item.separator) {
+      NSMenuItem* separator = [NSMenuItem separatorItem];
+      if (tracker != nil) [tracker addObject:separator];
+      return separator;
+    }
+    NSString* title = item.title.empty() ? [NSString stringWithUTF8String:item.id.c_str()]
+      : [NSString stringWithUTF8String:item.title.c_str()];
+    NSMenuItem* native = [[NSMenuItem alloc] initWithTitle:title ?: @""
+      action:@selector(select:) keyEquivalent:@""];
+    native.target = target;
+    native.representedObject = item.id.empty() ? nil
+      : [NSString stringWithUTF8String:item.id.c_str()];
+    native.enabled = item.enabled ? YES : NO;
+    native.state = item.checked ? NSControlStateValueOn : NSControlStateValueOff;
+    if (!item.iconPath.empty()) {
+      NSString* iconFile = [NSString stringWithUTF8String:item.iconPath.c_str()];
+      NSImage* icon = iconFile != nil ? [[NSImage alloc] initWithContentsOfFile:iconFile] : nil;
+      if (icon != nil) {
+        icon.size = NSMakeSize(16.0, 16.0);
+        native.image = icon;
+      }
+    }
+    applyShortcut(native, item.shortcut);
+    if (!item.children.empty()) {
+      native.submenu = buildNativeMenu(item.children, target, tracker);
+    }
+    if (tracker != nil) [tracker addObject:native];
+    return native;
+  }
+
+  NSMenu* buildNativeMenu(const std::vector<Window::NativeMenuItem>& items, id target,
+      NSMutableArray<NSMenuItem*>* tracker = nil) {
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Coral"];
+    menu.autoenablesItems = NO;
     for (const Window::NativeMenuItem& item: items) {
-      if (item.separator) {
-        [menu addItem:[NSMenuItem separatorItem]];
-        continue;
-      }
-      NSString* title = item.title.empty() ? [NSString stringWithUTF8String:item.id.c_str()]
-        : [NSString stringWithUTF8String:item.title.c_str()];
-      NSMenuItem* native = [[NSMenuItem alloc] initWithTitle:title ?: @""
-        action:@selector(select:) keyEquivalent:@""];
-      native.target = target;
-      native.representedObject = item.id.empty() ? nil
-        : [NSString stringWithUTF8String:item.id.c_str()];
-      native.enabled = item.enabled ? YES : NO;
-      native.state = item.checked ? NSControlStateValueOn : NSControlStateValueOff;
-      if (!item.children.empty()) {
-        native.submenu = buildNativeMenu(item.children, target);
-      }
-      [menu addItem:native];
+      [menu addItem:makeNativeMenuItem(item, target, tracker)];
     }
     return menu;
+  }
+
+  /**
+   * Installs a NativeMenuBar into the process-wide main menu.
+   *
+   * Items whose title matches an existing standard menu (App/File/Edit/View/Window) append their
+   * children to it; a new title becomes its own top-level menu inserted before Window. Generated items
+   * are tracked so `clearNativeMenuBar` removes only what this window added.
+   */
+  void setNativeMenuBar(std::vector<Window::NativeMenuItem> items,
+      std::function<void(std::string_view)> handler) override {
+    mNativeMenuBarAction = std::move(handler);
+    removeNativeMenuBarItems();
+    if (items.empty()) return;
+    NSMenu* mainMenu = [NSApp mainMenu];
+    if (mainMenu == nil) return;
+    if (mNativeMenuBarTarget == nil) {
+      mNativeMenuBarTarget = [[CoralNativeMenuBarTarget alloc] init];
+    }
+    mNativeMenuBarTarget.platform = this;
+    if (mGeneratedNativeMenuBarItems == nil) {
+      mGeneratedNativeMenuBarItems = [NSMutableArray array];
+    }
+    for (const Window::NativeMenuItem& item: items) {
+      if (item.separator) continue;
+      NSString* title = item.title.empty() ? [NSString stringWithUTF8String:item.id.c_str()]
+        : [NSString stringWithUTF8String:item.title.c_str()];
+      NSMenu* standard = standardMenuForGroup(title);
+      if (standard != nil) {
+        for (const Window::NativeMenuItem& child: item.children) {
+          [standard addItem:makeNativeMenuItem(child, mNativeMenuBarTarget,
+            mGeneratedNativeMenuBarItems)];
+        }
+        continue;
+      }
+      NSMenu* submenu = buildNativeMenu(item.children, mNativeMenuBarTarget,
+        mGeneratedNativeMenuBarItems);
+      // AppKit takes a menu-bar item's visible title from its submenu's title, not the NSMenuItem.
+      submenu.title = title ?: @"";
+      NSMenuItem* top = [[NSMenuItem alloc] initWithTitle:title ?: @""
+        action:nil keyEquivalent:@""];
+      top.submenu = submenu;
+      NSInteger index = mainMenu.numberOfItems;
+      for (NSInteger candidate = 0; candidate < mainMenu.numberOfItems; ++candidate) {
+        if ([[[mainMenu itemAtIndex:candidate] title] isEqualToString:@"Window"]) {
+          index = candidate;
+          break;
+        }
+      }
+      [mainMenu insertItem:top atIndex:index];
+      [mGeneratedNativeMenuBarItems addObject:top];
+    }
+  }
+
+  void removeNativeMenuBarItems() {
+    for (NSMenuItem* item in mGeneratedNativeMenuBarItems) {
+      if (item.menu != nil) [item.menu removeItem:item];
+    }
+    [mGeneratedNativeMenuBarItems removeAllObjects];
   }
 
   void setSidebarItems(std::vector<Window::SidebarItem> items) override {
@@ -1392,6 +1656,22 @@ class CocoaPlatform final : public WindowPlatform {
     mWindow.backgroundColor = [NSColor clearColor];
   }
 
+  void setBackdrop(const Window::Backdrop backdrop) override {
+    // Mica is the desktop-tinted window material; Acrylic is the stronger popover/HUD blur.
+    switch (backdrop) {
+      case Window::Backdrop::Mica:
+        setBackgroundMaterial(Window::BackgroundMaterial::UnderWindowBackground);
+        break;
+      case Window::Backdrop::Acrylic:
+        setBackgroundMaterial(Window::BackgroundMaterial::HUDWindow);
+        break;
+      case Window::Backdrop::None:
+      default:
+        setBackgroundMaterial(Window::BackgroundMaterial::None);
+        break;
+    }
+  }
+
   void ensureMaterialContainer() {
     if (mMaterialController != nil) return;
     NSViewController* root = [[NSViewController alloc] init];
@@ -1446,6 +1726,100 @@ class CocoaPlatform final : public WindowPlatform {
 
   void requestUserAttention(const bool critical) override {
     [NSApp requestUserAttention:critical ? NSCriticalRequest : NSInformationalRequest];
+  }
+
+  void ensureDockTileView() {
+    if (mDockTileView != nil) return;
+    mDockTileView = [[CoralDockTileView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 128.0, 128.0)];
+    mDockTileView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [[NSApp dockTile] setContentView:mDockTileView];
+  }
+
+  void redrawDockTile() {
+    [mDockTileView setNeedsDisplay:YES];
+    [[NSApp dockTile] display];
+  }
+
+  void setTaskbarProgress(Window::TaskbarProgressState state, float value) override {
+    if (mWindow == nil) return;
+    ensureDockTileView();
+    mDockTileView.progress = state == Window::TaskbarProgressState::None
+      ? -1.0f : std::clamp(value, 0.0f, 1.0f);
+    mDockTileView.progressState = static_cast<NSInteger>(state);
+    [mDockTileView updateIndeterminateAnimation];
+    redrawDockTile();
+  }
+
+  void setTaskbarOverlayIcon(std::string_view path, std::string_view description) override {
+    if (mWindow == nil) return;
+    ensureDockTileView();
+    NSImage* image = nil;
+    if (!path.empty()) {
+      const std::string file(path);
+      NSString* nativePath = [NSString stringWithUTF8String:file.c_str()];
+      if (nativePath != nil) image = [[NSImage alloc] initWithContentsOfFile:nativePath];
+    }
+    mDockTileView.overlayImage = image;
+    mDockTileView.overlayDescription = description.empty()
+      ? nil : [NSString stringWithUTF8String:std::string(description).c_str()];
+    redrawDockTile();
+  }
+
+  void setTaskbarThumbnailButtons(std::vector<Window::TaskbarThumbnailButton> buttons,
+      std::function<void(uint32_t)> handler) override {
+    // The macOS Dock has no thumbnail toolbar; the caller keeps using the window's own controls.
+    (void)buttons;
+    (void)handler;
+  }
+
+  void installPowerObservers() {
+    if (mPowerObserversInstalled) return;
+    mPowerObserversInstalled = true;
+    if (mPowerObservers == nil) mPowerObservers = [NSMutableArray array];
+    auto observe = [this](NSNotificationCenter* center, NSNotificationName name,
+        Window::PowerEvent event) {
+      id token = [center addObserverForName:name object:nil queue:[NSOperationQueue mainQueue]
+        usingBlock:^(NSNotification* note) {
+          (void)note;
+          if (mPowerHandler) mPowerHandler(event);
+        }];
+      if (token != nil) [mPowerObservers addObject:token];
+    };
+    NSNotificationCenter* workspaceCenter = [NSWorkspace sharedWorkspace].notificationCenter;
+    observe(workspaceCenter, NSWorkspaceWillSleepNotification, Window::PowerEvent::Suspend);
+    observe(workspaceCenter, NSWorkspaceDidWakeNotification, Window::PowerEvent::Resume);
+    observe(workspaceCenter, NSWorkspaceSessionDidResignActiveNotification,
+      Window::PowerEvent::SessionLock);
+    observe(workspaceCenter, NSWorkspaceSessionDidBecomeActiveNotification,
+      Window::PowerEvent::SessionUnlock);
+    observe(workspaceCenter, NSWorkspaceScreensDidSleepNotification,
+      Window::PowerEvent::DisplayChange);
+    observe(workspaceCenter, NSWorkspaceScreensDidWakeNotification,
+      Window::PowerEvent::DisplayChange);
+    observe([NSNotificationCenter defaultCenter], NSApplicationDidChangeScreenParametersNotification,
+      Window::PowerEvent::DisplayChange);
+  }
+
+  void setPowerEventHandler(Window::PowerEventHandler handler) override {
+    mPowerHandler = std::move(handler);
+    if (mPowerHandler && !mPowerObserversInstalled) installPowerObservers();
+  }
+
+  void announceAccessibility(std::string_view message) override {
+    if (mView == nil || message.empty() || !cocoaAccessibilityEnabled()) return;
+    const std::string text(message);
+    NSString* value = [NSString stringWithUTF8String:text.c_str()];
+    if (value.length == 0) return;
+    NSDictionary* info = @{
+      NSAccessibilityAnnouncementKey: value,
+      NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh),
+    };
+    NSAccessibilityPostNotificationWithUserInfo((id)mView,
+      NSAccessibilityAnnouncementRequestedNotification, info);
+  }
+
+  [[nodiscard]] bool textServicesActive() const override {
+    return mView != nil && [mView conformsToProtocol:@protocol(NSTextInputClient)];
   }
 
   void setSecureInputEnabled(const bool enabled) override {
@@ -1739,6 +2113,38 @@ class CocoaPlatform final : public WindowPlatform {
     mWindow.title = [NSString stringWithUTF8String:std::string(title).c_str()];
   }
 
+  bool isActive() const override {
+    return mWindow != nil && mWindow.isKeyWindow && NSApp.isActive;
+  }
+
+  void setRepresentedFile(std::string_view path) override {
+    if (mWindow == nil) return;
+    if (path.empty()) {
+      mWindow.representedURL = nil;
+      return;
+    }
+    NSString* nativePath = [NSString stringWithUTF8String:std::string(path).c_str()];
+    mWindow.representedURL = nativePath != nil ? [NSURL fileURLWithPath:nativePath] : nil;
+  }
+
+  void setDocumentEdited(const bool edited) override {
+    if (mWindow != nil) mWindow.documentEdited = edited;
+  }
+
+  void setIcon(std::string_view path) override {
+    // macOS has no per-window icon. Map the portable call to the application icon; a product that
+    // needs a per-document icon should set it on the bundle or use NSDocument's file icon.
+    if (path.empty()) {
+      [NSApp setApplicationIconImage:nil];
+      return;
+    }
+    const std::string file(path);
+    NSString* nativePath = [NSString stringWithUTF8String:file.c_str()];
+    if (nativePath == nil) return;
+    NSImage* image = [[NSImage alloc] initWithContentsOfFile:nativePath];
+    if (image != nil) [NSApp setApplicationIconImage:image];
+  }
+
   void setPosition(const int x, const int y) override {
     if (mWindow == nil) return;
     NSScreen* screen = mWindow.screen != nil ? mWindow.screen : [NSScreen mainScreen];
@@ -1841,6 +2247,16 @@ class CocoaPlatform final : public WindowPlatform {
       [mWindow standardWindowButton:button].hidden = mOptions.windowButtonsVisible ? NO : YES;
     }
   }
+  bool setCaptureExclusion(const bool enabled) override {
+    if (mWindow == nil) return false;
+    mWindow.sharingType = enabled ? NSWindowSharingNone : NSWindowSharingReadOnly;
+    return true;
+  }
+
+  [[nodiscard]] bool captureExclusion() const override {
+    return mWindow != nil && mWindow.sharingType == NSWindowSharingNone;
+  }
+
   void setOpacity(float opacity) override {
     if (mWindow != nil) mWindow.alphaValue = std::clamp(static_cast<CGFloat>(opacity), 0.0, 1.0);
   }
@@ -2047,9 +2463,17 @@ class CocoaPlatform final : public WindowPlatform {
     pointer.button = button;
     pointer.inside = inside;
     pointer.shift = (event.modifierFlags & NSEventModifierFlagShift) != 0;
-    pointer.kind = PointerKind::Mouse;
-    pointer.pointerId = 0;
-    pointer.pressure = phase == 2 ? 0.0f : 1.0f;
+    const bool tablet = isTabletPointerEvent(event);
+    pointer.kind = tablet ? PointerKind::Pen : PointerKind::Mouse;
+    pointer.pointerId = tablet ? static_cast<std::uint32_t>(event.deviceID) : 0;
+    pointer.pressure = tablet
+      ? std::clamp(static_cast<float>(event.pressure), 0.0f, 1.0f)
+      : (phase == 2 ? 0.0f : 1.0f);
+    if (tablet) {
+      const NSPoint tilt = event.tilt;
+      pointer.tiltX = std::clamp(static_cast<float>(tilt.x), -1.0f, 1.0f);
+      pointer.tiltY = std::clamp(static_cast<float>(tilt.y), -1.0f, 1.0f);
+    }
     if (std::getenv("CORAL_UI_COCOA_DEBUG") != nullptr) {
       std::fprintf(stderr, "[cocoa] pointer phase=%d device=%.1f,%.1f inside=%d button=%d\n", phase,
         static_cast<double>(pointer.position.x), static_cast<double>(pointer.position.y),
@@ -2057,6 +2481,26 @@ class CocoaPlatform final : public WindowPlatform {
     }
     mHost->dispatchPointer(pointer, phase);
     if (mNativeCursor != nil) [mNativeCursor set];
+  }
+
+  void dispatchPressureEvent(NSEvent* event) {
+    if (mHost == nullptr || mWindow == nil || mWindow.inLiveResize) return;
+    PointerEvent pointer;
+    const Point device = devicePointForEvent(event);
+    pointer.position = { device.x, device.y };
+    pointer.button = PointerButton::Primary;
+    const bool tablet = isTabletPointerEvent(event);
+    pointer.kind = tablet ? PointerKind::Pen : PointerKind::Mouse;
+    pointer.pointerId = tablet ? static_cast<std::uint32_t>(event.deviceID) : 0;
+    pointer.pressure = std::clamp(static_cast<float>(event.pressure), 0.0f, 1.0f);
+    pointer.pressureStage = static_cast<uint8_t>(std::clamp<NSInteger>(event.stage, 0, 2));
+    if (tablet) {
+      const NSPoint tilt = event.tilt;
+      pointer.tiltX = std::clamp(static_cast<float>(tilt.x), -1.0f, 1.0f);
+      pointer.tiltY = std::clamp(static_cast<float>(tilt.y), -1.0f, 1.0f);
+    }
+    pointer.pressureChange = true;
+    mHost->dispatchPressure(pointer);
   }
 
   static ScrollPhase scrollPhaseFrom(const NSEventPhase phase) {
@@ -2109,6 +2553,13 @@ class CocoaPlatform final : public WindowPlatform {
     } else {
       gesture.deltaX = static_cast<float>(event.deltaX);
       gesture.deltaY = static_cast<float>(event.deltaY);
+      if (std::abs(gesture.deltaX) > std::abs(gesture.deltaY)) {
+        gesture.direction = gesture.deltaX < 0.0f ? GestureDirection::Left
+                                                  : GestureDirection::Right;
+      } else if (gesture.deltaY != 0.0f) {
+        gesture.direction = gesture.deltaY < 0.0f ? GestureDirection::Up
+                                                  : GestureDirection::Down;
+      }
     }
     mHost->dispatchGesture(gesture);
   }
@@ -2255,6 +2706,10 @@ class CocoaPlatform final : public WindowPlatform {
     if (mHost == nullptr) return;
     mHost->platformStateChanged(mMaximized, mMinimized, mFullscreen);
     if (visible) mHost->requestFrame();
+  }
+
+  void windowActiveChanged(const bool active) {
+    if (mHost != nullptr) mHost->platformActiveChanged(active);
   }
 
   void windowStateChanged() {
@@ -2426,7 +2881,26 @@ class CocoaPlatform final : public WindowPlatform {
     const NSRect frame = NSMakeRect(location.x - 16.0, location.y - 16.0, 32.0, 32.0);
     NSImage* textImage = nil;
 
-    if (payload.hasType("text/uri-list")) {
+    if (payload.hasPromisedFiles()) {
+      if (gDragPromiseDelegate == nil) gDragPromiseDelegate = [[CoralDragPromiseDelegate alloc] init];
+      for (const coral::ui::PromisedFile& promised: payload.promisedFiles()) {
+        const std::string name = promised.name.empty() ? "file" : promised.name;
+        NSString* fileName = [NSString stringWithUTF8String:name.c_str()];
+        if (fileName.length == 0) fileName = @"file";
+        NSFilePromiseProvider* provider = [[NSFilePromiseProvider alloc]
+          initWithFileType:dragPromiseFileType(fileName) delegate:gDragPromiseDelegate];
+        provider.userInfo = @{
+          @"name": fileName,
+          @"contents": [NSData dataWithBytes:promised.contents.data()
+                                     length:promised.contents.size()],
+        };
+        NSDraggingItem* item = [[NSDraggingItem alloc] initWithPasteboardWriter:provider];
+        NSImage* icon = [[NSWorkspace sharedWorkspace] iconForFileType:fileName.pathExtension];
+        if (icon == nil) icon = [NSImage imageNamed:NSImageNameMultipleDocuments];
+        [item setDraggingFrame:frame contents:icon];
+        [items addObject:item];
+      }
+    } else if (payload.hasType("text/uri-list")) {
       for (const std::string& path: payload.paths()) {
         NSString* file = [NSString stringWithUTF8String:path.c_str()];
         if (file.length == 0) continue;
@@ -2510,7 +2984,6 @@ class CocoaPlatform final : public WindowPlatform {
 
   void raiseAccessibilityPropertyEvent(const std::string_view path,
       const AccessibilityEvent event) override {
-    (void)path;
     if (mView == nil) return;
     NSString* notification = NSAccessibilityLayoutChangedNotification;
     switch (event) {
@@ -2520,8 +2993,34 @@ class CocoaPlatform final : public WindowPlatform {
       case AccessibilityEvent::EnabledChanged: notification = NSAccessibilityValueChangedNotification; break;
       case AccessibilityEvent::ChildrenAdded:
       case AccessibilityEvent::ChildrenRemoved: notification = NSAccessibilityLayoutChangedNotification; break;
+      case AccessibilityEvent::LiveRegionChanged: notification = NSAccessibilityValueChangedNotification; break;
     }
-    NSAccessibilityPostNotification(mView, notification);
+    id target = (id)mView;
+    id element = nil;
+    if (!path.empty()) {
+      NSString* key = [NSString stringWithUTF8String:std::string(path).c_str()];
+      element = key != nil ? [mView coralAXElementForPath:key] : nil;
+      if (element != nil) target = element;
+    }
+    CoralAXElement* axElement = (CoralAXElement*)element;
+    if (axElement != nil && [axElement respondsToSelector:@selector(coralIsLiveRegion)] &&
+        [axElement coralIsLiveRegion]) {
+      NSString* announcement = [axElement respondsToSelector:@selector(coralAnnouncementText)]
+        ? [axElement coralAnnouncementText] : nil;
+      if (announcement.length > 0) {
+        const NSInteger liveRegion = [axElement respondsToSelector:@selector(coralLiveRegion)]
+          ? [axElement coralLiveRegion] : 0;
+        const NSAccessibilityPriorityLevel priority =
+          liveRegion == static_cast<NSInteger>(coral::ui::AccessibilityLiveRegion::Assertive)
+            ? NSAccessibilityPriorityHigh : NSAccessibilityPriorityMedium;
+        NSAccessibilityPostNotificationWithUserInfo(mView,
+          NSAccessibilityAnnouncementRequestedNotification, @{
+            NSAccessibilityAnnouncementKey: announcement,
+            NSAccessibilityPriorityKey: @(priority)
+          });
+      }
+    }
+    NSAccessibilityPostNotification(target, notification);
   }
 
  private:
@@ -2860,6 +3359,13 @@ class CocoaPlatform final : public WindowPlatform {
   NSTitlebarAccessoryViewController* mTitlebarAccessory = nil;
   void* mTitlebarCustomView = nullptr;
   CoralNativeMenuTarget* mNativeMenuTarget = nil;
+  CoralNativeMenuBarTarget* mNativeMenuBarTarget = nil;
+  NSMutableArray<NSMenuItem*>* mGeneratedNativeMenuBarItems = nil;
+  std::function<void(std::string_view)> mNativeMenuBarAction;
+  CoralDockTileView* mDockTileView = nil;
+  Window::PowerEventHandler mPowerHandler;
+  NSMutableArray* mPowerObservers = nil;
+  bool mPowerObserversInstalled = false;
   NSPopover* mPopover = nil;
   NSViewController* mPopoverController = nil;
   NSMutableArray<NSView*>* mNativeViews = [NSMutableArray array];
@@ -3011,6 +3517,71 @@ NSDragOperation operationFromEffect(const coral::ui::DragEffect effect) {
   }
 }
 
+/** Receives File Promise files into a temp directory during a drop operation. */
+std::vector<std::string> promisedPathsFromPasteboard(NSPasteboard* pasteboard) {
+  if (pasteboard == nil) return {};
+  NSArray<NSFilePromiseReceiver*>* receivers =
+    [pasteboard readObjectsForClasses:@[ [NSFilePromiseReceiver class] ] options:nil];
+  if (receivers.count == 0) return {};
+  NSString* directory = [NSTemporaryDirectory()
+    stringByAppendingPathComponent:[NSString stringWithFormat:@"CoralUI-promise-%@",
+      [NSUUID UUID].UUIDString]];
+  NSError* directoryError = nil;
+  if (![[NSFileManager defaultManager] createDirectoryAtPath:directory
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:&directoryError]) {
+    return {};
+  }
+
+  NSUInteger expected = 0;
+  for (NSFilePromiseReceiver* receiver in receivers) {
+    expected += std::max<NSUInteger>(1, receiver.fileTypes.count);
+  }
+  std::vector<std::string> paths;
+  auto* pathsPtr = &paths;
+  auto lastCallback = std::make_shared<std::chrono::steady_clock::time_point>(
+    std::chrono::steady_clock::now());
+  __block NSUInteger received = 0;
+  for (NSFilePromiseReceiver* receiver in receivers) {
+    [receiver receivePromisedFilesAtDestination:[NSURL fileURLWithPath:directory]
+                                        options:@{}
+                                 operationQueue:[NSOperationQueue mainQueue]
+                                         reader:^(NSURL* fileURL, NSError* error) {
+      if (error == nil && fileURL != nil) {
+        const char* utf8 = fileURL.path.UTF8String;
+        if (utf8 != nullptr) pathsPtr->emplace_back(utf8);
+      }
+      ++received;
+      *lastCallback = std::chrono::steady_clock::now();
+    }];
+  }
+  // `fileTypes.count` is not guaranteed to equal the number of files (legacy promisers repeat a
+  // type for several files), so allow a short quiet period after the expected count before dropping.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < deadline) {
+    @autoreleasepool {
+      [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    if (received >= expected &&
+        std::chrono::steady_clock::now() - *lastCallback > std::chrono::milliseconds(150)) {
+      break;
+    }
+  }
+  if (paths.empty()) {
+    [[NSFileManager defaultManager] removeItemAtPath:directory error:nil];
+  } else {
+    // The drop callback is synchronous and may copy the files; keep the materialized promises
+    // available for a grace period, then clean them up so a file manager drop does not leak.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(600 * NSEC_PER_SEC)),
+      dispatch_get_main_queue(), ^{
+        [[NSFileManager defaultManager] removeItemAtPath:directory error:nil];
+      });
+  }
+  return paths;
+}
+
 coral::ui::DragPayload payloadFromPasteboard(NSPasteboard* pasteboard) {
   if (pasteboard == nil) return {};
   NSArray<NSURL*>* urls = [pasteboard readObjectsForClasses:@[ [NSURL class] ]
@@ -3039,6 +3610,30 @@ coral::ui::DragPayload payloadFromPasteboard(NSPasteboard* pasteboard) {
 } // namespace
 
 @implementation CoralWindow
+
+- (void)encodeRestorableStateWithCoder:(NSCoder*)coder {
+  [super encodeRestorableStateWithCoder:coder];
+  [coder encodeRect:self.frame forKey:@"CoralUI.WindowFrame"];
+  if (self.title != nil) [coder encodeObject:self.title forKey:@"CoralUI.WindowTitle"];
+  [coder encodeBool:(self.styleMask & NSWindowStyleMaskFullScreen) != 0
+             forKey:@"CoralUI.WindowFullScreen"];
+  if (self.representedURL != nil) {
+    [coder encodeObject:self.representedURL forKey:@"CoralUI.RepresentedURL"];
+  }
+  [coder encodeBool:self.documentEdited forKey:@"CoralUI.DocumentEdited"];
+}
+
+- (void)restoreStateWithCoder:(NSCoder*)coder {
+  [super restoreStateWithCoder:coder];
+  const NSRect frame = [coder decodeRectForKey:@"CoralUI.WindowFrame"];
+  if (!NSIsEmptyRect(frame)) [self setFrame:frame display:NO];
+  NSString* title = [coder decodeObjectOfClass:[NSString class] forKey:@"CoralUI.WindowTitle"];
+  if (title != nil) self.title = title;
+  NSURL* representedURL = [coder decodeObjectOfClass:[NSURL class]
+                                              forKey:@"CoralUI.RepresentedURL"];
+  self.representedURL = representedURL;
+  self.documentEdited = [coder decodeBoolForKey:@"CoralUI.DocumentEdited"];
+}
 
 - (BOOL)canBecomeKeyWindow {
   // A borderless window answers NO by default, which would leave a client-decorated window unable
@@ -3371,6 +3966,140 @@ coral::ui::DragPayload payloadFromPasteboard(NSPasteboard* pasteboard) {
 
 @end
 
+@implementation CoralNativeMenuBarTarget
+
+@synthesize platform = _platform;
+
+- (void)select:(NSMenuItem*)item {
+  if (_platform == nullptr || item.representedObject == nil) return;
+  NSString* identifier = [item.representedObject isKindOfClass:[NSString class]]
+    ? (NSString*)item.representedObject : nil;
+  if (identifier.length == 0) return;
+  static_cast<coral::ui::detail::CocoaPlatform*>(_platform)->nativeMenuBarSelected(
+    identifier.UTF8String);
+}
+
+@end
+
+@implementation CoralDockTileView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _progress = -1.0f;
+    _progressState = 0;
+    _indeterminatePhase = 0.0;
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [_animationTimer invalidate];
+}
+
+- (BOOL)isAccessibilityElement {
+  return YES;
+}
+
+- (NSString*)accessibilityRole {
+  return NSAccessibilityProgressIndicatorRole;
+}
+
+- (NSString*)accessibilityLabel {
+  return _overlayDescription.length > 0 ? _overlayDescription : @"Application progress";
+}
+
+- (NSString*)accessibilityValue {
+  if (_progress < 0.0f) return nil;
+  if (_progressState ==
+      static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Indeterminate)) {
+    return @"In progress";
+  }
+  return [NSString stringWithFormat:@"%d%%",
+    static_cast<int>(std::lround(std::clamp<CGFloat>(_progress, 0.0, 1.0) * 100.0))];
+}
+
+- (void)updateIndeterminateAnimation {
+  const bool animating = _progress >= 0.0f && _progressState ==
+    static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Indeterminate);
+  if (animating && _animationTimer == nil) {
+    _indeterminatePhase = 0.0;
+    __weak CoralDockTileView* weakSelf = self;
+    _animationTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0 repeats:YES
+      block:^(NSTimer* timer) {
+        (void)timer;
+        CoralDockTileView* strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        strongSelf.indeterminatePhase = std::fmod(strongSelf.indeterminatePhase + 0.035, 1.0);
+        [strongSelf setNeedsDisplay:YES];
+        [[NSApp dockTile] display];
+      }];
+  } else if (!animating && _animationTimer != nil) {
+    [_animationTimer invalidate];
+    _animationTimer = nil;
+  }
+}
+
+- (NSColor*)progressColor {
+  switch (_progressState) {
+    case static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Paused):
+      return [NSColor systemYellowColor];
+    case static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Error):
+      return [NSColor systemRedColor];
+    case static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Indeterminate):
+    case static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Normal):
+    default:
+      return [NSColor controlAccentColor];
+  }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  const NSRect bounds = self.bounds;
+  NSImage* icon = [NSApp applicationIconImage];
+  if (icon != nil) {
+    [icon drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+              fraction:1.0 respectFlipped:NO hints:nil];
+  } else {
+    [[NSColor controlBackgroundColor] setFill];
+    NSRectFill(bounds);
+  }
+
+  if (_progress >= 0.0f) {
+    const CGFloat barHeight = std::max<CGFloat>(7.0, bounds.size.height * 0.07);
+    const NSRect track = NSMakeRect(bounds.size.width * 0.12, bounds.size.height * 0.06,
+      bounds.size.width * 0.76, barHeight);
+    [[NSColor colorWithWhite:0.0 alpha:0.55] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:barHeight * 0.5
+                                     yRadius:barHeight * 0.5] fill];
+    const CGFloat maximum = std::max<CGFloat>(0.0, track.size.width - 2.0);
+    NSRect fill;
+    if (_progressState ==
+        static_cast<NSInteger>(coral::ui::Window::TaskbarProgressState::Indeterminate)) {
+      const CGFloat width = maximum * 0.32;
+      fill = NSMakeRect(track.origin.x + 1.0 + (maximum - width) * _indeterminatePhase,
+        track.origin.y + 1.0, width, std::max<CGFloat>(1.0, track.size.height - 2.0));
+    } else {
+      const CGFloat fraction = std::clamp<CGFloat>(_progress, 0.0, 1.0);
+      fill = NSMakeRect(track.origin.x + 1.0, track.origin.y + 1.0,
+        maximum * fraction, std::max<CGFloat>(1.0, track.size.height - 2.0));
+    }
+    [[self progressColor] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:fill.size.height * 0.5
+                                     yRadius:fill.size.height * 0.5] fill];
+  }
+
+  if (_overlayImage != nil) {
+    const CGFloat side = bounds.size.width * 0.40;
+    const NSRect overlay = NSMakeRect(bounds.size.width - side - 2.0, 2.0, side, side);
+    [_overlayImage drawInRect:overlay fromRect:NSZeroRect
+                   operation:NSCompositingOperationSourceOver fraction:1.0
+              respectFlipped:NO hints:nil];
+  }
+}
+
+@end
+
 @implementation CoralToolbarTarget
 
 @synthesize platform = _platform;
@@ -3407,6 +4136,38 @@ coral::ui::DragPayload payloadFromPasteboard(NSPasteboard* pasteboard) {
 - (NSArray<NSString*>*)toolbarAllowedItemIdentifiers:(NSToolbar*)toolbar {
   (void)toolbar;
   return _identifiers;
+}
+
+@end
+
+@implementation CoralDragPromiseDelegate
+
+- (NSString*)filePromiseProvider:(NSFilePromiseProvider*)provider
+                    fileNameForType:(NSString*)fileType {
+  (void)fileType;
+  NSDictionary* info = provider.userInfo;
+  if ([info isKindOfClass:[NSDictionary class]] && info[@"name"] != nil) {
+    return info[@"name"];
+  }
+  return @"file";
+}
+
+- (void)filePromiseProvider:(NSFilePromiseProvider*)provider
+          writePromiseToURL:(NSURL*)url
+          completionHandler:(void (^)(NSError* errorOrNil))completionHandler {
+  NSDictionary* info = provider.userInfo;
+  NSData* contents = [info isKindOfClass:[NSDictionary class]] ? info[@"contents"] : nil;
+  if (contents == nil) {
+    completionHandler([NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
+                                     userInfo:nil]);
+    return;
+  }
+  NSError* error = nil;
+  if (![contents writeToURL:url options:NSDataWritingAtomic error:&error]) {
+    completionHandler(error);
+    return;
+  }
+  completionHandler(nil);
 }
 
 @end
@@ -3485,15 +4246,17 @@ NSString* accessibilityRoleFor(const coral::ui::AccessibilityRole role) {
 
 } // namespace
 
-@interface CoralAXElement : NSAccessibilityElement
-@property(nonatomic, assign) void* coralPayload;
-@property(nonatomic, weak) CoralUIView* coralOwner;
-@property(nonatomic, weak) id coralParent;
-@end
-
 CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSRect logicalBounds,
-    CoralUIView* owner, id parent) {
-  CoralAXElement* element = [[CoralAXElement alloc] init];
+    CoralUIView* owner, id parent, NSMutableDictionary<NSString*, id>* cache) {
+  NSString* key = node.path.empty() ? @"__root__"
+    : [NSString stringWithUTF8String:node.path.c_str()];
+  CoralAXElement* element = key != nil ? (CoralAXElement*)cache[key] : nil;
+  if (element == nil) {
+    element = [[CoralAXElement alloc] init];
+    if (key != nil) cache[key] = element;
+  } else {
+    delete static_cast<CoralAXPayload*>(element.coralPayload);
+  }
   element.coralPayload = new CoralAXPayload{ node, logicalBounds };
   element.coralOwner = owner;
   element.coralParent = parent;
@@ -3649,6 +4412,29 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   return payload != nullptr && payload->node.focused;
 }
 
+- (BOOL)coralIsLiveRegion {
+  const auto* payload = static_cast<const CoralAXPayload*>(_coralPayload);
+  return payload != nullptr && payload->node.liveRegion != coral::ui::AccessibilityLiveRegion::Off;
+}
+
+- (NSInteger)coralLiveRegion {
+  const auto* payload = static_cast<const CoralAXPayload*>(_coralPayload);
+  return payload != nullptr ? static_cast<NSInteger>(payload->node.liveRegion) : 0;
+}
+
+- (NSString*)coralAnnouncementText {
+  const auto* payload = static_cast<const CoralAXPayload*>(_coralPayload);
+  if (payload == nullptr) return nil;
+  if (!payload->node.value.empty()) {
+    return [NSString stringWithUTF8String:payload->node.value.c_str()];
+  }
+  if (!payload->node.description.empty()) {
+    return [NSString stringWithUTF8String:payload->node.description.c_str()];
+  }
+  return !payload->node.name.empty()
+    ? [NSString stringWithUTF8String:payload->node.name.c_str()] : nil;
+}
+
 - (id)accessibilityParent {
   return _coralParent;
 }
@@ -3668,12 +4454,13 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   const auto* payload = static_cast<const CoralAXPayload*>(_coralPayload);
   if (payload == nullptr) return @[];
   NSMutableArray* children = [NSMutableArray arrayWithCapacity:payload->node.children.size()];
+  NSMutableDictionary<NSString*, id>* cache = _coralOwner.coralAXCache;
   for (const coral::ui::AccessibilityNode& child: payload->node.children) {
     const NSRect childBounds = NSMakeRect(
       payload->logicalBounds.origin.x + child.bounds.getLeft(),
       payload->logicalBounds.origin.y + child.bounds.getTop(),
       std::max(1.0f, child.bounds.getWidth()), std::max(1.0f, child.bounds.getHeight()));
-    [children addObject:makeCoralAXElement(child, childBounds, _coralOwner, self)];
+    [children addObject:makeCoralAXElement(child, childBounds, _coralOwner, self, cache)];
   }
   return children;
 }
@@ -3749,6 +4536,17 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
 @synthesize platform = _platform;
 @synthesize coralTrackingArea = _coralTrackingArea;
 @synthesize coralMarkedRange = _coralMarkedRange;
+@synthesize coralAXCache = _coralAXCache;
+
+- (NSMutableDictionary<NSString*, id>*)coralAXCache {
+  if (_coralAXCache == nil) _coralAXCache = [NSMutableDictionary dictionary];
+  return _coralAXCache;
+}
+
+- (id)coralAXElementForPath:(NSString*)path {
+  if (path.length == 0) return nil;
+  return self.coralAXCache[path];
+}
 
 - (BOOL)isFlipped {
   // Kept unflipped: a flipped content view makes its backing CAMetalLayer geometry-flipped too, and
@@ -3919,6 +4717,11 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
 - (void)keyUp:(NSEvent*)event {
   auto* platform = static_cast<CocoaPlatform*>(self.platform);
   if (platform != nullptr) platform->dispatchKeyEvent(event, false);
+}
+
+- (void)pressureChange:(NSEvent*)event {
+  auto* platform = static_cast<CocoaPlatform*>(self.platform);
+  if (platform != nullptr) platform->dispatchPressureEvent(event);
 }
 
 - (void)flagsChanged:(NSEvent*)event {
@@ -4158,8 +4961,19 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   const NSPoint viewPoint = [self convertPoint:windowPoint fromView:nil];
   const coral::ui::Point logical{ static_cast<float>(viewPoint.x),
     static_cast<float>(self.bounds.size.height - viewPoint.y) };
-  coral::ui::DragPayload payload = phase == 3
-    ? coral::ui::DragPayload{} : payloadFromPasteboard([sender draggingPasteboard]);
+  NSPasteboard* pasteboard = [sender draggingPasteboard];
+  const bool promised = [pasteboard availableTypeFromArray:
+    NSFilePromiseReceiver.readableDraggedTypes] != nil;
+  coral::ui::DragPayload payload;
+  if (phase == 3) {
+    payload = coral::ui::DragPayload{};
+  } else if (promised && phase != 2) {
+    payload = coral::ui::DragPayload::custom("application/x-coral-file-promise", {});
+  } else if (promised) {
+    payload = coral::ui::DragPayload::files(promisedPathsFromPasteboard(pasteboard));
+  } else {
+    payload = payloadFromPasteboard(pasteboard);
+  }
   const coral::ui::DragEffect allowed =
     effectFromOperation([sender draggingSourceOperationMask]);
   return platform->externalDrag(payload, logical, allowed, phase);
@@ -4210,7 +5024,7 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   const coral::ui::AccessibilityNode snapshot = platform->accessibilitySnapshot();
   if (snapshot.name.empty() && snapshot.description.empty() && snapshot.children.empty()) return @[];
   const NSRect logical = NSMakeRect(0.0, 0.0, self.bounds.size.width, self.bounds.size.height);
-  return @[ makeCoralAXElement(snapshot, logical, self, self) ];
+  return @[ makeCoralAXElement(snapshot, logical, self, self, self.coralAXCache) ];
 }
 
 - (id)accessibilityHitTest:(NSPoint)point {
@@ -4278,7 +5092,6 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
 
 + (void)restoreWindowWithIdentifier:(NSString*)identifier state:(NSCoder*)state
     completionHandler:(void (^)(NSWindow*, NSError*))completionHandler {
-  (void)state;
   std::shared_ptr<coral::ui::Window> window =
     coral::ui::restoreWindowForIdentifier(identifier.UTF8String);
   if (window == nullptr) {
@@ -4287,7 +5100,23 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
     return;
   }
   coral::ui::retainRestoredWindow(window);
-  completionHandler((__bridge NSWindow*)window->nativeWindowHandle(), nil);
+  NSWindow* native = (__bridge NSWindow*)window->nativeWindowHandle();
+  const NSRect frame = [state decodeRectForKey:@"CoralUI.WindowFrame"];
+  if (native != nil && !NSIsEmptyRect(frame)) [native setFrame:frame display:NO];
+  NSString* title = [state decodeObjectOfClass:[NSString class] forKey:@"CoralUI.WindowTitle"];
+  if (native != nil && title != nil) native.title = title;
+  if (native != nil) {
+    native.representedURL = [state decodeObjectOfClass:[NSURL class]
+                                                forKey:@"CoralUI.RepresentedURL"];
+    native.documentEdited = [state decodeBoolForKey:@"CoralUI.DocumentEdited"];
+  }
+  if (native != nil && [state decodeBoolForKey:@"CoralUI.WindowFullScreen"] &&
+      (native.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [native toggleFullScreen:nil];
+    });
+  }
+  completionHandler(native, nil);
 }
 
 @end
@@ -4367,13 +5196,17 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
     platform->ensureCommandMenu();
     platform->rebuildCommandMenu();
     platform->windowVisibilityChanged(true);
+    platform->windowActiveChanged(true);
   }
 }
 
 - (void)windowDidResignKey:(NSNotification*)notification {
   (void)notification;
   auto* platform = static_cast<CocoaPlatform*>(self.platform);
-  if (platform != nullptr) platform->windowVisibilityChanged(false);
+  if (platform != nullptr) {
+    platform->windowVisibilityChanged(false);
+    platform->windowActiveChanged(false);
+  }
 }
 
 - (void)windowDidChangeOcclusionState:(NSNotification*)notification {

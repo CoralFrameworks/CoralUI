@@ -36,7 +36,9 @@ namespace coral::ui {
  * A multi-format clipboard.
  *
  * Formats are MIME types ("text/plain", "text/uri-list", "text/html", "image/png", "image/bmp",
- * "text/rtf", or an application-private type). Windows registers an unknown MIME type as a clipboard format with\n * the same name, so both ends of a private transfer agree on the representation. `get`/`set` are synchronous because `TextInput` needs the data in the
+ * "text/rtf", or an application-private type). Windows registers an unknown MIME type as a clipboard
+ * format with the same name, and macOS stores it as its own `NSPasteboard` type, so both ends of a
+ * private transfer agree on the representation. `get`/`set` are synchronous because `TextInput` needs the data in the
  * same event; a backend that can only read asynchronously (Wayland's data device) waits internally,
  * which is what the current Linux backends do.
  *
@@ -89,11 +91,12 @@ class Clipboard {
    */
   virtual bool set(const std::string& mime, std::string data) = 0;
   /**
-   * Publishes in-memory files as promised files (`CFSTR_FILEDESCRIPTORW` +
-   * `CFSTR_FILECONTENTS`) instead of real paths.
+   * Publishes in-memory files as promised files instead of caller-owned real paths.
    *
-   * Windows only; other backends return false. A shell drop target can request each file's contents
-   * lazily, so the application does not need a temporary directory.
+   * Windows uses `CFSTR_FILEDESCRIPTORW` + `CFSTR_FILECONTENTS`, so the shell requests contents
+   * lazily. macOS has no pasteboard-level file promise outside a drag session, so it materializes
+   * the files into a private temporary directory and publishes their file URLs; the directory is
+   * removed with the process-wide `Clipboard`. Other backends return false.
    */
   virtual bool setVirtualFiles(std::vector<VirtualFile> files) {
     (void)files;

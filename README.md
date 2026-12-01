@@ -145,8 +145,8 @@ the wrapper checklist and the list of gaps are in
 | Native window and GPU surface | Yes | Yes | Yes | Yes, titled `NSWindow` + `CAMetalLayer` content view |
 | High-DPI scaling | Per-monitor v2 | Global DPI | Per-output scale, including fractional | Backing scale, per screen |
 | IME | IMM32 | IBus/XIM | `text-input` v1/v3 | `NSTextInputClient` (marked text, commit, candidates) |
-| Clipboard | Multi-MIME, files, PNG | Multi-MIME, PRIMARY, INCR | Per-MIME, PRIMARY | Multi-MIME, HTML, PNG, file URLs |
-| Drag and drop | OLE | XDND | Not yet | `NSDraggingSource` / destination |
+| Clipboard | Multi-MIME, files, PNG | Multi-MIME, PRIMARY, INCR | Per-MIME, PRIMARY | Multi-MIME, HTML, PNG, RTF, file URLs, custom MIME |
+| Drag and drop | OLE | XDND | Not yet | `NSDraggingSource`/destination + file promises |
 | File dialogs | Native | Portal, `zenity`/`kdialog` | Portal | `NSOpenPanel`/`NSSavePanel` |
 | Native alerts | `TaskDialog` | In-window `Dialog` | In-window `Dialog` | `NSAlert` |
 | Native control hosting | `NativeViewLayer` child HWND | Not yet | Not yet | `NativeViewLayer` NSView |

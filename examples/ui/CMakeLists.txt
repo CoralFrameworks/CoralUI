@@ -48,6 +48,13 @@ target_link_libraries(ui_dsl_bench PRIVATE ui minilog)
 # id and version. The headless checks still invoke the executable inside the bundle, so `ctest` needs
 # no separate target.
 if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  if (NOT DEFINED CORAL_MACOS_MINIMUM_SYSTEM_VERSION)
+    if (CMAKE_OSX_DEPLOYMENT_TARGET)
+      set(CORAL_MACOS_MINIMUM_SYSTEM_VERSION "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    else ()
+      set(CORAL_MACOS_MINIMUM_SYSTEM_VERSION "13.0")
+    endif ()
+  endif ()
   set(_coral_demo_version "0.0.0")
   if (EXISTS "${CORALUI_EXAMPLE_ASSETS}/../VERSION")
     file(STRINGS "${CORALUI_EXAMPLE_ASSETS}/../VERSION" _coral_demo_version LIMIT_COUNT 1)
@@ -69,7 +76,10 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CORALUI_EXAMPLE_ASSETS}/fonts/NotoSansSC-Regular.otf"
         "$<TARGET_BUNDLE_CONTENT_DIR:ui_demo>/Resources/fonts/NotoSansSC-Regular.otf"
-      COMMENT "Bundling the reference font into ui_demo.app"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon.icns"
+        "$<TARGET_BUNDLE_CONTENT_DIR:ui_demo>/Resources/AppIcon.icns"
+      COMMENT "Bundling the reference font and app icon into ui_demo.app"
       VERBATIM)
 
   # Distribution hook: an identity from the login keychain or a Developer ID certificate signs the

@@ -19,7 +19,13 @@
 
 namespace coral::ui::platform {
 
-/** Optional platform text-services backend (Windows TSF today). */
+/**
+ * Optional platform text-services backend.
+ *
+ * Windows reports whether the opt-in TSF client is active. macOS reports whether the window's
+ * `NSTextInputClient` bridge is installed; that bridge is always on, so this is the macOS analogue
+ * of a text-services capability rather than a TSF-style opt-in service.
+ */
 class TextServices {
  public:
   virtual ~TextServices() = default;

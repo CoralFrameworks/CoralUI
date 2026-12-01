@@ -67,6 +67,8 @@ class WindowHost {
   virtual ~WindowHost() = default;
 
   virtual void dispatchPointer(const PointerEvent& event, int phase) = 0;
+  /** Force Touch pressure update; platforms without pressure keep the default no-op. */
+  virtual bool dispatchPressure(const PointerEvent&) { return false; }
   virtual void dispatchKey(const KeyEvent& event, bool down) = 0;
   virtual void dispatchText(char32_t character) = 0;
   virtual void dispatchComposition(const std::string& text) = 0;
@@ -143,6 +145,8 @@ class WindowHost {
     (void)minimized;
     (void)fullscreen;
   }
+  /** The native window became/resigned key; platforms that do not report it keep the no-op. */
+  virtual void platformActiveChanged(bool active) { (void)active; }
   [[nodiscard]] virtual Layer* focusedLayer() const = 0;
   /** The focused control's IME anchor in logical coordinates, or an empty rect. */
   [[nodiscard]] virtual Rect imeCursorRect() const = 0;
@@ -322,6 +326,9 @@ class WindowPlatform {
 
   /** Runtime window appearance; platforms without a native title bar keep the state in `Window`. */
   virtual void setTitle(std::string_view title) { (void)title; }
+  virtual bool isActive() const { return false; }
+  virtual void setRepresentedFile(std::string_view path) { (void)path; }
+  virtual void setDocumentEdited(bool edited) { (void)edited; }
   virtual void setPosition(int x, int y) {
     (void)x;
     (void)y;

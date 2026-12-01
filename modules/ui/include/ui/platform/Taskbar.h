@@ -25,7 +25,12 @@
 
 namespace coral::ui::platform {
 
-/** Optional taskbar/dock progress, overlay and thumbnail-button capability. */
+/**
+ * Optional taskbar/dock progress, overlay and thumbnail-button capability.
+ *
+ * macOS renders progress/overlay in an `NSDockTile` content view; indeterminate progress animates and
+ * the overlay description is exposed as its accessibility label.
+ */
 class Taskbar {
  public:
   virtual ~Taskbar() = default;

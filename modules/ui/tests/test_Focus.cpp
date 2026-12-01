@@ -31,6 +31,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <fstream>
 #include <cstdint>
 #include <cstdlib>
 #include <chrono>
@@ -436,6 +437,51 @@ TEST(UiFocus, WindowsClipboardPublishesVirtualFiles) {
   restore();
 }
 #endif
+#if defined(__APPLE__)
+TEST(UiFocus, MacOSClipboardMaterializesVirtualFiles) {
+  const auto previous = Clipboard::system();
+  const std::string previousText = previous->getText();
+  Clipboard::setSystem(nullptr);
+  const auto native = Clipboard::system();
+  ASSERT_NE(native, nullptr);
+  const auto restore = [&] {
+    previous->setText(previousText);
+    Clipboard::setSystem(previous);
+  };
+
+  std::vector<Clipboard::VirtualFile> files = {
+    { "readme.txt", "hello virtual file" },
+    { "data.bin", std::string("\0\1", 2) },
+  };
+  if (!native->setVirtualFiles(std::move(files))) {
+    restore();
+    GTEST_SKIP() << "the shared pasteboard did not accept materialized files";
+  }
+  const std::vector<std::string> paths = native->getFiles();
+  ASSERT_EQ(paths.size(), 2u);
+  bool foundText = false;
+  bool foundBinary = false;
+  for (const std::string& path: paths) {
+    if (path.find("readme.txt") != std::string::npos) {
+      std::ifstream stream(path, std::ios::binary);
+      const std::string contents((std::istreambuf_iterator<char>(stream)),
+        std::istreambuf_iterator<char>());
+      EXPECT_EQ(contents, "hello virtual file");
+      foundText = true;
+    } else if (path.find("data.bin") != std::string::npos) {
+      std::ifstream stream(path, std::ios::binary);
+      const std::string contents((std::istreambuf_iterator<char>(stream)),
+        std::istreambuf_iterator<char>());
+      EXPECT_EQ(contents, std::string("\0\1", 2));
+      foundBinary = true;
+    }
+  }
+  EXPECT_TRUE(foundText);
+  EXPECT_TRUE(foundBinary);
+  restore();
+}
+#endif
+
 TEST(UiFocus, SystemClipboardRoundTripsRichFormats) {
   const auto previous = Clipboard::system();
   const std::string previousText = previous->getText();

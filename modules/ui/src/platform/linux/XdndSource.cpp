@@ -268,6 +268,7 @@ struct XdndSource::Impl {
 
   [[nodiscard]] DragEffect run(const DragPayload& dragPayload, const DragEffect allowed) {
     if (allowed != DragEffect::Copy) return kNoDragEffect;
+    if (dragPayload.hasPromisedFiles()) return kNoDragEffect;
     payload = &dragPayload;
     std::vector<std::string> mimes;
     if (!dragPayload.type().empty()) mimes.push_back(dragPayload.type());

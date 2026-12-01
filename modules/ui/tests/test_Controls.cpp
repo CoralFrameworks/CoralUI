@@ -80,6 +80,7 @@
 #include <ui/ToastStack.h>
 #include <ui/TagInput.h>
 #include <ui/TagList.h>
+#include <ui/SpellCheck.h>
 #include <ui/TextInput.h>
 #include <ui/Timeline.h>
 #include <ui/TimeField.h>
@@ -405,6 +406,12 @@ TEST(UiControls, DropZoneAcceptsFilesAndText) {
   DragEvent enter;
   enter.payload = DragPayload::files({ "/tmp/a.txt" });
   EXPECT_EQ(zone.onDragEnter(enter), DragEffect::Copy);
+  DragEvent promised;
+  promised.payload = DragPayload::custom("application/x-coral-file-promise", {});
+  EXPECT_EQ(zone.onDragEnter(promised), DragEffect::Copy)
+    << "a promise hover must be accepted before the files are materialized";
+  promised.payload = DragPayload::promisedFiles({ { "a.txt", "hello" } });
+  EXPECT_EQ(zone.onDragEnter(promised), DragEffect::Copy);
   DropEvent drop;
   drop.paths = { "/tmp/a.txt" };
   EXPECT_TRUE(zone.onDrop(drop));
@@ -531,6 +538,35 @@ TEST(UiControls, FormFieldLaysOutLabelContentAndError) {
   field.setErrorText("Required");
   EXPECT_GT(field.measure({ 240.0f, 0.0f }).height, input->bounds().getHeight());
   EXPECT_STREQ(field.defaultStyleName(), "formfield");
+}
+
+TEST(UiControls, AutocorrectGroupsTheWordAndSpaceIntoOneUndo) {
+  const std::string correction = spellCorrection("teh");
+  if (correction.empty() || correction == "teh") {
+    GTEST_SKIP() << "the system spell checker has no correction for 'teh'";
+  }
+  TextInput input("", nullptr);
+  input.setAutocorrectEnabled(true);
+  for (const char character: std::string("teh")) {
+    ASSERT_TRUE(input.onTextInput(static_cast<char32_t>(character)));
+  }
+  ASSERT_TRUE(input.onTextInput(U' '));
+  EXPECT_EQ(input.text(), correction + " ");
+  ASSERT_TRUE(input.undo());
+  EXPECT_EQ(input.text(), "teh") << "one undo restores the word before autocorrect";
+}
+
+TEST(UiControls, SpellCheckUsesTheConfiguredLanguage) {
+  if (spellCheck("helo wrold", "en-US").empty()) {
+    GTEST_SKIP() << "the system spell checker has no en-US issues";
+  }
+  TextInput input("", nullptr);
+  input.setSpellCheckLanguage("en-US");
+  input.setSpellCheckEnabled(true);
+  input.setText("helo wrold");
+  EXPECT_EQ(input.spellCheckLanguage(), "en-US");
+  EXPECT_FALSE(input.spellIssues().empty())
+    << "the configured language is passed through to the spell checker";
 }
 
 TEST(UiControls, PasswordFieldMasksAndEditsText) {

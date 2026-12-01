@@ -56,11 +56,24 @@ struct PointerEvent {
    */
   std::uint32_t pointerId = 0;
   /**
-   * Pen pressure in 0..1; 1 for a mouse and for a touch contact that reports no pressure.
+   * Pressure in 0..1; 1 for a mouse/touch contact that reports no pressure.
    *
-   * A hover reads 0, which is what lets a pen tool distinguish it from a contact.
+   * macOS Force Touch sends the pressure in `pressureChange` events; a hover reads 0, which is what
+   * lets a pen/Force Touch tool distinguish it from a contact.
    */
   float pressure = 1.0f;
+  /**
+   * Force Touch stage: 0 = none, 1 = click, 2 = deep click.
+   *
+   * A pressure update (`pressureChange = true`) carries the current stage; ordinary mouse/touch
+   * contacts leave it 0.
+   */
+  std::uint8_t pressureStage = 0;
+  /** True for a pressure-change event rather than a pointer contact/move. */
+  bool pressureChange = false;
+  /** Pen/tablet tilt, normalized -1..1 on each axis. */
+  float tiltX = 0.0f;
+  float tiltY = 0.0f;
 };
 
 /**
@@ -210,10 +223,11 @@ struct KeyEvent {
   bool control = false;
   bool alt = false;
   /**
-   * The platform's command modifier (Cmd on macOS, unused on Windows/Linux for now).
+   * The platform's command modifier (Cmd on macOS; the Windows/Super key on X11/Wayland).
    *
-   * Keeping it separate from `control` means a command bound with `Shortcut::command` will not fire
-   * on Ctrl by accident once Cocoa is implemented.
+   * Keeping it separate from `control` means `Shortcut::command` fires only where the platform maps
+   * this modifier, and never on Ctrl by accident. Windows/Linux applications that want Ctrl bind
+   * `Shortcut::controlKey`; the two forms are not rewritten automatically.
    */
   bool meta = false;
   /** The character a text-input layer should insert, when the platform produced one. */
@@ -264,6 +278,15 @@ enum class GesturePhase : uint8_t {
  * (-1, 0 or 1). `position` is in device pixels at the platform boundary and is converted to logical
  * units by `WindowImpl`, exactly like PointerEvent/ScrollEvent.
  */
+/** The dominant direction of a swipe (None for magnify/rotate). */
+enum class GestureDirection : uint8_t {
+  None,
+  Left,
+  Right,
+  Up,
+  Down,
+};
+
 struct GestureEvent {
   GestureKind kind = GestureKind::Magnify;
   GesturePhase phase = GesturePhase::Changed;
@@ -271,6 +294,8 @@ struct GestureEvent {
   float magnitude = 0.0f;
   float deltaX = 0.0f;
   float deltaY = 0.0f;
+  /** Dominant swipe direction; None for magnify/rotate or an ambiguous delta. */
+  GestureDirection direction = GestureDirection::None;
 };
 
 } // namespace coral::ui

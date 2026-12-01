@@ -120,7 +120,7 @@ keeping its alpha.
 The factory is kept process-wide; `CoralWindowRestoration` retains the returned `Window` for the
 process lifetime. The current smoke only verifies the configuration; the relaunch flow is manual.
 
-## 6c. Native toolbar and AppKit controls
+## 6c. Native toolbar and native-view hosting
 
 Launch the toolbar acceptance mode:
 
@@ -128,9 +128,10 @@ Launch the toolbar acceptance mode:
 open out/examples/ui/ui_demo.app --args --toolbar
 ```
 
-The mode installs 18 NSToolbar items so overflow triggers even at the default 960pt width; the
-`--native-disabled` variant additionally disables every native AppKit control, and `--ime-demo`
-pre-fills the gallery's multiline input with CJK text and focuses it.
+The mode installs 18 NSToolbar items so overflow triggers even at the default 960pt width;
+`--ime-demo` pre-fills the gallery's multiline input with CJK text and focuses it. The legacy
+`--native-disabled` flag is still accepted for script compatibility, but the AppKit `Native*` control
+wrappers were removed in `e0f6b1e`, so it no longer disables any control.
 
 Then:
 
@@ -142,10 +143,11 @@ Then:
    - The toolbar hides/shows with AppKit's fullscreen animation.
    - The CoralUI content view and split view resize with it; no stretched drawable remains.
 3. Exit fullscreen and restore the previous window size.
-4. In the gallery's "Native AppKit (live NSView only)" block:
-   - The NSProgressIndicator bar shows the current value and the spinning indicator animates.
-   - Clicking the NSStepper changes the bar through the C++ callback.
-   - Toggle Value Wraps/Autorepeat if the demo is extended, and verify the native stepper behaviour.
+4. Host an application-owned `NSView` through `NativeViewLayer` (the only remaining native-control
+   path) and verify:
+   - the view follows the layer's logical bounds, visibility and fractional DPI;
+   - it stays above CoralUI content (airspace), and overlays cannot draw over it;
+   - `Window::removeNativeView` detaches it without destroying the application-owned view.
 
 Record the exact macOS version, display mode (SDR/HDR), and whether the window is sandboxed.
 
@@ -164,11 +166,86 @@ Record the exact macOS version, display mode (SDR/HDR), and whether the window i
   A custom fullSize content root can offset itself there. In fullscreen the window frame itself can
   move below the toolbar, so `safeAreaInsets().top` is often 0 even while the toolbar is visible;
   the handler is the reliable production hook.
-- `--native-disabled`: the NSProgressIndicator/Stepper/SearchField/PopUpButton/Button/Switch render
-  disabled and ignore interaction.
+- `--native-disabled` was valid for the 2026-11-24 build, when the AppKit `Native*` wrappers still
+  existed; it is a no-op after `e0f6b1e` removed them.
 - `--ime-demo` + SCIM Pinyin: the multiline TextInput showed the candidate window (`你好`, `你好吗`, …)
   and Space committed `你好`; the final field contains `中文输入\n第二行你好`. This verifies real
   candidate-window and commit handling in the Cocoa NSTextInputClient path.
+
+## 6d. Platform extensions
+
+The macOS `CocoaWindowExtension` implements all platform capability interfaces; these steps cover the
+parts a headless test cannot see. Use `Window::extension<T>()` or the `ui_demo` integration.
+
+1. `platform::Taskbar`: set `Normal`, `Indeterminate`, `Paused` and `Error` progress and confirm the
+   Dock tile draws the bar over the app icon; set an overlay icon and clear it. The Dock has no
+   thumbnail toolbar, so `setThumbnailButtons` is intentionally a no-op.
+2. `platform::NativeMenuBar`: install a custom top-level menu and a child with `Cmd+Shift+T`, confirm
+   the menu appears before Window, the shortcut is rendered, and `clearMenuBar` removes only the
+   generated items. A title matching File/Edit/View/Window appends to that standard menu.
+3. `platform::CaptureExclusion`: set `NSWindowSharingNone`, try a screen capture, then clear it and
+   confirm the window is capturable again.
+4. `platform::PowerEvents`: lock/unlock the session and sleep/wake the display; record the delivered
+   `SessionLock`/`SessionUnlock`/`Suspend`/`Resume`/`DisplayChange` events.
+5. `platform::AccessibilityAnnouncement`: with VoiceOver enabled, announce a message and confirm it is
+   spoken; `CORAL_UI_AX=0` must suppress it.
+6. `platform::TextServices`: `active()` is true while the window content view provides
+   `NSTextInputClient`; the CJK IME steps in 6c remain the real text-services acceptance.
+7. `platform::Backdrop`: `Mica` should look like the under-window material and `Acrylic` like the HUD
+   material; this is a material mapping, not Windows' exact composition.
+
+## 6e. Portable macOS services
+
+1. `TrayIcon`: create one with `TrayIcon::create`, confirm the `NSStatusItem` appears in the menu bar,
+   the tooltip works, a click fires the click handler and pops the configured menu, and the icon
+   disappears when the object is destroyed.
+2. `SingleInstance`: launch two processes with the same id or use the native smoke; the second
+   process's `activate({file})` must raise the first process's `setOpenFilesHandler`, and an empty
+   activation must raise `setReopenHandler`.
+3. `showColorDialog`: confirm the modal `NSColorPanel` exposes OK/Cancel, OK returns the selected
+   colour, Cancel returns `accepted=false`, and alpha is preserved or forced opaque per options.
+   `pickScreenColor` should show the system magnifier and return the selected pixel; Escape cancels.
+4. `ProcessStats` / `Locale::system()`: print both and compare with Activity Monitor and System
+   Settings → Language & Region.
+5. `Clipboard`: copy RTF and an application-private MIME from one CoralUI process and paste in
+   another; confirm `formats()` lists both and bytes round-trip. Drag a `DragPayload::promisedFiles`
+   item to Finder and confirm the promised file is written; drag a promised item from another app
+   into a `DropZone` and confirm `onFilesDropped` receives the materialized path.
+
+## 6f. 2026-12-01 real desktop acceptance
+
+This pass ran on a real WindowServer session (two displays; the demo opened on the secondary display).
+The app was launched with:
+
+```sh
+open -n out/examples/ui/ui_demo.app --args --acceptance --platform-services --toolbar --full-size
+```
+
+Verified:
+
+- the base gallery renders through the native `CAMetalLayer` and accepts WindowServer compositing;
+- the unified toolbar and full-size content layout render together;
+- `platform::NativeMenuBar` installs an `Acceptance` menu before `Window`; the acceptance pass found
+  and fixed an AppKit detail where a menu-bar item takes its visible title from its submenu, not the
+  `NSMenuItem`;
+- `ui_native_ax_smoke` exercises the NSAccessibility tree, IME, toolbar/popover, `TrayIcon`,
+  `SingleInstance`, `ProcessStats`, `Locale::system()` and the platform extension interfaces on the
+  same desktop session.
+
+Still human-only in this pass:
+
+- the tray item's menu/click behavior and the Dock progress/overlay appearance (the Dock is on the
+  other display and the status item is not reliably visible in a still capture);
+- the modal `NSColorPanel` OK/Cancel path;
+- `PowerEvents` suspend/session/display transitions;
+- VoiceOver, real CJK candidate windows, Finder multi-file drag-out, print panel and notification
+  authorization.
+
+![Real WindowServer gallery](images/macos-desktop-acceptance-base.png)
+
+![Unified toolbar and full-size content](images/macos-desktop-acceptance-toolbar.png)
+
+![Native menu bar with the Acceptance menu](images/macos-desktop-acceptance-menubar.png)
 
 ## 7. Font panel and share sheet
 
@@ -190,3 +267,50 @@ The native smoke also opens/closes `NSFontPanel`, drives a real font selection t
 with `printToFile`. The print panel's own Print/Cancel buttons and the notification authorization
 prompt still need a human click; record the macOS version, display/EDR headroom and each step's
 result.
+
+## 6g. 2026-12-02 desktop acceptance: tray, Dock, file panel
+
+Launched the current bundle directly on the secondary display:
+
+```sh
+cmake-build-debug/examples/ui/ui_demo.app/Contents/MacOS/ui_demo --platform-services --toolbar
+```
+
+Verified:
+
+- `NativeMenuBar`: the menu bar shows `Coral UI Demo / File / Edit / View / Acceptance / Window`;
+  `Acceptance → Reload gallery` is clickable and closes the menu.
+- `TrayIcon`: the status item is visible, the tooltip reads `CoralUI platform services acceptance`,
+  the menu shows `Open / Quit`, and choosing `Quit` terminates the demo.
+- `Taskbar`: after re-registering the rebuilt bundle with `lsregister -f`, the Dock shows the Coral
+  app icon and the 40% progress bar. The app icon is cached by LaunchServices, so replacing an
+  existing `.app` may require `lsregister -f` (or a versioned bundle path) before the Dock updates.
+- `showFileDialog --bookmark-panel`: the native open panel appears on the active display, browses
+  the filesystem and `Cancel` returns cleanly after activating the app after panel creation.
+
+Issues found and fixed in this pass:
+
+- `mouseEntered:` crashed in `[NSEvent subtype]`; tablet detection now checks the event type before
+  querying `subtype` (`WindowCocoa.mm`).
+- A status item with `setMenu` did not open reliably through the custom `popUpStatusItemMenu:` path;
+  it now uses `NSStatusItem.menu` plus an `NSMenuDelegate` for the click callback.
+- The empty-path tray fallback used the full app icon as a template, producing an anonymous white
+  square; it now uses the template-friendly `c.circle` SF Symbol.
+- Launch-time native file panels could run behind the previously active app; `showPlatformFileDialog`
+  and `showNativeAlert` now activate the app first.
+
+Still human-only after this pass:
+
+- `NSColorPanel` OK/Cancel and `NSColorSampler` magnifier interaction;
+- `PowerEvents` suspend/session/display transitions;
+- VoiceOver live announcements/focus, CJK candidate window, Finder promise drags and notification
+  authorization;
+- Dock indeterminate animation (Normal 40% was captured).
+
+![Dock icon and progress](images/macos-desktop-acceptance-dock.png)
+
+![Status item menu](images/macos-desktop-acceptance-tray.png)
+
+![Native open panel](images/macos-desktop-acceptance-filepanel.png)
+
+![Acceptance menu open](images/macos-desktop-acceptance-acceptance-menu.png)

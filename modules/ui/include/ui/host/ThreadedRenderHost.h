@@ -56,6 +56,8 @@ class ThreadedRenderHost final : public RenderHost {
     Windows,
     X11,
     Wayland,
+    /** macOS: `nativeWindow` is a `CAMetalLayer*`, presented through the Metal backend. */
+    Cocoa,
   };
 
   struct Options {

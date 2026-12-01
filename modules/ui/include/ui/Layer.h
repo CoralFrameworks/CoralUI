@@ -876,13 +876,32 @@ public:
   virtual bool onPointerDown(const PointerEvent& event);
   virtual bool onPointerUp(const PointerEvent& event);
   virtual bool onPointerMove(const PointerEvent& event);
+  /** Force Touch pressure update; return true to consume it. */
+  virtual bool onPointerPressure(const PointerEvent& event);
   virtual bool onPointerLeave();
   virtual bool onKeyDown(const KeyEvent& event);
   virtual bool onKeyUp(const KeyEvent& event);
   /** Wheel/trackpad scroll at @p event's position. */
   virtual bool onScroll(const ScrollEvent& event);
-  /** Trackpad magnification/rotation/swipe; the first layer that handles it consumes the gesture. */
+  /**
+   * Trackpad magnification/rotation/swipe; the first layer that handles Began captures the gesture
+   * until Ended/Cancelled, so later phases do not re-hit-test. Higher `gesturePriority()` is offered
+   * Began before lower priority layers; a `gestureSimultaneous()` layer observes alongside the
+   * capturing layer without taking ownership. If the capturing layer returns false on a later
+   * phase, arbitration falls back to the remaining Began candidates.
+   */
   virtual bool onGesture(const GestureEvent& event);
+  /** Higher priority is offered the gesture before lower priority layers at Began. */
+  void setGesturePriority(const int priority) noexcept { mGesturePriority = priority; }
+  [[nodiscard]] int gesturePriority() const noexcept { return mGesturePriority; }
+  /**
+   * Observe a gesture alongside the layer that captures it. A simultaneous recognizer does not
+   * capture by itself; it keeps receiving phases while another recognizer owns the gesture.
+   */
+  void setGestureSimultaneous(const bool simultaneous) noexcept {
+    mGestureSimultaneous = simultaneous;
+  }
+  [[nodiscard]] bool gestureSimultaneous() const noexcept { return mGestureSimultaneous; }
   /** A file drop at @p event's position; return true when the layer consumed it. */
   virtual bool onDrop(const DropEvent& event);
   /**
@@ -964,9 +983,7 @@ public:
    * has no value, which is different from a value that happens to be empty (a text field) and is why
    * `accessibleEditable` exists separately.
    */
-  void setAccessibleValue(std::string value) {
-    mAccessibleValue = std::move(value);
-  }
+  void setAccessibleValue(std::string value);
   [[nodiscard]] const std::string& accessibleValue() const noexcept {
     return mAccessibleValue;
   }
@@ -1483,6 +1500,8 @@ private:
   Window* mWindow = nullptr;
   bool mSubtreeNeedsPaint = true;
   DragOutProvider mDragOutProvider;
+  int mGesturePriority = 0;
+  bool mGestureSimultaneous = false;
 };
 
 } // namespace coral::ui

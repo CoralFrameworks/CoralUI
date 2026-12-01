@@ -104,6 +104,8 @@ struct WindowImpl final : detail::WindowHost {
   /** Debug guard: the layer tree, layout, input and recording all belong to this thread. */
   host::ThreadAffinity uiAffinity{ "window-ui" };
   std::string windowTitle;
+  std::string representedFile;
+  bool documentEdited = false;
   int minWidth = 0;
   int minHeight = 0;
   bool fullscreen = false;
@@ -173,6 +175,12 @@ struct WindowImpl final : detail::WindowHost {
   Layer* focused = nullptr;
   Layer* hovered = nullptr;
   Layer* pointerCapture = nullptr;
+  /** The layer that accepted GesturePhase::Began; later phases stay captured to it. */
+  Layer* gestureTarget = nullptr;
+  /** Recognizers that observe the gesture simultaneously with the capturing layer. */
+  std::vector<Layer*> gestureObservers;
+  /** Began candidates in arbitration order, used if the capturing recognizer later fails. */
+  std::vector<Layer*> gestureCandidates;
   /** A capture the application asked for with Window::setPointerCapture; takes priority. */
   std::weak_ptr<Layer> publicPointerCapture;
   std::uint32_t publicPointerCaptureId = 0;
@@ -193,6 +201,7 @@ struct WindowImpl final : detail::WindowHost {
   bool inFrame = false;
   int frameCount = 0;
   std::function<void()> frameCallback;
+  std::function<void(bool)> activeChanged;
   std::map<uint64_t, std::function<void()>> frameCallbacks;
   uint64_t nextFrameCallbackId = 1;
 
@@ -856,6 +865,29 @@ struct WindowImpl final : detail::WindowHost {
     }
   }
 
+  bool dispatchPressure(const PointerEvent& event) override {
+    if (root == nullptr) return false;
+    PointerEvent logical = event;
+    logical.position = { event.position.x / uiScale, event.position.y / uiScale };
+    Layer* target = pointerCapture != nullptr
+      ? pointerCapture
+      : (logical.inside ? root->hitTest(logical.position) : nullptr);
+    if (target == nullptr || !target->inputEnabled()) return false;
+    Layer* boundary = overlays != nullptr && overlays->visible() ? overlays.get() : nullptr;
+    for (Layer* layer = target; layer != nullptr; layer = layer->parent()) {
+      if (layer->onPointerPressure(logical)) {
+        markFrameNeeded();
+        return true;
+      }
+      if (layer == boundary) break;
+    }
+    return false;
+  }
+
+  void platformActiveChanged(bool active) override {
+    if (activeChanged) activeChanged(active);
+  }
+
   void dispatchKey(const KeyEvent& event, const bool down) override {
     markFrameNeeded();
     if (dragPayloadData.has_value() && down && event.key == Key::Escape) {
@@ -978,12 +1010,85 @@ struct WindowImpl final : detail::WindowHost {
     markFrameNeeded();
     GestureEvent logical = event;
     logical.position = { event.position.x / uiScale, event.position.y / uiScale };
-    Layer* const target = root != nullptr ? root->hitTest(logical.position) : nullptr;
-    if (target != nullptr && !target->inputEnabled()) return false;
-    for (Layer* layer = target; layer != nullptr; layer = layer->parent()) {
-      if (layer->onGesture(logical)) return true;
+    const bool began = event.phase == GesturePhase::Began;
+    if (began) {
+      gestureTarget = nullptr;
+      gestureObservers.clear();
+      gestureCandidates.clear();
     }
-    return false;
+    Layer* target = gestureTarget;
+    if (target == nullptr && gestureObservers.empty()) {
+      target = root != nullptr ? root->hitTest(logical.position) : nullptr;
+    }
+    if (target != nullptr && !target->inputEnabled()) {
+      if (gestureTarget == target) gestureTarget = nullptr;
+      return false;
+    }
+    if (began) {
+      std::vector<Layer*> candidates;
+      for (Layer* layer = target; layer != nullptr; layer = layer->parent()) {
+        candidates.push_back(layer);
+      }
+      // Equal priority keeps the child-first order; a parent recognizer can opt into priority.
+      std::stable_sort(candidates.begin(), candidates.end(), [](const Layer* left,
+          const Layer* right) {
+        return left->gesturePriority() > right->gesturePriority();
+      });
+      std::vector<bool> invoked(candidates.size(), false);
+      for (size_t i = 0; i < candidates.size(); ++i) {
+        Layer* layer = candidates[i];
+        if (!layer->gestureSimultaneous()) continue;
+        invoked[i] = true;
+        if (layer->onGesture(logical)) gestureObservers.push_back(layer);
+      }
+      Layer* handledBy = nullptr;
+      for (size_t i = 0; i < candidates.size(); ++i) {
+        if (invoked[i]) continue;
+        if (candidates[i]->onGesture(logical)) {
+          handledBy = candidates[i];
+          break;
+        }
+      }
+      gestureCandidates = candidates;
+      if (handledBy != nullptr) gestureTarget = handledBy;
+      return handledBy != nullptr || !gestureObservers.empty();
+    }
+
+    if (gestureTarget == nullptr && gestureObservers.empty()) {
+      // A recognizer that starts on Changed (not Began) still gets the normal hit/bubble path.
+      for (Layer* layer = target; layer != nullptr; layer = layer->parent()) {
+        if (layer->onGesture(logical)) return true;
+      }
+      return false;
+    }
+    bool handled = false;
+    if (gestureTarget != nullptr && gestureTarget->onGesture(logical)) handled = true;
+    if (!handled) {
+      // The owning recognizer failed this phase; lower-priority candidates get a chance. Skip
+      // simultaneous observers here because they receive the event in the observer loop below.
+      for (Layer* layer: gestureCandidates) {
+        if (layer == gestureTarget) continue;
+        if (std::find(gestureObservers.begin(), gestureObservers.end(), layer) !=
+            gestureObservers.end()) {
+          continue;
+        }
+        if (layer->onGesture(logical)) {
+          gestureTarget = layer;
+          handled = true;
+          break;
+        }
+      }
+    }
+    for (Layer* observer: gestureObservers) {
+      if (observer == gestureTarget) continue;
+      if (observer->onGesture(logical)) handled = true;
+    }
+    if (event.phase == GesturePhase::Ended || event.phase == GesturePhase::Cancelled) {
+      gestureTarget = nullptr;
+      gestureObservers.clear();
+      gestureCandidates.clear();
+    }
+    return handled;
   }
 
   DragEffect routeExternalDrag(const DragEvent& event, const int phase) {
@@ -1252,9 +1357,8 @@ struct WindowImpl final : detail::WindowHost {
           hostOptions.nativeWindowKind = host::ThreadedRenderHost::NativeWindowKind::Wayland;
           break;
         case graphics::gpu::NativeDisplayKind::MacOS:
-          // The Metal WindowSurface accepts an unknown/portable window system and uses the
-          // CAMetalLayer handle from `nativeWindow`.
-          hostOptions.nativeWindowKind = host::ThreadedRenderHost::NativeWindowKind::Unknown;
+          // The Cocoa backend hands over a CAMetalLayer; the Metal window surface presents into it.
+          hostOptions.nativeWindowKind = host::ThreadedRenderHost::NativeWindowKind::Cocoa;
           break;
         case graphics::gpu::NativeDisplayKind::Unknown:
         default:
@@ -2064,6 +2168,9 @@ void Window::setRoot(std::shared_ptr<Layer> root) {
   mImpl->root = std::move(root);
   mImpl->hovered = nullptr;
   mImpl->pointerCapture = nullptr;
+  mImpl->gestureTarget = nullptr;
+  mImpl->gestureObservers.clear();
+  mImpl->gestureCandidates.clear();
   if (mImpl->root != nullptr) {
     mImpl->root->setTheme(mImpl->theme);
     // The window's sheet has to reach the new tree, exactly like the theme does.
@@ -2144,6 +2251,27 @@ void Window::setTitle(std::string title) {
 const std::string& Window::title() const noexcept {
   static const std::string empty;
   return mImpl != nullptr ? mImpl->windowTitle : empty;
+}
+
+void Window::setRepresentedFile(std::string path) {
+  if (mImpl == nullptr) return;
+  mImpl->representedFile = std::move(path);
+  if (mImpl->platform != nullptr) mImpl->platform->setRepresentedFile(mImpl->representedFile);
+}
+
+const std::string& Window::representedFile() const noexcept {
+  static const std::string empty;
+  return mImpl != nullptr ? mImpl->representedFile : empty;
+}
+
+void Window::setDocumentEdited(const bool edited) {
+  if (mImpl == nullptr) return;
+  mImpl->documentEdited = edited;
+  if (mImpl->platform != nullptr) mImpl->platform->setDocumentEdited(edited);
+}
+
+bool Window::isDocumentEdited() const noexcept {
+  return mImpl != nullptr && mImpl->documentEdited;
 }
 
 
@@ -2580,6 +2708,14 @@ void Window::minimize() {
   mImpl->minimized = true;
   if (mImpl->platform != nullptr) mImpl->platform->setMinimized(true);
   mImpl->markFrameNeeded();
+}
+
+bool Window::isActive() const noexcept {
+  return mImpl != nullptr && mImpl->platform != nullptr && mImpl->platform->isActive();
+}
+
+void Window::setActiveChangedHandler(std::function<void(bool)> handler) {
+  if (mImpl != nullptr) mImpl->activeChanged = std::move(handler);
 }
 
 bool Window::isMaximized() const noexcept {
@@ -3084,6 +3220,11 @@ bool Window::pointerMove(const PointerEvent& event) {
   return true;
 }
 
+bool Window::pointerPressure(const PointerEvent& event) {
+  if (mImpl == nullptr) return false;
+  return mImpl->dispatchPressure(event);
+}
+
 void Window::setPointerCapture(const std::shared_ptr<Layer>& layer, const std::uint32_t pointerId) {
   if (mImpl == nullptr) return;
   mImpl->publicPointerCapture = layer;
@@ -3107,6 +3248,9 @@ void Window::notifyLayerRemoved(const Layer* layer) {
     return false;
   };
   if (within(mImpl->hovered)) mImpl->hovered = nullptr;
+  if (within(mImpl->gestureTarget)) mImpl->gestureTarget = nullptr;
+  std::erase_if(mImpl->gestureObservers, [&within](Layer* observer) { return within(observer); });
+  std::erase_if(mImpl->gestureCandidates, [&within](Layer* candidate) { return within(candidate); });
   if (within(mImpl->pointerCapture)) {
     if (mImpl->platform != nullptr) mImpl->platform->setPointerCapture(false);
     mImpl->pointerCapture = nullptr;

@@ -140,6 +140,29 @@ out/examples/ui/Release/ui_dsl_gallery --headless --frames 2 --out dsl.png
 It exercises theme defaults, variadic `Row`/`Column`, high-level `Page`/`Card`/`Section`, and a
 custom `WaveformLayer` hosted through `dsl::Canvas`.
 
+## Platform notes
+
+The DSL core contains no platform branches: `Element` descriptions, `Reconciler`,
+`ElementHost`, `Component` and the `dsl::` façade are the same code on every backend. Platform
+behavior enters only through the window backend and the optional capability interfaces:
+
+- text input/IME and accessibility: Cocoa `NSTextInputClient` and the `NSAccessibility` tree;
+- native context menus: `Menu::showAt` uses `platform::NativeContextMenu`; macOS implements it;
+- native view hosting: `NativeViewLayer` maps to `Window::setNativeViewBounds`/`removeNativeView`;
+- render host: the Cocoa render-thread target reports `ThreadedRenderHost::NativeWindowKind::Cocoa`
+  and presents through the Metal window surface; `AThreadedCocoaWindowRendersThroughItsRenderThread`
+  covers the native path;
+- window sizing: `Window::Options::width/height` are points on macOS but device pixels on
+  Windows/Linux. `ui_demo` normalizes the logical size, while the DSL galleries pass the values
+  directly; at >100% scaling on Windows/Linux the DSL pages are logically smaller than on macOS;
+- file promises: `DragPayload::promisedFiles` maps to `NSFilePromiseProvider` on macOS, and
+  `DropZone` receives promised files through `NSFilePromiseReceiver` (materialized into a temp
+  directory before the synchronous `DropEvent`); multi-file/temp-file lifecycle needs product
+  validation.
+
+The detailed macOS status, including the missing platform extensions, is in
+[macOS-capability-plan.md](macOS-capability-plan.md) section 1.C.
+
 ## API contract
 
 The stable-core and experimental-forwarder split is recorded in [dsl-api.md](dsl-api.md).

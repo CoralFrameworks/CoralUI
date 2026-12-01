@@ -53,7 +53,7 @@ class DateField final : public Layer {
   }
   /** The current edited text; useful to tests and copy/paste integration. */
   [[nodiscard]] std::string text() const;
-  /** Open the native NSDatePicker panel on click (macOS; enabled by default). */
+  /** Open the native NSDatePicker panel on click (macOS; opt-in, disabled by default). */
   void setNativePickerEnabled(bool enabled) {
     mNativePickerEnabled = enabled;
   }

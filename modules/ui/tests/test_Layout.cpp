@@ -753,6 +753,42 @@ TEST(UiLayout, ScrollViewFlingDeceleratesAndStopsAtTheEdge) {
   EXPECT_FALSE(view->scrollFlinging()) << "momentum ends when the clamp edge is reached";
 }
 
+TEST(UiLayout, ScrollViewPhaseEndHandsVelocityToFling) {
+  auto view = std::make_shared<ScrollView>();
+  auto content = std::make_shared<ColorLayer>(Color::MakeRGBA8(9, 9, 9, 255));
+  content->setBounds(Rect::MakeWH(100.0f, 1000.0f));
+  view->setContent(content);
+  view->setBounds(Rect::MakeWH(100.0f, 100.0f));
+  view->measure({ 100.0f, 100.0f });
+  view->layout();
+
+  const auto start = std::chrono::steady_clock::now();
+  ScrollEvent began;
+  began.position = { 50.0f, 50.0f };
+  began.phase = ScrollPhase::Began;
+  began.precise = true;
+  began.timestamp = start;
+  view->onScroll(began);
+
+  ScrollEvent changed;
+  changed.position = began.position;
+  changed.deltaY = -20.0f;
+  changed.phase = ScrollPhase::Changed;
+  changed.precise = true;
+  changed.timestamp = start + std::chrono::milliseconds(16);
+  ASSERT_TRUE(view->onScroll(changed));
+  ASSERT_GT(view->scrollY(), 0.0f);
+
+  ScrollEvent ended;
+  ended.position = began.position;
+  ended.phase = ScrollPhase::Ended;
+  ended.precise = true;
+  ended.timestamp = start + std::chrono::milliseconds(32);
+  EXPECT_TRUE(view->onScroll(ended));
+  EXPECT_TRUE(view->scrollFlinging())
+    << "the Ended event hands the sampled trackpad velocity to the fling";
+}
+
 TEST(UiLayout, ScrollEventsChainToTheParentAtAnEdge) {
   auto outer = std::make_shared<ScrollView>();
   auto outerContent = std::make_shared<ColorLayer>(Color::MakeRGBA8(1, 1, 1, 255));

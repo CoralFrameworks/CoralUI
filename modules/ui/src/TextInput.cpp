@@ -673,6 +673,11 @@ void TextInput::setSpellCheckEnabled(const bool enabled) {
   refreshSpellIssues();
 }
 
+void TextInput::setSpellCheckLanguage(std::string language) {
+  mSpellLanguage = std::move(language);
+  if (mSpellCheckEnabled) refreshSpellIssues();
+}
+
 void TextInput::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   if (mBordered) {
@@ -1036,11 +1041,17 @@ bool TextInput::onTextInput(const char32_t character) {
     const auto range = wordRangeAt(before);
     if (range.first < range.second && range.second == mCursor) {
       const std::string word = mText.substr(range.first, range.second - range.first);
-      const std::string correction = spellCorrection(word);
+      const std::string correction = spellCorrection(word, mSpellLanguage);
       if (!correction.empty() && correction != word) {
+        // One undo step covers the word replacement and the space that triggered it.
+        pushUndo();
+        mSuppressUndo = true;
         mSelectionAnchor = range.first;
         mCursor = range.second;
         replaceSelection(correction);
+        insert(character);
+        mSuppressUndo = false;
+        return true;
       }
     }
   }
@@ -1266,7 +1277,9 @@ void TextInput::showContextMenu(const Point& position) {
     const std::string word = mText.substr(mContextWordBegin, mContextWordEnd - mContextWordBegin);
     // Only offer replacements for a word the checker actually flags; guesses for a correct word are
     // noise in a text-field context menu.
-    if (!spellCheck(word).empty()) suggestions = spellSuggestions(word);
+    if (!spellCheck(word, mSpellLanguage).empty()) {
+      suggestions = spellSuggestions(word, mSpellLanguage);
+    }
   }
 
   mContextMenu->clear();
@@ -1352,6 +1365,7 @@ void TextInput::setUndoStack(std::shared_ptr<UndoStack> stack) {
 }
 
 void TextInput::pushUndo() {
+  if (mSuppressUndo) return;
   if (mSharedUndo != nullptr) {
     // The shared history stores snapshots; the "new" text is captured the first time the action is
     // undone, which is when the replaced value is known for certain.
@@ -1461,7 +1475,7 @@ void TextInput::refreshSpellIssues() {
     }
     return;
   }
-  mSpellIssues = spellCheck(mText);
+  mSpellIssues = spellCheck(mText, mSpellLanguage);
   setNeedsPaint();
 }
 

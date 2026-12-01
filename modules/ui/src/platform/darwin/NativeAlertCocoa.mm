@@ -23,6 +23,7 @@
  */
 
 #include <ui/NativeAlert.h>
+#include <ui/Window.h>
 
 #import <Cocoa/Cocoa.h>
 
@@ -36,13 +37,17 @@ namespace {
 
 NSWindow* alertParent(Window* parent) {
   if (parent == nullptr || !NSApp.isActive) return nil;
-  NSWindow* window = [NSApp keyWindow] != nil ? [NSApp keyWindow] : [NSApp mainWindow];
+  NSWindow* window = (__bridge NSWindow*)parent->nativeWindowHandle();
+  if (window == nil || !window.isVisible) {
+    window = [NSApp keyWindow] != nil ? [NSApp keyWindow] : [NSApp mainWindow];
+  }
   return window != nil && window.isVisible ? window : nil;
 }
 
 int runAlert(NativeAlertOptions options, Window* parent) {
   if (![NSThread isMainThread]) return -1;
   if (options.buttons.empty()) options.buttons.emplace_back("OK");
+  [NSApp activateIgnoringOtherApps:YES];
   @autoreleasepool {
     NSAlert* alert = [[NSAlert alloc] init];
     alert.alertStyle = options.style == AlertStyle::Critical ? NSAlertStyleCritical
@@ -68,6 +73,7 @@ int runAlert(NativeAlertOptions options, Window* parent) {
       [button setKeyEquivalent:index == defaultIndex ? @"\r" : @""];
     }
 
+    [NSApp activateIgnoringOtherApps:YES];
     NSWindow* parentWindow = alertParent(parent);
     NSModalResponse response = NSModalResponseCancel;
     if (parentWindow != nil) {
@@ -93,7 +99,7 @@ int runAlert(NativeAlertOptions options, Window* parent) {
   }
 }
 
-} // namespace
+} // namespace anonymous
 
 int showNativeAlert(const NativeAlertOptions& options, Window* parent) {
   NativeAlertOptions copy = options;

@@ -62,6 +62,7 @@
 #include <ui/SystemSettings.h>
 #include <ui/SystemImage.h>
 #include <ui/TrayIcon.h>
+#include <ui/Accessibility.h>
 #include <ui/Window.h>
 #include <ui/WindowChrome.h>
 #include <ui/DragDrop.h>
@@ -1544,7 +1545,7 @@ TEST(UiWindow, FrameStatisticsReportTheHostAndContentSize) {
 
 TEST(UiWindow, ProcessStatisticsReportMemoryAndHandles) {
   const ProcessStatistics stats = processStatistics();
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
   EXPECT_GT(stats.workingSetBytes, 0u) << "the process has a resident set";
   EXPECT_GT(stats.handles, 0u) << "at least stdin/stdout/stderr are open";
 #else
@@ -1723,6 +1724,215 @@ TEST(UiWindow, DragOutProviderArmsAPlatformDragWithoutBreakingSelection) {
   window->pointerMove(move);
   EXPECT_EQ(probe->moves, movesBefore + 1) << "a declined drag-out does not swallow moves";
   window->pointerUp(up);
+}
+
+TEST(UiWindow, AValueChangeOnALiveRegionEmitsAnAnnouncementEvent) {
+  Window::Options options;
+  options.headless = true;
+  options.width = 120;
+  options.height = 80;
+  const auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+  auto live = std::make_shared<Layer>();
+  live->setBounds(Rect::MakeWH(120.0f, 80.0f));
+  live->setAccessibleLiveRegion(AccessibilityLiveRegion::Polite);
+  window->setRoot(live);
+  int announcements = 0;
+  coral::ui::setAccessibilityNotifier(window.get(),
+    [&announcements](Layer&, const AccessibilityEvent event) {
+      if (event == AccessibilityEvent::LiveRegionChanged) ++announcements;
+    });
+  live->setAccessibleValue("first");
+  EXPECT_EQ(announcements, 1);
+  live->setAccessibleValue("second");
+  EXPECT_EQ(announcements, 2);
+  live->setAccessibleValue("second");
+  EXPECT_EQ(announcements, 2) << "an unchanged value is not announced again";
+  coral::ui::setAccessibilityNotifier(window.get(), {});
+}
+
+TEST(UiWindow, AGestureStaysCapturedToItsBeganLayer) {
+  struct GestureLayer final : Layer {
+    bool onGesture(const GestureEvent&) override {
+      ++gestures;
+      return true;
+    }
+    int gestures = 0;
+  };
+  Window::Options options;
+  options.headless = true;
+  options.width = 160;
+  options.height = 90;
+  const auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+  auto sink = std::make_shared<GestureLayer>();
+  sink->setBounds(Rect::MakeWH(80.0f, 80.0f));
+  window->setRoot(sink);
+  ASSERT_TRUE(window->renderFrame());
+
+  GestureEvent began;
+  began.kind = GestureKind::Swipe;
+  began.phase = GesturePhase::Began;
+  began.position = { 20.0f, 20.0f };
+  ASSERT_TRUE(window->gesture(began));
+
+  // Moving outside the layer must not re-hit-test away from the layer that started the gesture.
+  GestureEvent changed;
+  changed.kind = GestureKind::Swipe;
+  changed.phase = GesturePhase::Changed;
+  changed.position = { 500.0f, 500.0f };
+  ASSERT_TRUE(window->gesture(changed));
+  EXPECT_EQ(sink->gestures, 2);
+
+  GestureEvent ended = changed;
+  ended.phase = GesturePhase::Ended;
+  ASSERT_TRUE(window->gesture(ended));
+  EXPECT_EQ(sink->gestures, 3);
+
+  // After End the capture is released, so an out-of-bounds move does not reach the layer.
+  GestureEvent after = changed;
+  after.phase = GesturePhase::Changed;
+  EXPECT_FALSE(window->gesture(after));
+  EXPECT_EQ(sink->gestures, 3);
+}
+
+TEST(UiWindow, AGestureRecognizerPriorityCanWinTheBeganPhase) {
+  struct PriorityLayer final : Layer {
+    bool onGesture(const GestureEvent&) override {
+      ++gestures;
+      return true;
+    }
+    int gestures = 0;
+  };
+  Window::Options options;
+  options.headless = true;
+  options.width = 160;
+  options.height = 90;
+  const auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+
+  auto parent = std::make_shared<PriorityLayer>();
+  parent->setBounds(Rect::MakeWH(160.0f, 90.0f));
+  parent->setGesturePriority(10);
+  auto child = std::make_shared<PriorityLayer>();
+  child->setBounds(Rect::MakeWH(80.0f, 80.0f));
+  child->setGesturePriority(0);
+  parent->addChild(child);
+  window->setRoot(parent);
+  ASSERT_TRUE(window->renderFrame());
+
+  GestureEvent began;
+  began.kind = GestureKind::Swipe;
+  began.phase = GesturePhase::Began;
+  began.position = { 20.0f, 20.0f };
+  ASSERT_TRUE(window->gesture(began));
+  EXPECT_EQ(parent->gestures, 1);
+  EXPECT_EQ(child->gestures, 0) << "the higher-priority parent recognizer gets Began first";
+
+  GestureEvent changed = began;
+  changed.phase = GesturePhase::Changed;
+  changed.position = { 500.0f, 500.0f };
+  ASSERT_TRUE(window->gesture(changed));
+  EXPECT_EQ(parent->gestures, 2);
+  EXPECT_EQ(child->gestures, 0);
+}
+
+TEST(UiWindow, ASimultaneousRecognizerObservesAlongsideTheCapturingLayer) {
+  struct SimultaneousLayer final : Layer {
+    bool onGesture(const GestureEvent&) override {
+      ++gestures;
+      return true;
+    }
+    int gestures = 0;
+  };
+  Window::Options options;
+  options.headless = true;
+  options.width = 160;
+  options.height = 90;
+  const auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+
+  auto parent = std::make_shared<SimultaneousLayer>();
+  parent->setBounds(Rect::MakeWH(160.0f, 90.0f));
+  parent->setGestureSimultaneous(true);
+  auto child = std::make_shared<SimultaneousLayer>();
+  child->setBounds(Rect::MakeWH(80.0f, 80.0f));
+  parent->addChild(child);
+  window->setRoot(parent);
+  ASSERT_TRUE(window->renderFrame());
+
+  GestureEvent began;
+  began.kind = GestureKind::Swipe;
+  began.phase = GesturePhase::Began;
+  began.position = { 20.0f, 20.0f };
+  ASSERT_TRUE(window->gesture(began));
+  EXPECT_EQ(parent->gestures, 1) << "the simultaneous observer sees Began";
+  EXPECT_EQ(child->gestures, 1) << "the child still captures";
+
+  GestureEvent changed = began;
+  changed.phase = GesturePhase::Changed;
+  changed.position = { 500.0f, 500.0f };
+  ASSERT_TRUE(window->gesture(changed));
+  EXPECT_EQ(parent->gestures, 2) << "the observer keeps receiving Changed";
+  EXPECT_EQ(child->gestures, 2);
+
+  GestureEvent ended = changed;
+  ended.phase = GesturePhase::Ended;
+  ASSERT_TRUE(window->gesture(ended));
+  EXPECT_EQ(parent->gestures, 3);
+  EXPECT_EQ(child->gestures, 3);
+}
+
+TEST(UiWindow, AGestureFallsBackWhenTheCapturingRecognizerFails) {
+  struct FailingParent final : Layer {
+    bool onGesture(const GestureEvent& event) override {
+      ++gestures;
+      return event.phase == GesturePhase::Began;
+    }
+    int gestures = 0;
+  };
+  struct FallbackChild final : Layer {
+    bool onGesture(const GestureEvent&) override {
+      ++gestures;
+      return true;
+    }
+    int gestures = 0;
+  };
+  Window::Options options;
+  options.headless = true;
+  options.width = 160;
+  options.height = 90;
+  const auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+
+  auto parent = std::make_shared<FailingParent>();
+  parent->setBounds(Rect::MakeWH(160.0f, 90.0f));
+  parent->setGesturePriority(10);
+  auto child = std::make_shared<FallbackChild>();
+  child->setBounds(Rect::MakeWH(80.0f, 80.0f));
+  parent->addChild(child);
+  window->setRoot(parent);
+  ASSERT_TRUE(window->renderFrame());
+
+  GestureEvent began;
+  began.kind = GestureKind::Swipe;
+  began.phase = GesturePhase::Began;
+  began.position = { 20.0f, 20.0f };
+  ASSERT_TRUE(window->gesture(began));
+  EXPECT_EQ(parent->gestures, 1);
+  EXPECT_EQ(child->gestures, 0);
+
+  GestureEvent changed = began;
+  changed.phase = GesturePhase::Changed;
+  changed.position = { 500.0f, 500.0f };
+  ASSERT_TRUE(window->gesture(changed));
+  EXPECT_EQ(parent->gestures, 2) << "the parent is retried once and fails";
+  EXPECT_EQ(child->gestures, 1) << "the lower-priority child takes over";
+
+  GestureEvent ended = changed;
+  ended.phase = GesturePhase::Ended;
+  ASSERT_TRUE(window->gesture(ended));
+  EXPECT_EQ(child->gestures, 2) << "the new owner keeps the gesture";
 }
 
 TEST(UiWindow, TextInputOffersTheSelectionForAPlatformDrag) {
@@ -2423,9 +2633,15 @@ TEST(UiApplication, CapturesAndAppliesWindowLayout) {
   EXPECT_EQ(layout[1].bounds.getHeight(), 150.0f);
 
   std::vector<WindowLayout> restored = layout;
+  restored[0].title = "restored first";
   restored[0].bounds = Rect::MakeLTRB(10.0f, 20.0f, 330.0f, 260.0f);
   restored[0].fullscreen = true;
+  restored[0].representedFile = "/tmp/restored-first.coral";
+  restored[0].documentEdited = true;
   ASSERT_TRUE(application->applyWindowLayout(restored));
+  EXPECT_EQ(first->title(), "restored first") << "layout restore also restores the title";
+  EXPECT_EQ(first->representedFile(), "/tmp/restored-first.coral");
+  EXPECT_TRUE(first->isDocumentEdited());
   EXPECT_EQ(first->width(), 320);
   EXPECT_EQ(first->height(), 240);
   EXPECT_TRUE(first->isFullscreen());
@@ -2441,11 +2657,47 @@ TEST(UiApplication, CapturesAndAppliesWindowLayout) {
   ASSERT_TRUE(application->saveWindowLayout(layoutPath.string()));
   first->restoreGeometry(Rect::MakeLTRB(0.0f, 0.0f, 100.0f, 80.0f));
   first->setFullscreen(false);
+  first->setRepresentedFile("");
+  first->setDocumentEdited(false);
   ASSERT_TRUE(application->loadWindowLayout(layoutPath.string()));
   EXPECT_EQ(first->bounds().getWidth(), 320.0f);
   EXPECT_TRUE(first->isFullscreen());
+  EXPECT_EQ(first->representedFile(), "/tmp/restored-first.coral");
+  EXPECT_TRUE(first->isDocumentEdited());
   std::error_code removeError;
   std::filesystem::remove(layoutPath, removeError);
+
+  // Version 1 files remain readable; they have no represented-file/document-edited fields.
+  const std::filesystem::path legacyPath =
+    std::filesystem::temp_directory_path() / "coral-ui-window-layout-v1.txt";
+  {
+    std::ofstream legacy(legacyPath, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(legacy.good());
+    legacy << "CORAL_WINDOW_LAYOUT 1\n"
+           << "0 0 0 100 80 \"legacy first\"\n"
+           << "0 0 0 200 150 \"legacy second\"\n";
+  }
+  ASSERT_TRUE(application->loadWindowLayout(legacyPath.string()));
+  EXPECT_EQ(first->title(), "legacy first");
+  EXPECT_EQ(first->width(), 100);
+  EXPECT_EQ(second->title(), "legacy second");
+  EXPECT_TRUE(first->representedFile().empty());
+  std::filesystem::remove(legacyPath, removeError);
+
+  const std::filesystem::path v2Path =
+    std::filesystem::temp_directory_path() / "coral-ui-window-layout-v2.txt";
+  {
+    std::ofstream oldV2(v2Path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(oldV2.good());
+    oldV2 << "CORAL_WINDOW_LAYOUT 2\n"
+          << "0 0 0 120 90 \"v2 first\" 1 \"/tmp/v2-first.coral\"\n"
+          << "0 0 0 240 160 \"v2 second\" 0 \"\"\n";
+  }
+  ASSERT_TRUE(application->loadWindowLayout(v2Path.string()));
+  EXPECT_EQ(first->title(), "v2 first");
+  EXPECT_EQ(first->representedFile(), "/tmp/v2-first.coral");
+  EXPECT_TRUE(first->isDocumentEdited());
+  std::filesystem::remove(v2Path, removeError);
 
   first->requestClose();
   second->requestClose();
@@ -3192,12 +3444,19 @@ class PointerRecordingLayer final : public Layer {
     ++ups;
     return true;
   }
+  bool onPointerPressure(const PointerEvent& event) override {
+    lastPressure = event;
+    ++pressures;
+    return true;
+  }
   PointerEvent lastDown;
   PointerEvent lastMove;
   PointerEvent lastUp;
+  PointerEvent lastPressure;
   int downs = 0;
   int moves = 0;
   int ups = 0;
+  int pressures = 0;
 };
 
 } // namespace
@@ -3220,6 +3479,21 @@ TEST(UiWindow, APointerEventCarriesItsDeviceIdentityToTheLayer) {
   EXPECT_EQ(sink->lastDown.kind, PointerKind::Touch);
   EXPECT_EQ(sink->lastDown.pointerId, 7u);
   EXPECT_FLOAT_EQ(sink->lastDown.pressure, 0.5f);
+
+  PointerEvent pressure;
+  pressure.position = { 20.0f, 20.0f };
+  pressure.pressure = 0.8f;
+  pressure.pressureStage = 2;
+  pressure.pressureChange = true;
+  pressure.tiltX = 0.25f;
+  pressure.tiltY = -0.5f;
+  ASSERT_TRUE(window->pointerPressure(pressure));
+  EXPECT_EQ(sink->pressures, 1);
+  EXPECT_FLOAT_EQ(sink->lastPressure.pressure, 0.8f);
+  EXPECT_EQ(sink->lastPressure.pressureStage, 2u);
+  EXPECT_TRUE(sink->lastPressure.pressureChange);
+  EXPECT_FLOAT_EQ(sink->lastPressure.tiltX, 0.25f);
+  EXPECT_FLOAT_EQ(sink->lastPressure.tiltY, -0.5f);
 
   PointerEvent up;
   up.position = { 20.0f, 20.0f };
@@ -3936,5 +4210,44 @@ TEST(UiWin32, SingleInstanceForwardsOpenFilesToThePrimaryProcess) {
   setReopenHandler({});
   secondary.reset();
   primary.reset();
+}
+#endif
+#if defined(__APPLE__)
+TEST(UiWindow, AThreadedCocoaWindowRendersThroughItsRenderThread) {
+  Window::Options options;
+  options.headless = false;
+  options.width = 160;
+  options.height = 120;
+  options.platform = Window::NativePlatform::Cocoa;
+  options.renderHost = RenderHostKind::RenderThread;
+  auto window = Window::create(options);
+  if (window == nullptr) {
+    GTEST_SKIP() << "a threaded Cocoa window could not be created in this session: "
+                 << Window::lastCreationError();
+  }
+  EXPECT_EQ(window->rendererKind(), RendererKind::GPU);
+  EXPECT_TRUE(window->isRenderTargetOnScreen())
+    << "the threaded Cocoa target must present through its CAMetalLayer";
+  window->setTitle("Coral UI threaded Cocoa");
+  EXPECT_EQ(window->title(), "Coral UI threaded Cocoa");
+  window->setMinimumSize(120, 80);
+  EXPECT_EQ(window->minimumWidth(), 120);
+  window->setRoot(std::make_shared<ColorLayer>(Color::MakeRGBA8(210, 70, 30, 255)));
+  ASSERT_TRUE(window->renderFrame()) << window->diagnostics();
+  graphics::Bitmap bitmap;
+  ASSERT_TRUE(window->snapshot(&bitmap)) << window->diagnostics();
+  const auto pixels = bitmap.makePixmap();
+  ASSERT_TRUE(pixels.isValid());
+  const uint32_t pixel = pixels.getPixelARGB32(bitmap.width() / 2, bitmap.height() / 2);
+  EXPECT_EQ((pixel >> 16) & 0xFFu, 210u);
+  EXPECT_EQ((pixel >> 8) & 0xFFu, 70u);
+  EXPECT_EQ(pixel & 0xFFu, 30u);
+
+  ASSERT_TRUE(window->resize(240, 160)) << window->diagnostics();
+  ASSERT_TRUE(window->renderFrame()) << window->diagnostics();
+  graphics::Bitmap resized;
+  ASSERT_TRUE(window->snapshot(&resized)) << window->diagnostics();
+  EXPECT_EQ(resized.width(), window->width());
+  EXPECT_EQ(resized.height(), window->height());
 }
 #endif

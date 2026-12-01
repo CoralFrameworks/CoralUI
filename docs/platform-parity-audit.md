@@ -13,38 +13,40 @@ The public API is shared. Platform-only operations live behind `Window::extensio
 
 | Capability | Windows | Linux X11 | Linux Wayland | macOS | Main gap |
 |---|---|---|---|---|---|
-| `platform::Taskbar` | Yes | No | No | No | Windows only; macOS Dock badge and Linux taskbars are not mapped |
-| `platform::NativeMenuBar` | Yes | No | No | No | macOS has native command menus, but no extension; Linux has no native menu bar |
+| `platform::Taskbar` | Yes | No | No | Yes (Dock; no thumbnails) | Linux taskbars are not mapped |
+| `platform::NativeMenuBar` | Yes | No | No | Yes | Linux has no native menu bar |
 | `platform::NativeContextMenu` | Yes | No | No | Yes | Linux uses the custom menu |
-| `platform::WindowCapture` | Yes | Yes | Yes | Yes | Windows/macOS target overload is default-false; Wayland external windows need portal/PipeWire |
-| `platform::CaptureExclusion` | Yes | No | No | No | No X11/Wayland standard; macOS could use `NSWindowSharingNone` |
-| `platform::Backdrop` | Yes | No | No | No | macOS has `BackgroundMaterial` but no mapping; Linux compositor-specific |
-| `platform::PowerEvents` | Yes | Yes | Yes | No | macOS needs `NSWorkspace` sleep/wake notifications |
-| `platform::AccessibilityAnnouncement` | Yes | Yes | Yes | No | macOS needs `NSAccessibilityAnnouncementRequested` |
-| `platform::TextServices` | Yes (TSF) | No | No | No | Linux IME and macOS `NSTextInputClient` are separate backends, not TSF |
+| `platform::WindowCapture` | Yes | Yes | Yes | Yes | Wayland external windows need portal/PipeWire |
+| `platform::CaptureExclusion` | Yes | No | No | Yes (`NSWindowSharingNone`) | No X11/Wayland standard |
+| `platform::Backdrop` | Yes | No | No | Yes (NSVisualEffectView mapping) | Linux compositor-specific |
+| `platform::PowerEvents` | Yes | Yes | Yes | Yes (NSWorkspace) | Linux logind and macOS workspace notifications are separate backends |
+| `platform::AccessibilityAnnouncement` | Yes | Yes | Yes | Yes | Linux AT-SPI and macOS announcement use different wire protocols |
+| `platform::TextServices` | Yes (TSF) | No | No | Yes (`NSTextInputClient` compatibility) | macOS is an always-on IME bridge, not a TSF replacement; Linux IME is a separate backend |
 
-`WindowCapture::capture(const Window& target, Bitmap*)` is currently implemented only by the Linux
-extension: X11 reads the target XID, Wayland snapshots a same-process window. Windows and macOS use
-the default `false`. Windows could use `PrintWindow`/WGC; macOS would need `CGWindowListCreateImage`
-or ScreenCaptureKit with the target window.
+`WindowCapture::capture(const Window& target, Bitmap*)` is implemented by Linux (X11 target XID,
+Wayland same-process snapshot), by the macOS Cocoa extension (target's own ScreenCaptureKit path) and
+still by the Windows default `false`. Windows could use `PrintWindow`/WGC for the target overload.
 
 ## System services
 
 | Service | Windows | Linux | macOS | Gap |
 |---|---|---|---|---|
 | `Notification` | Yes | Yes (D-Bus) | Yes | macOS action/attachment behavior needs verification |
-| `TrayIcon` | Yes | X11 XEmbed / Wayland StatusNotifier | No | macOS `NSStatusItem` backend missing |
-| `SingleInstance` | Yes | Yes (D-Bus) | No | macOS fallback returns null; LaunchServices/open-file flow remains separate |
-| `ShellIntegration` | Yes | No | No | Linux XDG `.desktop`/MIME and macOS URL/document types are not implemented |
-| `JumpList` | Yes | No | No | macOS Dock menu exists, but not through a portable JumpList API |
-| `Clipboard` | Rich MIME, files, virtual files | MIME, PRIMARY, files | Text/HTML/PNG/file URLs | Linux/macOS virtual-file promises are missing |
-| `Drag and drop` | OLE | XDND / Wayland data device | `NSDraggingSource`/Destination | File promises on macOS and Linux are incomplete |
+| `TrayIcon` | Yes | X11 XEmbed / Wayland StatusNotifier | Yes (NSStatusItem) | Menu/click behavior needs a real desktop check |
+| `SingleInstance` | Yes | Yes (D-Bus) | Yes (file lock + distributed notification) | NSDistributedNotificationCenter is same-user-session only |
+| `ShellIntegration` | Yes | No | Packaging-level | macOS uses Info.plist document types/URL schemes; see `docs/macos-shell-integration.md` |
+| `JumpList` | Yes | No | Dock menu via CommandRegistry | No portable JumpList API on macOS; see `docs/macos-shell-integration.md` |
+| `Clipboard` | Rich MIME, files, virtual files | MIME, PRIMARY, files | Text/HTML/PNG/RTF/file URLs/custom MIME + materialized virtual files | Linux virtual-file promises are missing |
+| `Drag and drop` | OLE | XDND / Wayland data device | `NSDraggingSource`/Destination + drag-out/receive file promises | macOS promise temp files are cleaned after 10 minutes; multi-file/cancel behavior needs Finder validation; Linux promises are incomplete |
 | `FileDialog` | Native | Portal + zenity/kdialog | Native | Linux portal availability varies by desktop |
 | `NativeAlert` | TaskDialog | Custom dialog | NSAlert | Linux has no native alert; intentional |
 | `Native control hosting` | Yes | No | Yes | Linux `NativeViewLayer` is inert |
 | `SpellCheck` | Yes | Fallback | Yes | Linux spell checking not implemented |
 | `InputSource` / `SystemSettings` | Yes | Fallback | Yes | Linux desktop settings integration not implemented |
 | `ColorPanel` / `FontPanel` | Yes | Fallback | Yes | Linux native panels not implemented |
+| `ColorDialog` (portable) | ChooseColorW | Fallback | Native `NSColorPanel` 模态 + OK/Cancel | `pickScreenColor` remains unimplemented on macOS |
+| `ProcessStats` | Win32 counters | procfs | `task_info` / `proc_pidinfo` | None |
+| `Locale::system()` | `GetUserDefaultLocaleName` | POSIX env | `NSLocale` / `preferredLanguages` | None |
 | `ScreenCapture permission` | Yes | Unavailable | Yes | Linux portal permission flow not implemented |
 | `CrashReporter` | Minidump + text | Text/signal | Text/signal | No native macOS crash report/minidump integration |
 
@@ -89,30 +91,27 @@ macOS announcement is also missing, although the AX tree itself is comparatively
 | Linux CI workflow | **Missing**; Linux is verified manually/WSLg only |
 | macOS CI workflow | Exists (`.github/workflows/macos.yml`) but could not be run in this session |
 | macOS local acceptance | Manual checklist exists; many items still require a real WindowServer |
-| Documentation drift | `docs/platform-extensions.md` still lists Linux announcement as missing and includes stale compatibility rules |
+| Documentation drift | `docs/platform-extensions.md` and `docs/macOS-capability-plan.md` were refreshed on 2026-12-01; remaining items are human-only acceptance steps |
 
 ## Priority backlog
 
 ### P0 — required before calling it a general desktop GUI framework
 
 1. **Linux AT-SPI Text/Value/Selection/Table** interfaces.
-2. **macOS platform extensions**:
-   - `Taskbar` (Dock badge/progress/attention)
-   - `NativeMenuBar` (CommandRegistry → NSMenu)
-   - `Backdrop` (BackgroundMaterial)
-   - `PowerEvents` (NSWorkspace sleep/wake)
-   - `AccessibilityAnnouncement`
-   - `CaptureExclusion` (`NSWindowSharingNone`) if target products need it
-3. **macOS build/CI verification** after the recent cross-platform API changes.
+2. ~~**macOS platform extensions**~~: implemented in `CocoaWindowExtension` (9/9). Remaining
+   semantic limits: Dock has no thumbnail toolbar; `NativeMenuBar` is process-wide; `PowerEvents`
+   approximates AppKit notifications; `TextServices` reports the always-on `NSTextInputClient`
+   bridge; `Backdrop` maps to `NSVisualEffectView` materials.
+3. **macOS build/CI verification**: local Debug build and `test_ui`/native smoke pass after the extension pass; hosted CI remains the final gate.
 4. **Linux CI workflow** so WSLg/manual testing is not the only regression gate.
 
 ### P1 — important cross-platform completeness
 
-5. macOS `TrayIcon` (`NSStatusItem`) and `SingleInstance`/open-file activation.
-6. Cross-window capture on Windows/macOS, and Wayland external capture via portal/PipeWire.
+5. macOS crash-reporter minidump, promised-file receiving and clipboard virtual files.
+6. Windows cross-window capture, and Wayland external capture via portal/PipeWire.
 7. Linux spell check, input-source and system-settings service implementations.
 8. Shell integration for Linux/macOS, and a portable jump-list/dock-menu API.
-9. Clipboard/drag virtual-file parity on Linux/macOS.
+9. Promise temp-file lifecycle and Linux virtual-file parity.
 10. Wayland always-on-top and threaded render host, if the product needs them.
 
 ### P2 — optional/product-specific
@@ -121,11 +120,15 @@ macOS announcement is also missing, although the AX tree itself is comparatively
 12. macOS renderer alternatives.
 13. Packaging/updater/installer integration beyond the existing macOS signing scripts.
 
-## Documentation to fix
+## Documentation status (2026-12-01)
 
-- `docs/platform-extensions.md`: Linux AccessibilityAnnouncement is implemented; legacy `Window`
-  compatibility methods are no longer public; Linux has Wayland SNI/tray and X11/Wayland capture.
-- `modules/ui/README.md`: Wayland DnD is implemented; native control hosting table says Linux “Not
-  yet” but should distinguish “not implemented” from “not required”.
-- `include/ui/platform/win32/Win32WindowExtension.h`: comment still says legacy Window methods remain
-  available; they are now private compatibility implementations.
+- `docs/platform-extensions.md` now documents the macOS extension coverage as well as the Windows and
+  Linux rules; Linux AccessibilityAnnouncement, X11/Wayland capture and Wayland SNI/tray are current.
+- `modules/ui/README.md` now qualifies the macOS threaded render host as “code path present, no
+  native test yet” instead of “Yes”.
+- `docs/macOS-capability-plan.md` was re-audited against `HEAD` `576de6c`: platform-extension matrix,
+  missing macOS interfaces, DSL assessment and the four-phase plan are current.
+- `modules/ui/src/platform/darwin/README.md` and `docs/macos-manual-acceptance.md` no longer claim
+  IME/accessibility/drag-and-drop are unimplemented or that AppKit `Native*` control wrappers exist.
+- `include/ui/platform/win32/Win32WindowExtension.h` now describes the private implementation; the
+  earlier “legacy Window methods remain available” comment is gone.

@@ -184,8 +184,10 @@ entry runs a small iteration count so the path stays built and exercised.
 
 - `modules/ui/tests/dsl_panel.png` at 1.0 scale
 - `modules/ui/tests/dsl_panel_dpi15.png` at 1.5 scale
+- `modules/ui/tests/dsl_panel_dpi2.png` at 2.0 scale
 - `modules/ui/tests/dsl_page.png` at 1.0 scale
 - `modules/ui/tests/dsl_page_dpi15.png` at 1.5 scale
+- `modules/ui/tests/dsl_page_dpi2.png` at 2.0 scale
 
 Regenerate them with:
 

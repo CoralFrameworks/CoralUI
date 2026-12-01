@@ -496,6 +496,21 @@ bool ScrollView::onScroll(const ScrollEvent& event) {
   if (!bounds().contains(event.position)) {
     return false;
   }
+  const auto now = event.timestamp.time_since_epoch().count() != 0
+    ? event.timestamp : std::chrono::steady_clock::now();
+  if (event.phase == ScrollPhase::Began) {
+    mLastScrollTime = now;
+    mPhaseScrollVelocity = 0.0f;
+  } else if (event.phase == ScrollPhase::Changed) {
+    const float dt = std::chrono::duration<float>(now - mLastScrollTime).count();
+    if (dt > 0.0f && dt <= 0.1f) {
+      // onScroll moves by -deltaY; the released fling must continue that direction.
+      mPhaseScrollVelocity = -event.deltaY / dt;
+    } else if (dt > 0.1f) {
+      mPhaseScrollVelocity = 0.0f;
+    }
+    mLastScrollTime = now;
+  }
   const float beforeX = mScrollX;
   const float beforeY = mScrollY;
   // `deltaX` is a physical wheel/trackpad direction: positive means "right". In RTL, scrolling right
@@ -513,13 +528,21 @@ bool ScrollView::onScroll(const ScrollEvent& event) {
     return true;
   }
   setScrollOffset(mScrollX + horizontalDelta, mScrollY - event.deltaY);
+  const bool endFling = event.phase == ScrollPhase::Ended && event.precise &&
+    event.momentumPhase == ScrollPhase::None && std::abs(mPhaseScrollVelocity) > 100.0f;
   // Scroll chaining: a wheel at an edge is not consumed, so the parent scroll view (or the page)
-  // receives it instead of the gesture ending in a dead zone.
+  // receives it instead of the gesture ending in a dead zone. An Ended event often carries no
+  // delta; it still hands its sampled velocity to the fling.
   if (mScrollX == beforeX && mScrollY == beforeY) {
+    if (endFling) {
+      fling(mPhaseScrollVelocity);
+      return true;
+    }
     return false;
   }
   mFlingVelocity = 0.0f;
   mHasLastFrame = false;
+  if (endFling) fling(mPhaseScrollVelocity);
   return true;
 }
 

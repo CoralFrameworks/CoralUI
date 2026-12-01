@@ -134,6 +134,8 @@ enum class AccessibilityEvent {
   /** A child was added or removed; a bridge announces it as a structure change. */
   ChildrenAdded,
   ChildrenRemoved,
+  /** A live-region value changed; bridges should announce the new value. */
+  LiveRegionChanged,
 };
 
 /** Receives the events a window wants the platform bridge to announce. */

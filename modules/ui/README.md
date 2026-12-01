@@ -84,7 +84,7 @@ separate `modules/mvvm` library; `modules/ui` is the toolkit.
 
 - Clipboard: multi-MIME read/write (UTF-8 text, HTML, PNG, file lists, custom MIME), X11/Wayland
   PRIMARY selection, X11 INCR transfers and change notification.
-- Drag and drop: Windows OLE, X11 XDND, macOS `NSDraggingSource`/`NSDraggingDestination`.
+- Drag and drop: Windows OLE, X11 XDND, macOS `NSDraggingSource`/`NSDraggingDestination` including drag-out/receive file promises.
 - File dialogs: Win32 `IFileOpenDialog`/`IFileSaveDialog`; Linux xdg-desktop-portal with
   `zenity`/`kdialog` fallback.
 - Native alerts: Windows `TaskDialogIndirect` with a `MessageBoxW` fallback; macOS `NSAlert`,
@@ -144,15 +144,15 @@ separate `modules/mvvm` library; `modules/ui` is the toolkit.
 | Client-side title bar | Yes | Yes | Yes; server-side `xdg-decoration` when offered | System frame only (`Client` maps to `System`) |
 | IME | IMM32 | IBus/XIM | `text-input` v1/v3 | `NSTextInputClient` |
 | Native chrome | Custom | Custom | Custom / server-side | Toolbar, sidebar/outline, titlebar accessory, native menus |
-| Clipboard | Multi-MIME, files, PNG | Multi-MIME, PRIMARY, INCR | Per-MIME, PRIMARY | Multi-MIME, HTML, PNG, file URLs |
-| Drag and drop | OLE | XDND | Wayland data device | `NSDraggingSource` / destination |
+| Clipboard | Multi-MIME, files, PNG | Multi-MIME, PRIMARY, INCR | Per-MIME, PRIMARY | Multi-MIME, HTML, PNG, RTF, file URLs, custom MIME |
+| Drag and drop | OLE | XDND | Wayland data device | `NSDraggingSource`/destination + file promises |
 | File dialogs | Native | Portal, `zenity`/`kdialog` | Portal | `NSOpenPanel`/`NSSavePanel` |
 | Native alerts | `TaskDialog` | In-window `Dialog` | In-window `Dialog` | `NSAlert` |
 | Native control hosting | `NativeViewLayer` child HWND | Not yet | Not yet | `NativeViewLayer` NSView |
 | Accessibility | UI Automation | AT-SPI | AT-SPI | `NSAccessibility` tree, actions, text, grid, hit test |
 | Maximize/minimize | Yes | Yes | Yes | Yes (zoom/miniaturize) |
 | Always-on-top | Yes | X11 only | No | Yes |
-| Threaded render host | Yes | Yes | Rejected with a diagnostic | Yes |
+| Threaded render host | Yes | Yes | Rejected with a diagnostic | Yes (`NativeWindowKind::Cocoa` + Metal surface; native test) |
 
 Headless and software-raster targets work on every platform and are what the test suite and the
 examples use. The macOS backend presents through Metal and drains AppKit's event queue from

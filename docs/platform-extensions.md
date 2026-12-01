@@ -38,15 +38,15 @@ platform backend and owned by the window.
 
 | Interface | Windows | macOS | Linux |
 |---|---|---|---|
-| `platform::Taskbar` | Yes | Not yet | Not yet |
-| `platform::NativeMenuBar` | Yes | Not yet | Not yet |
+| `platform::Taskbar` | Yes | Yes (Dock progress/overlay; no thumbnails) | Not yet |
+| `platform::NativeMenuBar` | Yes | Yes (merges into `NSApp.mainMenu`) | Not yet |
 | `platform::NativeContextMenu` | Yes | Yes | Not yet |
-| `platform::WindowCapture` | Yes (WGC + fallback) | Yes (ScreenCaptureKit) | Yes (X11 `XGetImage`) |
-| `platform::CaptureExclusion` | Yes | Not yet | Not yet |
-| `platform::Backdrop` | Yes | Not yet | Not yet |
-| `platform::PowerEvents` | Yes | Not yet | Yes (logind D-Bus) |
-| `platform::AccessibilityAnnouncement` | Yes | Not yet | Yes (AT-SPI) |
-| `platform::TextServices` | Yes (TSF opt-in) | Not yet | Not yet |
+| `platform::WindowCapture` | Yes (WGC + fallback) | Yes (ScreenCaptureKit, own + target) | Yes (X11 `XGetImage`) |
+| `platform::CaptureExclusion` | Yes | Yes (`NSWindowSharingNone`) | Not yet |
+| `platform::Backdrop` | Yes | Yes (`NSVisualEffectView` mapping) | Not yet |
+| `platform::PowerEvents` | Yes | Yes (`NSWorkspace` notifications) | Yes (logind D-Bus) |
+| `platform::AccessibilityAnnouncement` | Yes | Yes (`NSAccessibilityAnnouncementRequestedNotification`) | Yes (AT-SPI) |
+| `platform::TextServices` | Yes (TSF opt-in) | Yes (`NSTextInputClient` compatibility) | Not yet |
 
 A null extension is a capability answer, not a failure. Use the portable control instead when a
 platform does not expose the feature.
@@ -81,6 +81,29 @@ Win32-only service headers also live under the platform directory:
 - `include/ui/platform/win32/Win32DragOut.h`
 - `include/ui/platform/win32/ShellIntegration.h`
 - `include/ui/platform/win32/JumpList.h`
+
+## Current macOS extension
+
+`cocoa::CocoaWindowExtension` (`include/ui/platform/cocoa/CocoaWindowExtension.h`) implements all nine
+interfaces:
+
+- `platform::Taskbar` — `NSDockTile` content view with a progress bar and overlay icon; the Dock has
+  no thumbnail toolbar, so `setThumbnailButtons` is a no-op;
+- `platform::NativeMenuBar` — `NativeMenuItem` trees are merged into the process-wide
+  `NSApp.mainMenu` (standard menu titles append to that menu, unknown titles become a new top-level
+  menu before Window);
+- `platform::NativeContextMenu` — `NSMenu` with submenus, checked/disabled items and shortcuts;
+- `platform::WindowCapture` — ScreenCaptureKit for the owning window and for a target window;
+- `platform::CaptureExclusion` — `NSWindowSharingNone` / `NSWindowSharingReadOnly`;
+- `platform::Backdrop` — Mica maps to under-window material, Acrylic to HUD material;
+- `platform::PowerEvents` — `NSWorkspace` sleep/wake, session lock/unlock, screen sleep/wake and
+  screen-parameter changes;
+- `platform::AccessibilityAnnouncement` — `NSAccessibilityAnnouncementRequestedNotification`;
+- `platform::TextServices` — `NSTextInputClient` compatibility: `active()` reports the always-on
+  Cocoa IME bridge rather than a TSF-style opt-in service.
+
+The detailed status and semantic limits are in
+[macOS-capability-plan.md](macOS-capability-plan.md) sections 1.A and 1.B.
 
 `TrayIcon` has a Linux X11 XEmbed backend (native Xfce/other panel system tray) and keeps its
 non-Linux fallback. `Notification` uses the Linux session-D-Bus `org.freedesktop.Notifications`

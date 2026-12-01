@@ -56,6 +56,12 @@ struct WindowLayout {
   std::string title;
   Rect bounds;
   bool fullscreen = false;
+  /** macOS document proxy icon state; preserved by the text format since v2. */
+  std::string representedFile;
+  /** macOS document-edited indicator; preserved by the text format since v2. */
+  bool documentEdited = false;
+  /** The OS-active window at capture time; preserved by the text format since v3. */
+  bool active = false;
 };
 
 /**

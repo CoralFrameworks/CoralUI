@@ -35,8 +35,9 @@ struct ColorDialogResult {
 };
 
 /**
- * Shows the platform colour chooser. Windows uses the native `ChooseColorW` dialog; other platforms
- * currently return `accepted == false` (the UI picker remains available).
+ * Shows the platform colour chooser. Windows uses the native `ChooseColorW` dialog; macOS uses a
+ * modal `NSColorPanel`; other platforms currently return `accepted == false` (the UI picker remains
+ * available).
  */
 [[nodiscard]] ColorDialogResult showColorDialog(Color initial,
   const ColorDialogOptions& options = {});
@@ -44,9 +45,10 @@ struct ColorDialogResult {
 /**
  * Blocking screen eyedropper.
  *
- * Waits for a primary click and samples that screen pixel; Escape cancels. It returns false when the
- * platform has no implementation or the user cancels. Call on the UI thread only after hiding any
- * occluding windows; this is intentionally a small utility, not a magnifier overlay.
+ * macOS uses `NSColorSampler` (the system magnifier; macOS 10.15+). Waits for a primary click and
+ * samples that screen pixel; Escape cancels. It returns false when the platform has no
+ * implementation or the user cancels. Call on the UI thread only after hiding any occluding
+ * windows; this is intentionally a small utility, not a custom magnifier overlay.
  */
 [[nodiscard]] bool pickScreenColor(Color& out, std::string* error = nullptr);
 

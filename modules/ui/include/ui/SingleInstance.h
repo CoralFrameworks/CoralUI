@@ -28,7 +28,8 @@ namespace coral::ui {
  * A process-wide single-instance guard with open-file/reopen forwarding.
  *
  * The first `acquire` owns the instance; later processes forward their file arguments and exit.
- * Windows uses a named mutex plus a hidden top-level message window and WM_COPYDATA. Other
+ * Windows uses a named mutex plus a hidden top-level message window and WM_COPYDATA. macOS uses a
+ * file lock for primary ownership and `NSDistributedNotificationCenter` for activation. Other
  * platforms return null until a native activation protocol is implemented; the application can
  * then fall back to its normal command-line handling.
  *
