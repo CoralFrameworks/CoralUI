@@ -204,6 +204,16 @@ class WindowPlatform {
   virtual bool pump(WindowHost& host) = 0;
   [[nodiscard]] virtual graphics::Canvas* beginFrame() = 0;
   virtual bool present() = 0;
+
+  /**
+   * Shows the native window after its first frame has been presented.
+   *
+   * A platform that can create the native window hidden calls this from its presentation path (or
+   * from the UI thread's packet-presented callback for a threaded host) so the first visible image
+   * is the rendered frame, not the window manager's uninitialised client area. Default no-op for
+   * platforms that already show on creation.
+   */
+  virtual void showAfterFirstPresent() {}
   /**
    * True when the platform can take the frame's repaint-boundary lists after the content was recorded
    * into the canvas.

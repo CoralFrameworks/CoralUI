@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright (C) 2026 The Coral Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -566,8 +566,9 @@ public:
     mBackdrop = mOptions.backdrop;
     applyDwmAppearance();
     DragAcceptFiles(mHwnd, TRUE);
-    ShowWindow(mHwnd, SW_SHOW);
-    UpdateWindow(mHwnd);
+    // The window stays hidden until the first frame has been presented. Showing it here would let
+    // DWM paint the uninitialised client area (white) for a few frames before the swapchain image
+    // arrives.
     // The monitor DPI is authoritative; GetDeviceCaps on the window DC can still report the system
     // DPI on a per-monitor-aware process that was created on a secondary monitor.
     mDpiScale = dpiScaleForWindow(mHwnd);
@@ -723,7 +724,9 @@ public:
       windowItem.opacity = item.opacity;
       windowItems.push_back(std::move(windowItem));
     }
-    return mSurface->presentListItems(windowItems);
+    const bool presented = mSurface->presentListItems(windowItems);
+    if (presented) showAfterFirstPresent();
+    return presented;
   }
   [[nodiscard]] uint32_t lastFrameCommandBuffers() const override {
     return mSurface != nullptr ? mSurface->lastFrameSubmitCount() : 0;
@@ -742,18 +745,37 @@ public:
     if (mSurface == nullptr) return false;
     const bool ok = mSurface->present();
     if (!ok) mDiagnostics = mSurface->diagnostics();
+    if (ok) showAfterFirstPresent();
     return ok;
   }
   [[nodiscard]] bool supportsRetainedFrames() const override { return true; }
   bool presentRetained() override {
-    return mSurface != nullptr && mSurface->presentRetained();
+    const bool ok = mSurface != nullptr && mSurface->presentRetained();
+    if (ok) showAfterFirstPresent();
+    return ok;
   }
   DragEffect beginDragOut(const DragPayload& payload, const DragEffect allowed) override {
     return runWin32Drag(payload, allowed);
   }
   [[nodiscard]] bool supportsDamageRects() const override { return true; }
   bool presentDamage(const Rect& damage) override {
-    return mSurface != nullptr && mSurface->presentDamage(damage);
+    const bool ok = mSurface != nullptr && mSurface->presentDamage(damage);
+    if (ok) showAfterFirstPresent();
+    return ok;
+  }
+
+  /**
+   * The window was created hidden so the first visible image is a rendered frame. Showing it once
+   * the first present succeeds avoids the white client area DWM displays in between.
+   */
+  void showAfterFirstPresent() override {
+    if (mShown || mHwnd == nullptr) return;
+    mShown = true;
+    ShowWindow(mHwnd, SW_SHOW);
+    UpdateWindow(mHwnd);
+    // A hidden swapchain can discard or defer the image it presented; ask for one visible frame so
+    // the window never comes up on a stale/empty surface.
+    if (mHost != nullptr) mHost->requestFrame();
   }
 
   bool printWindow() override {
@@ -2098,6 +2120,7 @@ private:
   backend::Device* mSharedDevice = nullptr;
   HWND mHwnd = nullptr;
   HDC mHdc = nullptr;
+  bool mShown = false;
   bool mComInitialized = false;
   bool mOwnsComApartment = false;
   /** Built by Window so the bridge never walks the layer tree itself; called on the UI thread. */

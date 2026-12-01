@@ -1378,6 +1378,11 @@ struct WindowImpl final : detail::WindowHost {
         }
         return;
       }
+      if (frame.presented && platform != nullptr) {
+        // Threaded host: the render thread presented the first frame; show the window on the UI
+        // thread so it never comes up on an uninitialised client area.
+        platform->showAfterFirstPresent();
+      }
       if (clock != nullptr && frame.presented) {
         clock->onFramePresented(frame.presentedAt);
         auto milliseconds = [](const std::chrono::steady_clock::duration duration) {
