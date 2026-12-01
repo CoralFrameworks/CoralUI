@@ -15,6 +15,7 @@
  */
 
 #include <ui/ColorLayer.h>
+#include <ui/Dialog.h>
 #include <filesystem>
 #include <ui/CrashReporter.h>
 #include <ui/Flex.h>
@@ -1749,6 +1750,164 @@ TEST(UiWindow, AValueChangeOnALiveRegionEmitsAnAnnouncementEvent) {
   live->setAccessibleValue("second");
   EXPECT_EQ(announcements, 2) << "an unchanged value is not announced again";
   coral::ui::setAccessibilityNotifier(window.get(), {});
+}
+
+TEST(UiWindow, SheetIsOwnedByTheParentAndCompletesOnce) {
+  Window::Options options;
+  options.headless = true;
+  options.width = 120;
+  options.height = 80;
+  const std::shared_ptr<Window> parent(Window::create(options).release());
+  const std::shared_ptr<Window> sheet(Window::create(options).release());
+  ASSERT_NE(parent, nullptr);
+  ASSERT_NE(sheet, nullptr);
+  int result = -1;
+  int completions = 0;
+  ASSERT_TRUE(parent->presentAsSheet(sheet, [&](int value) {
+    result = value;
+    ++completions;
+  }));
+  EXPECT_TRUE(sheet->isSheet());
+  EXPECT_EQ(sheet->sheetParent(), parent.get());
+  EXPECT_EQ(parent->presentedSheet(), sheet.get());
+  EXPECT_FALSE(parent->presentAsSheet(sheet, {})) << "only one sheet is supported";
+  WindowManager manager;
+  manager.add(parent);
+  manager.add(sheet);
+  EXPECT_TRUE(manager.isBlocked(*parent));
+  EXPECT_FALSE(manager.activate(parent.get()));
+  sheet->dismissSheet(static_cast<int>(SheetResult::Accepted));
+  EXPECT_EQ(result, static_cast<int>(SheetResult::Accepted));
+  EXPECT_EQ(completions, 1);
+  EXPECT_FALSE(sheet->isSheet());
+  EXPECT_FALSE(manager.isBlocked(*parent));
+  EXPECT_EQ(parent->presentedSheet(), nullptr);
+  parent->dismissSheet(static_cast<int>(SheetResult::Cancelled));
+  EXPECT_EQ(completions, 1) << "the completion runs exactly once";
+}
+
+TEST(UiWindow, NestedSheetsCascadeFromTheRootParent) {
+  Window::Options options;
+  options.headless = true;
+  const std::shared_ptr<Window> parent(Window::create(options).release());
+  const std::shared_ptr<Window> sheet(Window::create(options).release());
+  const std::shared_ptr<Window> nested(Window::create(options).release());
+  ASSERT_NE(parent, nullptr);
+  ASSERT_NE(sheet, nullptr);
+  ASSERT_NE(nested, nullptr);
+  int sheetResult = -1;
+  int nestedResult = -1;
+  ASSERT_TRUE(parent->presentAsSheet(sheet, [&](int value) { sheetResult = value; }));
+  ASSERT_TRUE(sheet->presentAsSheet(nested, [&](int value) { nestedResult = value; }));
+  EXPECT_TRUE(nested->isSheet());
+  EXPECT_EQ(nested->sheetParent(), sheet.get());
+  EXPECT_EQ(sheet->presentedSheet(), nested.get());
+  parent->dismissSheet(static_cast<int>(SheetResult::Accepted));
+  EXPECT_EQ(nestedResult, static_cast<int>(SheetResult::Cancelled));
+  EXPECT_EQ(sheetResult, static_cast<int>(SheetResult::Accepted));
+  EXPECT_FALSE(nested->isSheet());
+  EXPECT_FALSE(sheet->isSheet());
+  EXPECT_EQ(parent->presentedSheet(), nullptr);
+  EXPECT_EQ(sheet->presentedSheet(), nullptr);
+}
+
+TEST(UiWindow, PresentingASheetFocusesItsFirstControl) {
+  struct FocusLayer final : Layer {
+    [[nodiscard]] bool focusable() const override { return true; }
+  };
+  Window::Options options;
+  options.headless = true;
+  const std::shared_ptr<Window> parent(Window::create(options).release());
+  const std::shared_ptr<Window> sheet(Window::create(options).release());
+  ASSERT_NE(parent, nullptr);
+  ASSERT_NE(sheet, nullptr);
+  auto root = std::make_shared<Layer>();
+  root->setBounds(Rect::MakeWH(200.0f, 120.0f));
+  auto focus = std::make_shared<FocusLayer>();
+  focus->setBounds(Rect::MakeWH(100.0f, 32.0f));
+  root->addChild(focus);
+  sheet->setRoot(root);
+  ASSERT_TRUE(parent->presentAsSheet(sheet, {}));
+  EXPECT_EQ(sheet->focusedLayer(), focus.get());
+}
+
+TEST(UiWindow, SheetRootReceivesEscapeWithoutAFocusedChild) {
+  Window::Options options;
+  options.headless = true;
+  const std::shared_ptr<Window> parent(Window::create(options).release());
+  const std::shared_ptr<Window> sheet(Window::create(options).release());
+  ASSERT_NE(parent, nullptr);
+  ASSERT_NE(sheet, nullptr);
+  auto dialog = std::make_shared<Dialog>("Sheet", nullptr);
+  dialog->setBounds(Rect::MakeWH(240.0f, 160.0f));
+  dialog->addButton("Cancel", {});
+  dialog->addButton("Accept", {});
+  dialog->setDefaultButton(1);
+  dialog->setOnResult([raw = sheet.get()](int result) {
+    raw->dismissSheet(result == 1 ? static_cast<int>(SheetResult::Accepted)
+                                  : static_cast<int>(SheetResult::Cancelled));
+  });
+  dialog->show();
+  sheet->setRoot(dialog);
+  int result = -1;
+  ASSERT_TRUE(parent->presentAsSheet(sheet, [&](int value) { result = value; }));
+  KeyEvent escape;
+  escape.key = Key::Escape;
+  sheet->keyDown(escape);
+  EXPECT_EQ(result, static_cast<int>(SheetResult::Cancelled));
+  EXPECT_FALSE(sheet->isSheet());
+}
+
+TEST(UiWindow, ClosingAParentDismissesItsSheetFirst) {
+  Window::Options options;
+  options.headless = true;
+  const std::shared_ptr<Window> parent(Window::create(options).release());
+  const std::shared_ptr<Window> sheet(Window::create(options).release());
+  ASSERT_NE(parent, nullptr);
+  ASSERT_NE(sheet, nullptr);
+  int result = -1;
+  ASSERT_TRUE(parent->presentAsSheet(sheet, [&](int value) { result = value; }));
+  parent->requestClose();
+  EXPECT_EQ(result, static_cast<int>(SheetResult::Cancelled));
+  EXPECT_FALSE(sheet->isSheet());
+  EXPECT_TRUE(parent->running()) << "the parent close first dismisses its sheet";
+}
+
+TEST(UiWindow, AsyncCloseWaitsForTheDocumentDecision) {
+  Window::Options options;
+  options.headless = true;
+  const auto window = Window::create(options);
+  ASSERT_NE(window, nullptr);
+  int requests = 0;
+  std::function<void(bool)> decide;
+  window->setCloseRequestHandler([&](std::function<void(bool)> completion) {
+    ++requests;
+    decide = std::move(completion);
+  });
+  window->requestClose();
+  EXPECT_EQ(requests, 1);
+  EXPECT_TRUE(window->running()) << "the window stays open while the document decides";
+  ASSERT_TRUE(decide);
+  decide(false);
+  EXPECT_TRUE(window->running()) << "a veto keeps the document open";
+  window->requestClose();
+  EXPECT_EQ(requests, 2);
+  ASSERT_TRUE(decide);
+  decide(true);
+  EXPECT_FALSE(window->running()) << "allowing the close completes it";
+}
+
+TEST(UiWindow, DocumentStateHelpersUpdateTheWindow) {
+  Window::Options options;
+  options.headless = true;
+  const auto window = Window::create(options);
+  ASSERT_NE(window, nullptr);
+  window->markDocumentEdited();
+  EXPECT_TRUE(window->isDocumentEdited());
+  window->markDocumentSaved("/tmp/coral-document.coral");
+  EXPECT_FALSE(window->isDocumentEdited());
+  EXPECT_EQ(window->documentPath(), "/tmp/coral-document.coral");
+  EXPECT_EQ(window->representedFile(), "/tmp/coral-document.coral");
 }
 
 TEST(UiWindow, AGestureStaysCapturedToItsBeganLayer) {

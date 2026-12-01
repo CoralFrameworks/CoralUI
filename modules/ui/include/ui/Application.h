@@ -26,6 +26,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <string>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -167,6 +168,16 @@ class Application {
 
   /** Raises and activates @p window; no-op when it is headless or the platform has no activation. */
   void activateWindow(Window& window);
+
+  /**
+   * Adds @p path to the platform recent-documents list.
+   *
+   * macOS uses `NSDocumentController`; other platforms currently keep no persistent list (the
+   * Windows JumpList/Linux recent-file integration is a later platform task).
+   */
+  void addRecentDocument(std::string path);
+  /** Clears the platform recent-documents list where the backend supports it. */
+  void clearRecentDocuments();
 
   /**
    * Requests a close on every window through its interceptor, like clicking each close button.

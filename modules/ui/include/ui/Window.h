@@ -56,6 +56,12 @@ class ThreadedRenderHost;
  * renders only after `requestFrame` (input, a posted task, an animation, a content frame), which is
  * what keeps an idle editor from recording and submitting 60 frames a second.
  */
+/** Result passed to a sheet completion handler. */
+enum class SheetResult : int {
+  Cancelled = 0,
+  Accepted = 1,
+};
+
 enum class FramePolicy {
   Continuous,
   OnDemand,
@@ -242,6 +248,7 @@ class CocoaWindowExtension;
 
 class Window final : public Renderer {
   friend class Application;
+  friend struct WindowImpl;
  public:
   enum class NativePlatform {
     Auto,
@@ -543,6 +550,11 @@ class Window final : public Renderer {
    */
   void setRepresentedFile(std::string path);
   [[nodiscard]] const std::string& representedFile() const noexcept;
+  /** Convenience: set the represented path (when non-empty) and clear the edited state. */
+  void markDocumentSaved(std::string path = {});
+  /** Convenience: mark the document dirty. */
+  void markDocumentEdited();
+  [[nodiscard]] const std::string& documentPath() const noexcept;
   /**
    * macOS document-edited dot in the close button; other platforms keep the state for the window.
    */
@@ -774,6 +786,20 @@ class Window final : public Renderer {
   [[nodiscard]] bool isModal() const noexcept;
 
   /**
+   * Presents @p sheet as a native sheet attached to this window.
+   *
+   * The parent keeps the shared sheet alive until it ends and completion runs exactly once.
+   * Sheets may nest; closing a parent sheet first dismisses its nested child sheet.
+   */
+  bool presentAsSheet(std::shared_ptr<Window> sheet,
+    std::function<void(int)> completion = {});
+  /** Ends the current sheet and reports @p result. No-op when no sheet is active. */
+  void dismissSheet(int result = static_cast<int>(SheetResult::Cancelled));
+  [[nodiscard]] bool isSheet() const noexcept;
+  [[nodiscard]] Window* sheetParent() const noexcept;
+  [[nodiscard]] Window* presentedSheet() const noexcept;
+
+  /**
    * The window rectangle in screen coordinates (device pixels).
    *
    * Wayland has no global window position; it returns `{0, 0, width, height}`. A headless window
@@ -788,6 +814,16 @@ class Window final : public Renderer {
    * default (no callback) allows the close.
    */
   void setCloseRequestedCallback(std::function<bool()> callback);
+
+  /**
+   * Asynchronous close negotiation for documents with a save prompt.
+   *
+   * The handler receives a completion function; call `complete(true)` to close, or
+   * `complete(false)`/never to keep the window open. The legacy synchronous callback above is
+   * still used when this handler is empty.
+   */
+  using CloseRequestHandler = std::function<void(std::function<void(bool)>)>;
+  void setCloseRequestHandler(CloseRequestHandler handler);
 
   /** Requests a close through the interceptor; a native close button uses the same path. */
   void requestClose();

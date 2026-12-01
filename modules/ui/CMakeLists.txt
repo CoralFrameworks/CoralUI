@@ -473,6 +473,9 @@ if (NOT WIN32 AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/SystemLocaleFallback.cpp)
   target_sources(${TARGET} PRIVATE src/ColorDialogFallback.cpp)
 endif ()
+if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_sources(${TARGET} PRIVATE src/platform/RecentDocumentsFallback.cpp)
+endif ()
 # iOS has no Cocoa desktop services and is not covered by the Linux/Unix blocks above.
 if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_sources(${TARGET} PRIVATE
@@ -543,7 +546,8 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/ColorDialogCocoa.mm
       src/platform/darwin/SingleInstanceCocoa.mm
       src/platform/darwin/ProcessStatsCocoa.cpp
-      src/platform/darwin/SystemLocaleCocoa.mm)
+      src/platform/darwin/SystemLocaleCocoa.mm
+      src/platform/darwin/RecentDocumentsCocoa.mm)
   set_source_files_properties(src/platform/darwin/WindowCocoa.mm
       src/platform/darwin/ClipboardCocoa.mm src/platform/darwin/FileDialogCocoa.mm
       src/platform/darwin/SystemImageCocoa.mm src/platform/darwin/NativeAlertCocoa.mm
@@ -561,6 +565,7 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/ColorDialogCocoa.mm
       src/platform/darwin/SingleInstanceCocoa.mm
       src/platform/darwin/SystemLocaleCocoa.mm
+      src/platform/darwin/RecentDocumentsCocoa.mm
 
       PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(${TARGET} PRIVATE $<BUILD_INTERFACE:${COCOA_FRAMEWORK}>

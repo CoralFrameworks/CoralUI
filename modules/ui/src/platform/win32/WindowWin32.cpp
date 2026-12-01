@@ -636,6 +636,8 @@ public:
 
     Win32Platform* mOwner = nullptr;
   };
+  void setWindowHost(WindowHost& host) override { mHost = &host; }
+
   bool pump(WindowHost& host) override {
     mHost = &host;
     const bool envTsf = std::getenv("CORAL_UI_TSF") != nullptr &&

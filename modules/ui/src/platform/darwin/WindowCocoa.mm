@@ -461,6 +461,11 @@ bool isTabletPointerEvent(NSEvent* event) {
   }
 }
 
+struct CocoaSheetState {
+  CocoaPlatform* parent = nullptr;
+  CocoaPlatform* child = nullptr;
+};
+
 class CocoaPlatform final : public WindowPlatform {
  public:
   /** True when every open Cocoa window's close interceptor allows closing. */
@@ -481,6 +486,21 @@ class CocoaPlatform final : public WindowPlatform {
       [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:token];
     }
     mPowerObservers = nil;
+    if (mSheetState != nullptr) mSheetState->parent = nullptr;
+    if (mSheet != nullptr) {
+      CocoaPlatform* child = mSheet;
+      mSheet = nullptr;
+      child->mSheetParent = nullptr;
+      mSheetCompletion = {};
+      if (mWindow != nil && child->mWindow != nil) {
+        [mWindow endSheet:child->mWindow returnCode:0];
+      }
+    }
+    if (mSheetParent != nullptr && mSheetParent->mSheet == this) {
+      mSheetParent->mSheet = nullptr;
+      mSheetParent->mSheetCompletion = {};
+      mSheetParent = nullptr;
+    }
     removeNativeMenuBarItems();
     if (mNativeMenuBarTarget != nil) mNativeMenuBarTarget.platform = nullptr;
     mNativeMenuBarTarget = nil;
@@ -734,10 +754,6 @@ class CocoaPlatform final : public WindowPlatform {
                                               dequeue:YES];
         if (event == nil) break;
         [NSApp sendEvent:event];
-        if (mClosing) {
-          alive = false;
-          break;
-        }
       }
     }
     return alive && mWindow != nil;
@@ -2279,6 +2295,91 @@ class CocoaPlatform final : public WindowPlatform {
     (void)modal;
   }
 
+  void setWindowHost(WindowHost& host) override {
+    mHost = &host;
+  }
+
+  bool presentSheet(WindowPlatform& sheetPlatform,
+      std::function<void(int)> completion) override {
+    if (![NSThread isMainThread]) return false;
+    auto* sheet = dynamic_cast<CocoaPlatform*>(&sheetPlatform);
+    if (sheet == nullptr) return false;
+    if (mWindow == nil || sheet->mWindow == nil) return false;
+    if (mSheet != nullptr || sheet->mSheetParent != nullptr ||
+        sheet->mSheet != nullptr) {
+      return false;
+    }
+    // A sheet presented before its parent has been ordered front still needs a visible parent.
+    if (!mWindow.isVisible) {
+      [mWindow makeKeyAndOrderFront:nil];
+      [mWindow displayIfNeeded];
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+    sheet->mWindow.styleMask = NSWindowStyleMaskBorderless;
+    sheet->mWindow.opaque = NO;
+    sheet->mWindow.backgroundColor = [NSColor clearColor];
+    sheet->mWindow.hasShadow = NO;
+    sheet->mWindow.titlebarAppearsTransparent = YES;
+    sheet->mMetalLayer.opaque = NO;
+    sheet->mMetalLayer.backgroundColor = [NSColor clearColor].CGColor;
+    sheet->mView.wantsLayer = YES;
+    if (sheet->mSplitController != nil) {
+      [sheet->mView removeFromSuperview];
+      sheet->mWindow.contentViewController = nil;
+      sheet->mWindow.contentView = sheet->mView;
+      sheet->mView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    }
+    sheet->mWindow.contentView.wantsLayer = YES;
+    if (sheet->mView.layer != nil) {
+      sheet->mView.layer.opaque = NO;
+      sheet->mView.layer.backgroundColor = [NSColor clearColor].CGColor;
+    }
+    if (sheet->mSplitController.view.layer != nil) {
+      sheet->mSplitController.view.layer.opaque = NO;
+      sheet->mSplitController.view.layer.backgroundColor = [NSColor clearColor].CGColor;
+    }
+    for (NSView* view = sheet->mWindow.contentView; view != nil; view = view.superview) {
+      view.wantsLayer = YES;
+      if (view.layer != nil) {
+        view.layer.opaque = NO;
+        view.layer.backgroundColor = [NSColor clearColor].CGColor;
+      }
+    }
+    mSheet = sheet;
+    mSheetCompletion = std::move(completion);
+    sheet->mSheetParent = this;
+    auto state = std::make_shared<CocoaSheetState>();
+    state->parent = this;
+    state->child = sheet;
+    mSheetState = state;
+    [mWindow beginSheet:sheet->mWindow completionHandler:^(NSModalResponse response) {
+      if (state->parent == nullptr || state->parent->mSheet != state->child) return;
+      state->parent->finishSheet(static_cast<int>(response));
+    }];
+    return true;
+  }
+
+  void dismissSheet(const int result) override {
+    if (mSheet == nullptr || mWindow == nil) return;
+    CocoaPlatform* child = mSheet;
+    if (child->mWindow == nil) {
+      finishSheet(result);
+      return;
+    }
+    [mWindow endSheet:child->mWindow returnCode:result];
+  }
+
+  void finishSheet(const int result) {
+    if (mSheet == nullptr) return;
+    CocoaPlatform* child = mSheet;
+    mSheet = nullptr;
+    child->mSheetParent = nullptr;
+    mSheetState.reset();
+    auto callback = std::move(mSheetCompletion);
+    mSheetCompletion = {};
+    if (callback) callback(result);
+  }
+
   [[nodiscard]] float displayHeadroom() const override {
     NSScreen* screen = mWindow != nil && mWindow.screen != nil ? mWindow.screen : [NSScreen mainScreen];
     return screen != nil
@@ -2734,7 +2835,14 @@ class CocoaPlatform final : public WindowPlatform {
   }
 
   void windowShouldCloseRequested() {
-    mClosing = true;
+    if (mSheetParent != nullptr) {
+      mSheetParent->dismissSheet(0);
+      return;
+    }
+    if (mSheet != nullptr) {
+      dismissSheet(0);
+      return;
+    }
     if (mHost != nullptr) {
       mHost->requestClose();
     }
@@ -3266,7 +3374,10 @@ class CocoaPlatform final : public WindowPlatform {
   bool mMaximized = false;
   bool mMinimized = false;
   bool mFullscreen = false;
-  bool mClosing = false;
+  CocoaPlatform* mSheet = nullptr;
+  CocoaPlatform* mSheetParent = nullptr;
+  std::shared_ptr<CocoaSheetState> mSheetState;
+  std::function<void(int)> mSheetCompletion;
   bool mAdjustingContentSize = false;
   bool mUsingMetal = true;
   bool mHasInteractiveRender = false;

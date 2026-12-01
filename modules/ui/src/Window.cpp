@@ -85,7 +85,15 @@ Layer* topmostPopup(Layer* layer) {
 } // namespace anonymous
 
 struct WindowImpl final : detail::WindowHost {
-  ~WindowImpl() override = default;
+  ~WindowImpl() override {
+    if (sheet != nullptr && sheet->mImpl != nullptr) {
+      sheet->mImpl->sheetParent = nullptr;
+      sheet->mImpl->modal = false;
+      sheet->mImpl->transientParent = nullptr;
+    }
+    sheetCompletion = {};
+    sheet.reset();
+  }
 
   explicit WindowImpl(Window::Options options) : options(std::move(options)) {
     uiAffinity.bindToCurrentThread();
@@ -118,7 +126,14 @@ struct WindowImpl final : detail::WindowHost {
   bool alwaysOnTop = false;
   Window* transientParent = nullptr;
   bool modal = false;
+  /** The sheet currently attached to this window; the parent owns its lifetime. */
+  std::shared_ptr<Window> sheet;
+  Window* sheetParent = nullptr;
+  std::function<void(int)> sheetCompletion;
+  bool sheetNative = false;
   std::function<bool()> closeRequested;
+  Window::CloseRequestHandler closeRequestHandler;
+  bool closePending = false;
   std::shared_ptr<const Theme> theme = std::make_shared<const Theme>(Theme::dark());
   Window::ThemeMode themeMode = Window::ThemeMode::Dark;
   /** The window this implementation belongs to, for callbacks that are a `Window` API. */
@@ -945,6 +960,11 @@ struct WindowImpl final : detail::WindowHost {
         }
       }
     }
+    // A sheet's root can be a Dialog (or another key-handling layer) and initially has no focused
+    // child. Give it the key before the generic command table so Esc/Enter work without a click.
+    if (!handled && down && sheetParent != nullptr && root != nullptr) {
+      handled = root->onKeyDown(event);
+    }
     // An overlay nobody else consumed (a dialog whose focused button declined Escape) closes
     // top-down before the command table sees the key.
     if (!handled && down && overlays != nullptr && overlays->onKeyDown(event)) handled = true;
@@ -1234,11 +1254,132 @@ struct WindowImpl final : detail::WindowHost {
     return &commands;
   }
 
+  bool presentAsSheet(std::shared_ptr<Window> target, std::function<void(int)> completion) {
+    if (target == nullptr || target.get() == self || target->mImpl == nullptr) return false;
+    if (sheet != nullptr) return false;
+    if (platform == nullptr || target->mImpl->platform == nullptr) return false;
+    if (target->mImpl->sheetParent != nullptr || target->mImpl->sheet != nullptr) return false;
+    sheet = target;
+    sheetCompletion = std::move(completion);
+    target->mImpl->sheetParent = self;
+    target->mImpl->modal = true;
+    // A sheet's content owns its surface; the native window around it must stay transparent so a
+    // Dialog/panel can define the sheet's visual shape.
+    target->setClearColor(Color::MakeRGBA8(0, 0, 0, 0));
+    if (target->mImpl->platform != nullptr) {
+      target->mImpl->platform->setWindowHost(*target->mImpl);
+    }
+    const bool native = platform->presentSheet(*target->mImpl->platform,
+      [this](const int result) { finishSheet(result); });
+    sheetNative = native;
+    focusFirstSheetControl();
+    target->requestFrame();
+    if (!native) {
+      // Headless and backends without native sheets get a modal transient fallback.
+      target->mImpl->transientParent = self;
+      if (target->mImpl->platform != nullptr) {
+        target->mImpl->platform->setTransientFor(platform.get());
+      }
+      target->raise();
+    }
+    return true;
+  }
+
+  void finishSheet(const int result) {
+    if (sheet == nullptr) return;
+    std::shared_ptr<Window> finished = std::move(sheet);
+    sheet.reset();
+    sheetNative = false;
+    auto callback = std::move(sheetCompletion);
+    sheetCompletion = {};
+    if (finished->mImpl != nullptr) {
+      if (finished->mImpl->sheet != nullptr) finished->mImpl->dismissOwnSheet(0);
+      finished->mImpl->sheetParent = nullptr;
+      finished->mImpl->modal = false;
+      finished->mImpl->transientParent = nullptr;
+      if (finished->mImpl->platform != nullptr) {
+        finished->mImpl->platform->setTransientFor(nullptr);
+      }
+    }
+    if (callback) callback(result);
+  }
+
+  void dismissOwnSheet(const int result) {
+    if (sheet == nullptr) return;
+    // Nested sheets end before their parent; otherwise AppKit leaves the child attached.
+    if (sheet->mImpl != nullptr && sheet->mImpl->sheet != nullptr) {
+      sheet->mImpl->dismissOwnSheet(0);
+    }
+    if (sheetNative && platform != nullptr) {
+      platform->dismissSheet(result);
+    } else {
+      finishSheet(result);
+    }
+  }
+
+  void dismissSheet(const int result) {
+    if (sheetParent != nullptr) {
+      if (sheetParent->mImpl != nullptr) sheetParent->mImpl->dismissSheet(result);
+      return;
+    }
+    dismissOwnSheet(result);
+  }
+
+  void focusFirstSheetControl() {
+    if (sheet == nullptr || sheet->mImpl == nullptr || sheet->focusedLayer() != nullptr) return;
+    const std::shared_ptr<Layer>& root = sheet->root();
+    if (root == nullptr) return;
+    Layer* candidate = nullptr;
+    const auto visit = [&candidate](const auto& self, Layer& layer) -> void {
+      if (candidate != nullptr || !layer.visible() || !layer.inputEnabled()) return;
+      if (layer.focusable()) {
+        candidate = &layer;
+        return;
+      }
+      for (const auto& child: layer.children()) self(self, *child);
+    };
+    visit(visit, *root);
+    if (candidate != nullptr) sheet->focusLayer(candidate);
+  }
+
+  void tickSheet() {
+    if (sheet == nullptr || sheet->mImpl == nullptr) return;
+    WindowImpl& child = *sheet->mImpl;
+    if (!child.running || child.platform == nullptr) return;
+    const bool animating = child.root != nullptr && child.root->hasRunningAnimation();
+    const bool limitPending = child.options.frameLimit > 0 &&
+      child.frameCount < child.options.frameLimit;
+    bool wanted = child.policy == FramePolicy::Continuous || animating || limitPending;
+    if (!wanted && !child.occluded) {
+      wanted = child.frameWanted.exchange(false, std::memory_order_acq_rel);
+    }
+    if (wanted && !child.occluded) child.renderFrame();
+    child.tickSheet();
+  }
+
   [[nodiscard]] bool canClose() const override {
     return !closeRequested || closeRequested();
   }
 
   void requestClose() override {
+    if (sheetParent != nullptr) {
+      if (sheetParent->mImpl != nullptr) sheetParent->mImpl->dismissSheet(0);
+      return;
+    }
+    if (sheet != nullptr) {
+      dismissSheet(0);
+      return;
+    }
+    if (closePending) return;
+    if (closeRequestHandler) {
+      closePending = true;
+      closeRequestHandler([this](const bool allow) {
+        if (!closePending) return;
+        closePending = false;
+        if (allow) closeWindow();
+      });
+      return;
+    }
     if (!canClose()) return;
     closeWindow();
   }
@@ -2274,6 +2415,19 @@ bool Window::isDocumentEdited() const noexcept {
   return mImpl != nullptr && mImpl->documentEdited;
 }
 
+void Window::markDocumentSaved(std::string path) {
+  if (!path.empty()) setRepresentedFile(std::move(path));
+  setDocumentEdited(false);
+}
+
+void Window::markDocumentEdited() {
+  setDocumentEdited(true);
+}
+
+const std::string& Window::documentPath() const noexcept {
+  return representedFile();
+}
+
 
 DragEffect Window::beginPlatformDrag(const DragPayload& payload, const DragEffect allowed) {
   if (mImpl == nullptr || mImpl->platform == nullptr || mImpl->platform->headless()) {
@@ -2788,8 +2942,33 @@ Rect Window::bounds() const {
   return mImpl->platform->screenBounds();
 }
 
+bool Window::presentAsSheet(std::shared_ptr<Window> sheet,
+    std::function<void(int)> completion) {
+  return mImpl != nullptr && mImpl->presentAsSheet(std::move(sheet), std::move(completion));
+}
+
+void Window::dismissSheet(const int result) {
+  if (mImpl != nullptr) mImpl->dismissSheet(result);
+}
+
+bool Window::isSheet() const noexcept {
+  return mImpl != nullptr && mImpl->sheetParent != nullptr;
+}
+
+Window* Window::sheetParent() const noexcept {
+  return mImpl != nullptr ? mImpl->sheetParent : nullptr;
+}
+
+Window* Window::presentedSheet() const noexcept {
+  return mImpl != nullptr ? mImpl->sheet.get() : nullptr;
+}
+
 void Window::setCloseRequestedCallback(std::function<bool()> callback) {
   if (mImpl != nullptr) mImpl->closeRequested = std::move(callback);
+}
+
+void Window::setCloseRequestHandler(CloseRequestHandler handler) {
+  if (mImpl != nullptr) mImpl->closeRequestHandler = std::move(handler);
 }
 
 void Window::requestClose() {
@@ -2870,6 +3049,7 @@ bool Window::tick(const bool blockOnIdle) {
     // `run` waits indefinitely on the display/self-pipe; `Application` polls each window instead.
     mImpl->platform->waitForEvents(blockOnIdle ? -1 : 0);
   }
+  mImpl->tickSheet();
   if (mImpl->options.frameLimit > 0 && mImpl->frameCount >= mImpl->options.frameLimit) {
     mImpl->running = false;
   }

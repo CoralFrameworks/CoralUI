@@ -19,6 +19,7 @@
 #include "TextPainter.h"
 
 #include <ui/Button.h>
+#include <ui/Window.h>
 #include <ui/Theme.h>
 
 #include <graphics/Paint.h>
@@ -51,6 +52,7 @@ void Dialog::setTitle(std::string title) {
 
 void Dialog::setMessage(std::string message) {
   mMessage = std::move(message);
+  setNeedsLayout();
   setNeedsPaint();
 }
 
@@ -128,6 +130,7 @@ Size Dialog::measure(const Size& available) {
 }
 
 Rect Dialog::panelBounds() const {
+  if (mFillsBounds) return bounds();
   const float width = std::min(kPanelWidth, std::max(120.0f, bounds().getWidth() - 32.0f));
   const float panelHeight = std::min(mPanelHeight, std::max(120.0f, bounds().getHeight() - 40.0f));
   return Rect::MakeXYWH(bounds().getLeft() + (bounds().getWidth() - width) * 0.5f,
@@ -135,15 +138,23 @@ Rect Dialog::panelBounds() const {
 }
 
 void Dialog::layout() {
-  const float width = std::min(kPanelWidth, std::max(120.0f, bounds().getWidth() - 32.0f));
+  const float width = mFillsBounds
+    ? bounds().getWidth()
+    : std::min(kPanelWidth, std::max(120.0f, bounds().getWidth() - 32.0f));
+  const float messageWidth = std::max(1.0f, width - mPanelPadding * 2.0f);
+  mMessageLayout.reset();
+  float messageHeight = 30.0f;
+  if (mFont != nullptr) {
+    mMessageLayout = std::make_unique<TextLayout>(layoutText(mMessage, *mFont, messageWidth));
+    messageHeight = std::max(30.0f, mMessageLayout->size.height);
+  }
   float contentHeight = 0.0f;
   if (mContent != nullptr) {
-    contentHeight = mContent->measure({ width - mPanelPadding * 2.0f, 0.0f }).height;
+    contentHeight = mContent->measure({ messageWidth, 0.0f }).height;
   }
-  // Title + message + content + button row: the panel grows with the content slot instead of
-  // clipping it into a fixed 240pt box.
-  mPanelHeight = std::max(140.0f, mPanelPadding * 2.0f + 30.0f + 30.0f + 8.0f + contentHeight +
-                                    32.0f + 8.0f);
+  // Title + wrapped message + content + button row: the panel grows instead of clipping text.
+  mPanelHeight = std::max(140.0f, mPanelPadding * 2.0f + 30.0f + 8.0f + messageHeight + 8.0f +
+                                    contentHeight + 32.0f + 8.0f);
   const Rect panel = panelBounds();
   float right = panel.getRight() - mPanelPadding;
   const float buttonTop = panel.getBottom() - mPanelPadding - 32.0f;
@@ -169,7 +180,8 @@ void Dialog::drawSelf(RenderContext& context) {
   // When the dialog is hosted by the window overlay, the host draws the scrim; drawing a second one
   // would double the dimming and make the panel edges darker than the theme says.
   const bool hosted = parent() != nullptr && parent()->isOverlay();
-  if (!hosted) {
+  const bool sheet = window() != nullptr && window()->isSheet();
+  if (mDimmed && !hosted && !sheet) {
     graphics::Paint dim;
     dim.color = mOverlay;
     dim.style = graphics::Paint::Style::kFill;
@@ -199,8 +211,18 @@ void Dialog::drawSelf(RenderContext& context) {
   graphics::Paint messagePaint = titlePaint;
   messagePaint.color = mMessageColor;
   if (mMessagePainter == nullptr) mMessagePainter = std::make_unique<TextPainter>();
-  mMessagePainter->draw(context, mMessage, panel.getLeft() + mPanelPadding,
-    panel.getTop() + mPanelPadding + 30.0f + mFont->metrics().ascent, *mFont, messagePaint);
+  if (mMessageLayout != nullptr) {
+    const float lineHeight = mMessageLayout->lineHeight > 0.0f
+      ? mMessageLayout->lineHeight : mFont->metrics().lineHeight();
+    float baseline = panel.getTop() + mPanelPadding + 30.0f + mFont->metrics().ascent;
+    const TextLayout& messageLayout = *mMessageLayout;
+    for (size_t index = 0; index < messageLayout.lines.size(); ++index) {
+      const LineRef line = messageLayout.lines[index];
+      mMessagePainter->draw(context, line.text, panel.getLeft() + mPanelPadding,
+        baseline, *mFont, messagePaint);
+      baseline += lineHeight;
+    }
+  }
 
   drawChildren(context);
 }

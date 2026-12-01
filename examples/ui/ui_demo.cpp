@@ -73,6 +73,7 @@
 #include <ui/Popup.h>
 #include <ui/Command.h>
 #include <ui/ColorLayer.h>
+#include <ui/Dialog.h>
 #include <ui/FileDialog.h>
 #include <ui/FontPanel.h>
 #include <ui/Notification.h>
@@ -204,6 +205,8 @@ int main(int argc, char** argv) {
   bool bookmarkSmoke = false;
   bool bookmarkPanel = false;
   bool platformServices = false;
+  bool sheetDemo = false;
+  bool nestedSheetDemo = false;
   int gallerySection = 0;
   std::string galleryControl;
   float clickX = -1.0f;
@@ -247,6 +250,11 @@ int main(int argc, char** argv) {
       bookmarkPanel = true;
     } else if (argument == "--platform-services") {
       platformServices = true;
+    } else if (argument == "--sheet-demo") {
+      sheetDemo = true;
+    } else if (argument == "--nested-sheet-demo") {
+      sheetDemo = true;
+      nestedSheetDemo = true;
     } else if (argument == "--full-size") {
       fullSizeContentView = true;
     } else if (argument == "--render-host") {
@@ -277,7 +285,8 @@ int main(int argc, char** argv) {
         "[--platform auto|cocoa|x11|wayland] [--render-host same-thread|render-thread] "
         "[--scale S] [--theme dark|light] [--color-space srgb|p3|linear-p3|hdr10] "
         "[--focus-input] [--toolbar] [--native-disabled] [--ime-demo] [--acceptance] [--full-size] "
-        "[--platform-services] [--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
+        "[--platform-services] [--sheet-demo] [--nested-sheet-demo] "
+        "[--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
       return 0;
     }
   }
@@ -539,6 +548,61 @@ int main(int argc, char** argv) {
     galleryControl);
 
   window->setRoot(root);
+  if (sheetDemo) {
+    Window::Options sheetOptions;
+    sheetOptions.headless = false;
+    sheetOptions.width = 360;
+    sheetOptions.height = 240;
+    sheetOptions.title = "Sheet acceptance";
+    std::shared_ptr<Window> sheet(Window::create(sheetOptions).release());
+    if (sheet != nullptr) {
+      sheet->setTheme(theme);
+      auto dialog = std::make_shared<Dialog>("Sheet acceptance", theme.body);
+      dialog->setMessage("A native AppKit sheet attached to the gallery window.");
+      dialog->setDimmed(false);
+      dialog->setFillsBounds(true);
+      dialog->setBounds(Rect::MakeWH(
+        static_cast<float>(sheet->width()) / std::max(1.0f, sheet->uiScale()),
+        static_cast<float>(sheet->height()) / std::max(1.0f, sheet->uiScale())));
+      dialog->addButton("Cancel", {});
+      dialog->addButton("Accept", {});
+      dialog->setDefaultButton(1);
+      dialog->setOnResult([raw = sheet.get()](int result) {
+        raw->dismissSheet(result == 1
+          ? static_cast<int>(SheetResult::Accepted)
+          : static_cast<int>(SheetResult::Cancelled));
+      });
+      dialog->show();
+      sheet->setRoot(dialog);
+      std::printf("sheet-present=%d\n", window->presentAsSheet(sheet, [](int result) {
+        std::printf("sheet-result=%d\n", result);
+      }) ? 1 : 0);
+      if (nestedSheetDemo) {
+        Window::Options nestedOptions;
+        nestedOptions.headless = false;
+        nestedOptions.width = 300;
+        nestedOptions.height = 180;
+        nestedOptions.title = "Nested sheet";
+        std::shared_ptr<Window> nested(Window::create(nestedOptions).release());
+        if (nested != nullptr) {
+          nested->setTheme(theme);
+          auto nestedDialog = std::make_shared<Dialog>("Nested sheet", theme.body);
+          nestedDialog->setMessage("A nested sheet owned by the first sheet.");
+          nestedDialog->setBounds(Rect::MakeWH(
+            static_cast<float>(nested->width()) / std::max(1.0f, nested->uiScale()),
+            static_cast<float>(nested->height()) / std::max(1.0f, nested->uiScale())));
+          nestedDialog->addButton("Close", {});
+          nestedDialog->setOnResult([raw = nested.get()](int) {
+            raw->dismissSheet(static_cast<int>(SheetResult::Cancelled));
+          });
+          nestedDialog->show();
+          nested->setRoot(nestedDialog);
+          std::printf("nested-sheet-present=%d\n", sheet->presentAsSheet(
+            nested, [](int result) { std::printf("nested-sheet-result=%d\n", result); }) ? 1 : 0);
+        }
+      }
+    }
+  }
   if (clickX >= 0.0f && clickY >= 0.0f) {
     PointerEvent click;
     click.position = { clickX, clickY };

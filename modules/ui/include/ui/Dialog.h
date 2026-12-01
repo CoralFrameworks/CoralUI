@@ -18,6 +18,7 @@
 #define CORAL_UI_DIALOG_H
 
 #include <ui/Types.h>
+#include <ui/TextLayout.h>
 
 #include <ui/Layer.h>
 
@@ -51,6 +52,17 @@ public:
   int addButton(std::string label, std::function<void()> action);
   /** Arbitrary content placed between the message and the button row. */
   void setContent(std::shared_ptr<Layer> content);
+  /** Draws the full-window dim scrim; default true. A sheet-managed dialog usually disables it. */
+  void setDimmed(bool dimmed) {
+    mDimmed = dimmed;
+    setNeedsPaint();
+  }
+  /** Lets the panel fill its layer instead of the fixed centered panel size. */
+  void setFillsBounds(bool fillsBounds) {
+    mFillsBounds = fillsBounds;
+    setNeedsLayout();
+    setNeedsPaint();
+  }
   /** The button Enter activates; -1 means none. */
   void setDefaultButton(int index);
   [[nodiscard]] int defaultButton() const noexcept {
@@ -105,10 +117,13 @@ private:
   Color mTitleColor = Color::MakeRGBA8(226, 232, 240, 255);
   Color mMessageColor = Color::MakeRGBA8(148, 163, 184, 255);
   Color mOverlay = Color::MakeRGBA8(0, 0, 0, 150);
+  bool mDimmed = true;
+  bool mFillsBounds = false;
   float mPanelPadding = 20.0f;
   float mRadius = 8.0f;
   std::unique_ptr<TextPainter> mTitlePainter;
   std::unique_ptr<TextPainter> mMessagePainter;
+  std::unique_ptr<TextLayout> mMessageLayout;
 };
 
 } // namespace coral::ui

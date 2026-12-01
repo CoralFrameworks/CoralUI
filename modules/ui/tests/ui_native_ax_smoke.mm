@@ -324,6 +324,24 @@ int main() {
       std::fprintf(stderr, "FAIL: active-changed handler did not receive key transitions\n");
       return 1;
     }
+    bool closeAsked = false;
+    std::function<void(bool)> closeDecision;
+    window->setCloseRequestHandler([&](std::function<void(bool)> decision) {
+      closeAsked = true;
+      closeDecision = std::move(decision);
+    });
+    [native.delegate windowShouldClose:nil];
+    if (!closeAsked || !closeDecision) {
+      std::fprintf(stderr, "FAIL: async close handler was not consulted\n");
+      return 1;
+    }
+    closeDecision(false);
+    if (!window->running() || !window->pump()) {
+      std::fprintf(stderr, "FAIL: vetoed async close terminated the window\n");
+      return 1;
+    }
+    window->setCloseRequestHandler({});
+
     NSView* view = findCoralContentView(native.contentView);
     if (view == nil) {
       std::fprintf(stderr, "FAIL: could not find the CoralUI content view\n");
@@ -1062,6 +1080,86 @@ int main() {
       std::fprintf(stderr, "FAIL: single-instance reopen/tray callback state is wrong\n");
       return 1;
     }
+
+    // Native AppKit sheet: parent owns the sheet and the completion runs once.
+    coral::ui::Window::Options parentOptions;
+    parentOptions.width = 360;
+    parentOptions.height = 240;
+    parentOptions.title = "Sheet parent";
+    coral::ui::Window::Options sheetOptions;
+    sheetOptions.width = 280;
+    sheetOptions.height = 180;
+    sheetOptions.title = "Sheet child";
+    std::shared_ptr<coral::ui::Window> sheetParent(
+      coral::ui::Window::create(parentOptions).release());
+    std::shared_ptr<coral::ui::Window> sheet(
+      coral::ui::Window::create(sheetOptions).release());
+    if (sheetParent == nullptr || sheet == nullptr) {
+      std::fprintf(stderr, "FAIL: sheet windows could not be created\n");
+      return 1;
+    }
+    int sheetResult = -1;
+    int sheetCompletions = 0;
+    if (!sheetParent->presentAsSheet(sheet, [&](int result) {
+          sheetResult = result;
+          ++sheetCompletions;
+        })) {
+      std::fprintf(stderr, "FAIL: presentAsSheet was rejected\n");
+      return 1;
+    }
+    if (!sheet->isSheet() || sheet->sheetParent() != sheetParent.get() ||
+        sheetParent->presentedSheet() != sheet.get()) {
+      std::fprintf(stderr, "FAIL: sheet ownership state is wrong\n");
+      return 1;
+    }
+    NSWindow* parentNative = (__bridge NSWindow*)sheetParent->nativeWindowHandle();
+    NSWindow* sheetNative = (__bridge NSWindow*)sheet->nativeWindowHandle();
+    if (parentNative == nil || sheetNative == nil || sheetNative.sheetParent != parentNative) {
+      std::fprintf(stderr, "FAIL: AppKit did not attach the sheet to its parent\n");
+      return 1;
+    }
+    for (int attempt = 0; attempt < 50 && sheetNative.sheetParent == nil; ++attempt) {
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    coral::ui::Window::Options nestedOptions;
+    nestedOptions.width = 220;
+    nestedOptions.height = 140;
+    nestedOptions.title = "Nested sheet";
+    std::shared_ptr<coral::ui::Window> nested(
+      coral::ui::Window::create(nestedOptions).release());
+    if (nested == nullptr) {
+      std::fprintf(stderr, "FAIL: nested sheet window could not be created\n");
+      return 1;
+    }
+    int nestedResult = -1;
+    int nestedCompletions = 0;
+    if (!sheet->presentAsSheet(nested, [&](int result) {
+          nestedResult = result;
+          ++nestedCompletions;
+        })) {
+      std::fprintf(stderr, "FAIL: nested presentAsSheet was rejected\n");
+      return 1;
+    }
+    NSWindow* nestedNative = (__bridge NSWindow*)nested->nativeWindowHandle();
+    if (nestedNative == nil || nestedNative.sheetParent != sheetNative) {
+      std::fprintf(stderr, "FAIL: AppKit did not attach the nested sheet\n");
+      return 1;
+    }
+    sheetParent->dismissSheet(static_cast<int>(coral::ui::SheetResult::Accepted));
+    for (int attempt = 0; attempt < 200 && (sheetCompletions == 0 || nestedCompletions == 0);
+         ++attempt) {
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    if (sheetCompletions != 1 || nestedCompletions != 1 ||
+        sheetResult != static_cast<int>(coral::ui::SheetResult::Accepted) ||
+        nestedResult != static_cast<int>(coral::ui::SheetResult::Cancelled) ||
+        sheet->isSheet() || nested->isSheet() || sheetParent->presentedSheet() != nullptr ||
+        sheet->presentedSheet() != nullptr) {
+      std::fprintf(stderr, "FAIL: native sheet completion did not run exactly once\n");
+      return 1;
+    }
+    sheetParent->requestClose();
+    sheet->requestClose();
 
     std::printf("native AX/IME/symbol/alert/lifecycle/spell smoke: roles, AXPress, IME commit, "
                 "%dx%d SF Symbol, native alerts, lifecycle, %zu spell issues, %zu suggestions, "
