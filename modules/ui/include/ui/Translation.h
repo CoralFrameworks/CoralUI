@@ -49,9 +49,9 @@ struct Locale {
   /**
    * The locale the operating system is set to.
    *
-   * Windows answers `GetUserDefaultLocaleName`; a POSIX system is read from `LC_ALL`, `LC_MESSAGES`
-   * or `LANG` (in that order). A machine that reports `C`/`POSIX` or nothing keeps `Locale{}`, which
-   * is English -- the catalogs' fallback.
+   * Windows answers `GetUserDefaultLocaleName`; macOS reads `NSLocale.preferredLanguages`; other
+   * POSIX systems read `LC_ALL`, `LC_MESSAGES` or `LANG` (in that order). A machine that reports
+   * `C`/`POSIX` or nothing keeps `Locale{}`, which is English -- the catalogs' fallback.
    */
   [[nodiscard]] static Locale system();
 };

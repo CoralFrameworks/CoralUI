@@ -275,6 +275,8 @@ class Window final : public Renderer {
     /** Optional accelerator, for example "Ctrl+S" or "F5". */
     std::string shortcut;
     std::vector<NativeMenuItem> children;
+    /** Optional image path for a native menu item; ignored by backends without menu icons. */
+    std::string iconPath;
   };
 
   /** One native titlebar accessory segment. */
@@ -536,11 +538,26 @@ class Window final : public Renderer {
   /** Updates the native title bar/task switcher name. No-op on a headless window. */
   void setTitle(std::string title);
   [[nodiscard]] const std::string& title() const noexcept;
+  /**
+   * macOS document proxy icon / represented file; empty clears it. Other platforms ignore it.
+   */
+  void setRepresentedFile(std::string path);
+  [[nodiscard]] const std::string& representedFile() const noexcept;
+  /**
+   * macOS document-edited dot in the close button; other platforms keep the state for the window.
+   */
+  void setDocumentEdited(bool edited);
+  [[nodiscard]] bool isDocumentEdited() const noexcept;
 
   /** Moves the native window's top-left to screen coordinates (@p x, @p y), in device pixels. */
   void setPosition(int x, int y);
 
-  /** Loads a native window icon from an image file; empty removes it. */
+  /**
+   * Loads a native window icon from an image file; empty removes it.
+   *
+   * macOS has no per-window icon: this maps to `NSApplication.applicationIconImage`, which is
+   * process-wide. Windows sets the window's own HICON; X11/Wayland currently ignore it.
+   */
   void setIcon(std::string_view path);
   /** Sets the native minimum client size; 0 disables that axis. Already-clamped by the platform. */
   void setMinimumSize(int width, int height);
@@ -733,6 +750,10 @@ class Window final : public Renderer {
   void restore();
   void minimize();
   [[nodiscard]] bool isMaximized() const noexcept;
+  /** True when the OS currently considers this the active/key window. */
+  [[nodiscard]] bool isActive() const noexcept;
+  /** Called when the native window becomes/resigns key; macOS currently reports this. */
+  void setActiveChangedHandler(std::function<void(bool)> handler);
   [[nodiscard]] bool isMinimized() const noexcept;
 
   /** Whole-window opacity in [0,1]; platforms without compositing keep the value but ignore it. */
@@ -793,6 +814,8 @@ class Window final : public Renderer {
   bool pointerDown(const PointerEvent& event);
   bool pointerUp(const PointerEvent& event);
   bool pointerMove(const PointerEvent& event);
+  /** Delivers a Force Touch pressure update to the hit layer chain. */
+  bool pointerPressure(const PointerEvent& event);
 
   /**
    * Routes every pointer event for @p pointerId to @p layer until it is released.

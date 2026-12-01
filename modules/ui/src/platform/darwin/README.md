@@ -9,7 +9,7 @@ the RHI as the native window, so frames go straight to the display.
 |---|---|---|
 | `WindowCocoa.mm` | `WindowPlatform` (create/show/hide/size, input dispatch, appearance) | Standard titled `NSWindow` + an unflipped `NSView` whose backing layer is a `CAMetalLayer`. The framework owns the frame loop, so the backend drains AppKit's queue from `pump()` and never calls `[NSApp run]`. |
 | `ClipboardCocoa.mm` | `ClipboardPlatform` | `NSPasteboard` with `text/plain`, `text/html`, `image/png` and file URLs; `changeCount` is the system change counter. |
-| `FileDialogCocoa.mm` | `FileDialogPlatform` | `NSOpenPanel`/`NSSavePanel` run modally; extensions from `FileDialogOptions::filters` map to `allowedFileTypes`. |
+| `FileDialogCocoa.mm` | `FileDialogPlatform` | `NSOpenPanel`/`NSSavePanel` as sheets when active, app-modal otherwise; `FileDialogOptions::filters` map to `allowedContentTypes` (UTType, macOS 11+) with an `allowedFileTypes` fallback. |
 
 ## Coordinates and scaling
 
@@ -64,8 +64,29 @@ content catches up. The content path is still optimized:
 `CORAL_UI_COCOA_DEBUG=1` prints each resize frame with its `resize`, `acquire`, `present` and renderer
 stage timings.
 
-## Not implemented yet
+## Implemented beyond the window
 
-IME (`NSTextInputClient`), accessibility (AXUIElement), drag and drop, and OpenGL presentation. The
-backend requires the Metal build of CoralGraphics; the default backend priority already selects
-Metal on macOS.
+`WindowCocoa.mm` also carries `NSTextInputClient` IME, the `CoralAXElement` accessibility tree,
+`NSDraggingDestination`/`NSDraggingSource` drag and drop, the native menu/Dock menu plus application
+lifecycle, and the AppKit toolbar/sidebar/titlebar/popover/native-view hosting paths. The service
+sources in this directory cover clipboard, file dialog, alert, spell check, font/colour/date panels,
+notifications, ScreenCaptureKit, security-scoped bookmarks, system image/font/locale/settings and
+keyboard input sources.
+
+## Remaining macOS gaps
+
+- `platform::WindowExtension` coverage is now complete: `CocoaWindowExtension`
+  (`include/ui/platform/cocoa/CocoaWindowExtension.h`) implements `Taskbar`, `NativeMenuBar`,
+  `NativeContextMenu`, `WindowCapture`, `CaptureExclusion`, `Backdrop`, `PowerEvents`,
+  `AccessibilityAnnouncement` and `TextServices`. The Dock has no thumbnail toolbar
+  (`Taskbar::setThumbnailButtons` is a no-op), NativeMenuBar is process-wide, and TextServices reports
+  the always-on `NSTextInputClient` bridge rather than a TSF-style opt-in service.
+- The crash-reporter minidump still has no macOS backend. Clipboard virtual files are materialized
+  into a private temporary directory; promised-file drag-out and receiving are implemented. `ShellIntegration`/`JumpList` are packaging-level on macOS (Info.plist document
+  types/URL schemes + CommandRegistry Dock menu; see `docs/macos-shell-integration.md`).
+  `TrayIcon` (NSStatusItem), `SingleInstance`
+  (file lock + distributed notification), `ProcessStats`, `Locale::system()`, `showColorDialog`,
+  RTF/custom-MIME clipboard and `Window::setIcon` are implemented. See
+  `docs/macOS-capability-plan.md` section 1.B for the current list.
+- OpenGL presentation is not wired; the backend requires the Metal build of CoralGraphics. The
+  default backend priority already selects Metal on macOS.

@@ -453,23 +453,34 @@ if (UNIX AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/linux/TrayIconLinux.cpp)
   target_sources(${TARGET} PRIVATE src/platform/linux/x11/TrayIconX11.cpp)
   target_sources(${TARGET} PRIVATE src/platform/linux/wayland/TrayIconWayland.cpp)
-elseif (NOT WIN32)
+elseif (NOT WIN32 AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/SingleInstanceFallback.cpp)
 endif ()
 if (WIN32)
   target_sources(${TARGET} PRIVATE src/platform/win32/ProcessStatsWin32.cpp)
 elseif (UNIX AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/linux/ProcessStatsLinux.cpp)
-else ()
+elseif (NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/ProcessStatsFallback.cpp)
 endif ()
-if (NOT WIN32 AND NOT (UNIX AND NOT APPLE))
+if (NOT WIN32 AND NOT (UNIX AND NOT APPLE) AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/TrayIconFallback.cpp)
 endif ()
 if (NOT WIN32)
   target_sources(${TARGET} PRIVATE src/platform/CrashReporterPosix.cpp)
+endif ()
+if (NOT WIN32 AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/SystemLocaleFallback.cpp)
   target_sources(${TARGET} PRIVATE src/ColorDialogFallback.cpp)
+endif ()
+# iOS has no Cocoa desktop services and is not covered by the Linux/Unix blocks above.
+if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_sources(${TARGET} PRIVATE
+      src/platform/ProcessStatsFallback.cpp
+      src/platform/SystemLocaleFallback.cpp
+      src/ColorDialogFallback.cpp
+      src/TrayIconFallback.cpp
+      src/SingleInstanceFallback.cpp)
 endif ()
 
 if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -527,7 +538,12 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/ScreenCaptureCocoa.mm
       src/platform/darwin/NotificationCocoa.mm
       src/platform/darwin/ColorPanelCocoa.mm
-      src/platform/darwin/DatePickerPanelCocoa.mm)
+      src/platform/darwin/DatePickerPanelCocoa.mm
+      src/platform/darwin/TrayIconCocoa.mm
+      src/platform/darwin/ColorDialogCocoa.mm
+      src/platform/darwin/SingleInstanceCocoa.mm
+      src/platform/darwin/ProcessStatsCocoa.cpp
+      src/platform/darwin/SystemLocaleCocoa.mm)
   set_source_files_properties(src/platform/darwin/WindowCocoa.mm
       src/platform/darwin/ClipboardCocoa.mm src/platform/darwin/FileDialogCocoa.mm
       src/platform/darwin/SystemImageCocoa.mm src/platform/darwin/NativeAlertCocoa.mm
@@ -541,6 +557,10 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/NotificationCocoa.mm
       src/platform/darwin/ColorPanelCocoa.mm
       src/platform/darwin/DatePickerPanelCocoa.mm
+      src/platform/darwin/TrayIconCocoa.mm
+      src/platform/darwin/ColorDialogCocoa.mm
+      src/platform/darwin/SingleInstanceCocoa.mm
+      src/platform/darwin/SystemLocaleCocoa.mm
 
       PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(${TARGET} PRIVATE $<BUILD_INTERFACE:${COCOA_FRAMEWORK}>

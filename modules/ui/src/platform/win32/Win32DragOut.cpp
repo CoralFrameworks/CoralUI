@@ -268,6 +268,8 @@ DragEffect dragEffectFromWin32(const unsigned long effect) {
 }
 
 DragEffect runWin32Drag(const DragPayload& payload, const DragEffect allowedEffects) {
+  // File promises are a macOS NSFilePromiseProvider feature; Win32 uses real paths/virtual files.
+  if (payload.hasPromisedFiles()) return DragEffect::None;
   auto* data = Win32DragDataObject::create(payload);
   if (data == nullptr) return DragEffect::None;
   auto* source = new Win32DropSource();

@@ -42,6 +42,12 @@ enum class DragEffect : uint8_t {
  */
 constexpr DragEffect kNoDragEffect = static_cast<DragEffect>(0);
 
+/** One in-memory file offered as a file promise (drag-out only). */
+struct PromisedFile {
+  std::string name;
+  std::string contents;
+};
+
 /** The data carried by one drag. One primary MIME type plus an optional secondary view. */
 class DragPayload {
  public:
@@ -53,6 +59,13 @@ class DragPayload {
   [[nodiscard]] static DragPayload files(std::vector<std::string> paths);
   /** An application-private type and its serialized data. */
   [[nodiscard]] static DragPayload custom(std::string mime, std::string data);
+  /**
+   * Files promised to the drop target, written only when the target accepts the drop.
+   *
+   * macOS uses `NSFilePromiseProvider`; a receiver asks for the bytes at drop time by file name.
+   * Other backends currently return `DragEffect::None` for this payload.
+   */
+  [[nodiscard]] static DragPayload promisedFiles(std::vector<PromisedFile> files);
 
   [[nodiscard]] const std::string& type() const noexcept {
     return mType;
@@ -62,6 +75,12 @@ class DragPayload {
   }
   [[nodiscard]] const std::vector<std::string>& paths() const noexcept {
     return mPaths;
+  }
+  [[nodiscard]] bool hasPromisedFiles() const noexcept {
+    return !mPromisedFiles.empty();
+  }
+  [[nodiscard]] const std::vector<PromisedFile>& promisedFiles() const noexcept {
+    return mPromisedFiles;
   }
   [[nodiscard]] bool empty() const noexcept {
     return mType.empty();
@@ -87,6 +106,7 @@ class DragPayload {
   std::string mType;
   std::string mData;
   std::vector<std::string> mPaths;
+  std::vector<PromisedFile> mPromisedFiles;
   std::string mSecondaryType;
   std::string mSecondaryData;
 };

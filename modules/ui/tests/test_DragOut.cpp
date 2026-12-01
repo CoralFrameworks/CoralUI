@@ -16,6 +16,10 @@
 
 #include <gtest/gtest.h>
 
+#include <ui/DragDrop.h>
+
+#include <string>
+
 #if defined(_WIN32)
 #include <ui/platform/win32/Win32DragOut.h>
 
@@ -125,3 +129,16 @@ TEST(UiDragOut, DragActionFollowsEscapeAndButtonState) {
     << "releasing both buttons drops";
 }
 #endif // _WIN32
+
+TEST(UiDragOut, PromisedFilesCarryNameAndContentsWithoutARealPath) {
+  auto payload = coral::ui::DragPayload::promisedFiles({
+    { "readme.txt", "hello promised" },
+    { "data.bin", std::string("\0\1", 2) },
+  });
+  EXPECT_TRUE(payload.hasPromisedFiles());
+  EXPECT_EQ(payload.type(), "application/x-coral-file-promise");
+  ASSERT_EQ(payload.promisedFiles().size(), 2u);
+  EXPECT_EQ(payload.promisedFiles()[0].name, "readme.txt");
+  EXPECT_EQ(payload.promisedFiles()[0].contents, "hello promised");
+  EXPECT_EQ(payload.promisedFiles()[1].contents, std::string("\0\1", 2));
+}

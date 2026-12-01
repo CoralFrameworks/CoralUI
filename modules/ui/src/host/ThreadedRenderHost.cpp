@@ -63,6 +63,8 @@ backend::NativeWindowSystem toNativeWindowSystem(const ThreadedRenderHost::Nativ
       return backend::NativeWindowSystem::X11;
     case ThreadedRenderHost::NativeWindowKind::Wayland:
       return backend::NativeWindowSystem::Wayland;
+    case ThreadedRenderHost::NativeWindowKind::Cocoa:
+      return backend::NativeWindowSystem::Metal;
     case ThreadedRenderHost::NativeWindowKind::Unknown:
     default:
       return backend::NativeWindowSystem::Unknown;

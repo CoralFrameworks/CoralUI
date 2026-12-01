@@ -316,6 +316,9 @@ class Server {
       case AccessibilityEvent::ChildrenRemoved:
         sendChildrenChanged(path, "remove");
         break;
+      case AccessibilityEvent::LiveRegionChanged:
+        sendPropertyChanged(path, "value", located.node->value);
+        break;
     }
   }
 

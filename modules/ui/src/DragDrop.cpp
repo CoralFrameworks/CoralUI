@@ -47,6 +47,13 @@ DragPayload DragPayload::custom(std::string mime, std::string data) {
   return payload;
 }
 
+DragPayload DragPayload::promisedFiles(std::vector<PromisedFile> files) {
+  DragPayload payload;
+  payload.mType = "application/x-coral-file-promise";
+  payload.mPromisedFiles = std::move(files);
+  return payload;
+}
+
 void DragPayload::setSecondary(std::string mime, std::string data) {
   mSecondaryType = std::move(mime);
   mSecondaryData = std::move(data);

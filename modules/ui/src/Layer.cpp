@@ -1664,6 +1664,11 @@ bool Layer::onPointerMove(const PointerEvent& event) {
   return false;
 }
 
+bool Layer::onPointerPressure(const PointerEvent& event) {
+  (void)event;
+  return false;
+}
+
 bool Layer::onPointerLeave() {
   return false;
 }
@@ -2030,6 +2035,14 @@ void Layer::setStyleName(std::string name) {
   if (mStyleName == name) return;
   mStyleName = std::move(name);
   setNeedsPaint();
+}
+
+void Layer::setAccessibleValue(std::string value) {
+  if (mAccessibleValue == value) return;
+  mAccessibleValue = std::move(value);
+  if (mAccessibleLiveRegion != AccessibilityLiveRegion::Off) {
+    notifyAccessibilityEvent(*this, AccessibilityEvent::LiveRegionChanged);
+  }
 }
 
 void Layer::setEnabled(const bool enabled) {

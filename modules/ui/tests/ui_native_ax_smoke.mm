@@ -42,8 +42,20 @@
 #include <ui/NumberFormat.h>
 #include <ui/SystemFonts.h>
 #include <ui/SystemSettings.h>
+#include <ui/ProcessStats.h>
+#include <ui/SingleInstance.h>
 #include <ui/TextInput.h>
+#include <ui/Translation.h>
+#include <ui/TrayIcon.h>
 #include <ui/Window.h>
+#include <ui/platform/AccessibilityAnnouncement.h>
+#include <ui/platform/Backdrop.h>
+#include <ui/platform/CaptureExclusion.h>
+#include <ui/platform/NativeMenuBar.h>
+#include <ui/platform/PowerEvents.h>
+#include <ui/platform/Taskbar.h>
+#include <ui/platform/TextServices.h>
+#include <ui/platform/WindowCapture.h>
 
 #include <cstdio>
 #include <memory>
@@ -141,7 +153,177 @@ int main() {
     window->renderFrame();
     window->pump();
 
+    // Platform extensions: the refactored capability interfaces must resolve to the Cocoa
+    // implementation, and the AppKit effects (menu bar, sharing type) must actually apply.
+    auto* taskbar = window->extension<coral::ui::platform::Taskbar>();
+    auto* menuBar = window->extension<coral::ui::platform::NativeMenuBar>();
+    auto* exclusion = window->extension<coral::ui::platform::CaptureExclusion>();
+    auto* backdrop = window->extension<coral::ui::platform::Backdrop>();
+    auto* power = window->extension<coral::ui::platform::PowerEvents>();
+    auto* announcement = window->extension<coral::ui::platform::AccessibilityAnnouncement>();
+    auto* textServices = window->extension<coral::ui::platform::TextServices>();
+    auto* capture = window->extension<coral::ui::platform::WindowCapture>();
+    if (taskbar == nullptr || menuBar == nullptr || exclusion == nullptr || backdrop == nullptr ||
+        power == nullptr || announcement == nullptr || textServices == nullptr ||
+        capture == nullptr) {
+      std::fprintf(stderr, "FAIL: CocoaWindowExtension does not expose every capability\n");
+      return 1;
+    }
+    if (!textServices->active()) {
+      std::fprintf(stderr, "FAIL: NSTextInputClient was not reported as the text-services bridge\n");
+      return 1;
+    }
+    taskbar->setProgress(coral::ui::Window::TaskbarProgressState::Normal, 0.5f);
+    taskbar->setProgress(coral::ui::Window::TaskbarProgressState::Indeterminate, 0.0f);
+    if ([NSApp dockTile].contentView == nil ||
+        ![[NSApp dockTile].contentView respondsToSelector:NSSelectorFromString(@"progress")]) {
+      std::fprintf(stderr, "FAIL: the Dock tile progress view was not installed\n");
+      return 1;
+    }
+    taskbar->setOverlayIcon("", "Syncing");
+    id dockView = [NSApp dockTile].contentView;
+    if (![dockView isAccessibilityElement] ||
+        ![[dockView accessibilityLabel] isEqualToString:@"Syncing"]) {
+      std::fprintf(stderr, "FAIL: Dock tile overlay description is not accessible\n");
+      return 1;
+    }
+    taskbar->clearOverlayIcon();
+    taskbar->clearProgress();
+    backdrop->setBackdrop(coral::ui::Window::Backdrop::None);
+    power->setHandler([](coral::ui::Window::PowerEvent) {});
+    announcement->announce("Coral platform extension smoke");
+    if (!exclusion->setExclusion(true) || !exclusion->exclusion()) {
+      std::fprintf(stderr, "FAIL: NSWindowSharingNone was not applied\n");
+      return 1;
+    }
+    if (!exclusion->setExclusion(false) || exclusion->exclusion()) {
+      std::fprintf(stderr, "FAIL: NSWindowSharingNone was not cleared\n");
+      return 1;
+    }
+    coral::ui::Window::NativeMenuItem testMenu;
+    testMenu.id = "com.coral.test.menu";
+    testMenu.title = "CoralTest";
+    coral::ui::Window::NativeMenuItem testEntry;
+    testEntry.id = "com.coral.test.entry";
+    testEntry.title = "Entry";
+    testEntry.shortcut = "Cmd+Shift+T";
+    NSString* iconPath = [NSTemporaryDirectory()
+      stringByAppendingPathComponent:@"coral-native-menu-icon.png"];
+    NSImage* iconImage = [NSImage imageWithSize:NSMakeSize(16.0, 16.0) flipped:NO
+      drawingHandler:^BOOL(NSRect rect) {
+        [[NSColor systemOrangeColor] setFill];
+        NSRectFill(rect);
+        return YES;
+      }];
+    NSBitmapImageRep* iconRep = iconImage != nil
+      ? [[NSBitmapImageRep alloc] initWithData:iconImage.TIFFRepresentation] : nil;
+    NSData* iconData = iconRep != nil
+      ? [iconRep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+    if (iconData == nil || ![iconData writeToFile:iconPath atomically:YES]) {
+      std::fprintf(stderr, "FAIL: could not create the native menu icon fixture\n");
+      return 1;
+    }
+    testEntry.iconPath = iconPath.UTF8String;
+    testMenu.children.push_back(testEntry);
+    coral::ui::Window::NativeMenuItem functionEntry;
+    functionEntry.id = "com.coral.test.function";
+    functionEntry.title = "Function";
+    functionEntry.shortcut = "F5";
+    testMenu.children.push_back(functionEntry);
+    coral::ui::Window::NativeMenuItem escapeEntry;
+    escapeEntry.id = "com.coral.test.escape";
+    escapeEntry.title = "Escape";
+    escapeEntry.shortcut = "Esc";
+    testMenu.children.push_back(escapeEntry);
+    coral::ui::Window::NativeMenuItem openEntry;
+    openEntry.id = "com.coral.test.open";
+    openEntry.title = "Open";
+    openEntry.shortcut = "CmdOrCtrl+O";
+    testMenu.children.push_back(openEntry);
+    coral::ui::Window::NativeMenuItem disabledEntry;
+    disabledEntry.id = "com.coral.test.disabled";
+    disabledEntry.title = "Disabled";
+    disabledEntry.enabled = false;
+    testMenu.children.push_back(disabledEntry);
+    bool menuTriggered = false;
+    menuBar->setMenuBar({ testMenu }, [&menuTriggered](std::string_view identifier) {
+      menuTriggered = identifier == "com.coral.test.entry";
+    });
+    NSMenuItem* installed = findMenuItem([NSApp mainMenu], @"CoralTest");
+    NSMenuItem* installedEntry = installed != nil ? findMenuItem(installed.submenu, @"Entry") : nil;
+    if (installedEntry == nil || installedEntry.keyEquivalent.length == 0 ||
+        (installedEntry.keyEquivalentModifierMask & NSEventModifierFlagCommand) == 0) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not install its menu/shortcut\n");
+      return 1;
+    }
+    if (installedEntry.image == nil) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not apply its item icon\n");
+      return 1;
+    }
+    NSMenuItem* installedFunction = findMenuItem(installed.submenu, @"Function");
+    unichar f5 = NSF5FunctionKey;
+    NSString* f5Key = [NSString stringWithCharacters:&f5 length:1];
+    if (installedFunction == nil || ![installedFunction.keyEquivalent isEqualToString:f5Key]) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not map the F5 shortcut\n");
+      return 1;
+    }
+    NSMenuItem* installedEscape = findMenuItem(installed.submenu, @"Escape");
+    if (installedEscape == nil || ![installedEscape.keyEquivalent isEqualToString:@"\e"]) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not map the Esc shortcut\n");
+      return 1;
+    }
+    NSMenuItem* installedOpen = findMenuItem(installed.submenu, @"Open");
+    if (installedOpen == nil || ![installedOpen.keyEquivalent isEqualToString:@"o"] ||
+        (installedOpen.keyEquivalentModifierMask & NSEventModifierFlagCommand) == 0) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not map CmdOrCtrl\n");
+      return 1;
+    }
+    NSMenuItem* installedDisabled = findMenuItem(installed.submenu, @"Disabled");
+    if (installedDisabled == nil || installedDisabled.enabled) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not preserve the disabled item\n");
+      return 1;
+    }
+    [(id)installedEntry.target performSelector:installedEntry.action withObject:installedEntry];
+    if (!menuTriggered) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar item action did not reach its handler\n");
+      return 1;
+    }
+    menuBar->clearMenuBar();
+    [[NSFileManager defaultManager] removeItemAtPath:iconPath error:nil];
+    if (findMenuItem([NSApp mainMenu], @"CoralTest") != nil) {
+      std::fprintf(stderr, "FAIL: NativeMenuBar did not remove its top-level menu\n");
+      return 1;
+    }
+
     NSWindow* native = [NSApp windows].firstObject;
+    window->setRepresentedFile("/tmp/CoralSmoke.txt");
+    if (native == nil || ![native.representedURL.path isEqualToString:@"/tmp/CoralSmoke.txt"]) {
+      std::fprintf(stderr, "FAIL: represented file was not applied\n");
+      return 1;
+    }
+    window->setRepresentedFile("");
+    window->setDocumentEdited(true);
+    if (!native.documentEdited) {
+      std::fprintf(stderr, "FAIL: document-edited state was not applied\n");
+      return 1;
+    }
+    window->setDocumentEdited(false);
+    if (native.documentEdited) {
+      std::fprintf(stderr, "FAIL: document-edited state was not cleared\n");
+      return 1;
+    }
+    bool becameActive = false;
+    bool resignedActive = false;
+    window->setActiveChangedHandler([&](bool active) {
+      if (active) becameActive = true;
+      else resignedActive = true;
+    });
+    [native.delegate windowDidResignKey:nil];
+    [native.delegate windowDidBecomeKey:nil];
+    if (!becameActive || !resignedActive) {
+      std::fprintf(stderr, "FAIL: active-changed handler did not receive key transitions\n");
+      return 1;
+    }
     NSView* view = findCoralContentView(native.contentView);
     if (view == nil) {
       std::fprintf(stderr, "FAIL: could not find the CoralUI content view\n");
@@ -465,6 +647,10 @@ int main() {
     id axGrid = findElementByLabel(view, "Grid");
     if (axButton == nil || axInput == nil || axGrid == nil) {
       std::fprintf(stderr, "FAIL: accessibility tree did not expose the button/input\n");
+      return 1;
+    }
+    if (findElementByLabel(view, "Press me") != axButton) {
+      std::fprintf(stderr, "FAIL: accessibility element identity was not stable\n");
       return 1;
     }
     if ([axGrid accessibilityRowCount] != 2 || [axGrid accessibilityColumnCount] != 2 ||
@@ -798,6 +984,82 @@ int main() {
     if (!lifecycleOk) {
       std::fprintf(stderr, "FAIL: lifecycle callbacks opened=%zu reopened=%d terminate=%ld\n",
         opened.size(), reopened ? 1 : 0, static_cast<long>(windowVeto));
+      return 1;
+    }
+
+    // Native platform services: process counters, the NSLocale-backed system locale, the status-bar
+    // tray icon, and the single-instance activation protocol.
+    const coral::ui::ProcessStatistics processStats = coral::ui::processStatistics();
+    if (processStats.workingSetBytes == 0 || processStats.handles == 0) {
+      std::fprintf(stderr, "FAIL: process statistics are empty\n");
+      return 1;
+    }
+    const coral::ui::Locale systemLocale = coral::ui::Locale::system();
+    if (systemLocale.language.empty()) {
+      std::fprintf(stderr, "FAIL: Locale::system() did not resolve an NSLocale language\n");
+      return 1;
+    }
+    auto tray = coral::ui::TrayIcon::create("", "Coral tray test");
+    if (tray == nullptr || !tray->setTooltip("Coral tray tooltip")) {
+      std::fprintf(stderr, "FAIL: the NSStatusItem tray icon could not be created\n");
+      return 1;
+    }
+    std::vector<coral::ui::TrayMenuItem> trayItems;
+    trayItems.push_back(coral::ui::TrayMenuItem{ 1, "Open", false, true, false });
+    trayItems.push_back(coral::ui::TrayMenuItem{ 0, "", true, true, false });
+    trayItems.push_back(coral::ui::TrayMenuItem{ 2, "Quit", false, true, false });
+    if (!tray->setMenu(std::move(trayItems), [](uint32_t) {})) {
+      std::fprintf(stderr, "FAIL: the NSStatusItem menu was not installed\n");
+      return 1;
+    }
+    tray->setClickHandler([] {});
+    tray->setVisible(false);
+    tray->setVisible(true);
+
+    std::vector<std::string> instanceOpened;
+    int instanceReopened = 0;
+    coral::ui::setOpenFilesHandler([&instanceOpened](std::vector<std::string> paths) {
+      instanceOpened = std::move(paths);
+    });
+    coral::ui::setReopenHandler([&instanceReopened] { ++instanceReopened; });
+    auto primary = coral::ui::SingleInstance::acquire("coral-native-smoke");
+    auto secondary = coral::ui::SingleInstance::acquire("coral-native-smoke");
+    if (primary == nullptr || secondary == nullptr || !primary->isPrimary() ||
+        secondary->isPrimary()) {
+      coral::ui::setOpenFilesHandler({});
+      coral::ui::setReopenHandler({});
+      std::fprintf(stderr, "FAIL: single-instance lock did not split primary/secondary\n");
+      return 1;
+    }
+    if (!secondary->activate({ "/tmp/coral-single-instance.txt" })) {
+      std::fprintf(stderr, "FAIL: secondary activation could not be posted\n");
+      return 1;
+    }
+    for (int attempt = 0; attempt < 200 && instanceOpened.empty(); ++attempt) {
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    if (instanceOpened.size() != 1 || instanceOpened.front() !=
+        "/tmp/coral-single-instance.txt") {
+      coral::ui::setOpenFilesHandler({});
+      coral::ui::setReopenHandler({});
+      std::fprintf(stderr, "FAIL: single-instance open-file forwarding was not delivered\n");
+      return 1;
+    }
+    if (!secondary->activate({})) {
+      std::fprintf(stderr, "FAIL: secondary reopen activation could not be posted\n");
+      return 1;
+    }
+    for (int attempt = 0; attempt < 200 && instanceReopened == 0; ++attempt) {
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    const bool instanceOk = instanceReopened > 0;
+    secondary.reset();
+    primary.reset();
+    coral::ui::setOpenFilesHandler({});
+    coral::ui::setReopenHandler({});
+    tray.reset();
+    if (!instanceOk) {
+      std::fprintf(stderr, "FAIL: single-instance reopen/tray callback state is wrong\n");
       return 1;
     }
 

@@ -87,6 +87,9 @@
 #include "gallery_sections.h"
 
 #include <ui/Window.h>
+#include <ui/TrayIcon.h>
+#include <ui/platform/NativeMenuBar.h>
+#include <ui/platform/Taskbar.h>
 
 #include <graphics/Data.h>
 #include <graphics/Font.h>
@@ -200,6 +203,7 @@ int main(int argc, char** argv) {
   std::string colorSpaceName = "srgb";
   bool bookmarkSmoke = false;
   bool bookmarkPanel = false;
+  bool platformServices = false;
   int gallerySection = 0;
   std::string galleryControl;
   float clickX = -1.0f;
@@ -241,6 +245,8 @@ int main(int argc, char** argv) {
       bookmarkSmoke = true;
     } else if (argument == "--bookmark-panel") {
       bookmarkPanel = true;
+    } else if (argument == "--platform-services") {
+      platformServices = true;
     } else if (argument == "--full-size") {
       fullSizeContentView = true;
     } else if (argument == "--render-host") {
@@ -270,7 +276,8 @@ int main(int argc, char** argv) {
       std::printf("usage: ui_demo [--headless] [--frames N] [--out FILE] [--width W] [--height H] "
         "[--platform auto|cocoa|x11|wayland] [--render-host same-thread|render-thread] "
         "[--scale S] [--theme dark|light] [--color-space srgb|p3|linear-p3|hdr10] "
-        "[--focus-input] [--toolbar] [--native-disabled] [--ime-demo] [--acceptance] [--full-size] [--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
+        "[--focus-input] [--toolbar] [--native-disabled] [--ime-demo] [--acceptance] [--full-size] "
+        "[--platform-services] [--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
       return 0;
     }
   }
@@ -358,6 +365,35 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "the UI window could not be created: %s\n",
       Window::lastCreationError().c_str());
     return 1;
+  }
+
+  std::unique_ptr<TrayIcon> trayIcon;
+  if (platformServices) {
+    trayIcon = TrayIcon::create("", "CoralUI platform services acceptance");
+    if (trayIcon != nullptr) {
+      std::vector<TrayMenuItem> items{
+        TrayMenuItem{ 1, "Open", false, true, false },
+        TrayMenuItem{ 0, "", true, true, false },
+        TrayMenuItem{ 2, "Quit", false, true, false },
+      };
+      trayIcon->setMenu(std::move(items), [raw = window.get()](uint32_t id) {
+        if (id == 2) raw->requestClose();
+      });
+    }
+    if (auto* taskbar = window->extension<platform::Taskbar>()) {
+      taskbar->setProgress(Window::TaskbarProgressState::Normal, 0.4f);
+    }
+    if (auto* menuBar = window->extension<platform::NativeMenuBar>()) {
+      Window::NativeMenuItem acceptance;
+      acceptance.id = "coral.acceptance";
+      acceptance.title = "Acceptance";
+      Window::NativeMenuItem reload;
+      reload.id = "coral.acceptance.reload";
+      reload.title = "Reload gallery";
+      reload.shortcut = "Cmd+Shift+R";
+      acceptance.children.push_back(reload);
+      menuBar->setMenuBar({ acceptance }, [](std::string_view) {});
+    }
   }
 
   // Keep --width/--height in logical units on every platform. Win32 and X11 interpret

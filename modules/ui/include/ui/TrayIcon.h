@@ -33,6 +33,8 @@ struct TrayMenuItem {
   bool separator = false;
   bool enabled = true;
   bool checked = false;
+  /** Optional image path for the menu item; ignored by backends without native menu icons. */
+  std::string iconPath;
 };
 
 /**
@@ -41,7 +43,9 @@ struct TrayMenuItem {
  * Windows creates one hidden message window and owns the NOTIFYICONDATA entry, HICON and HMENU for
  * the tray icon's lifetime. Linux uses X11 XEmbed when a tray owner is available and falls back to
  * the StatusNotifierItem D-Bus protocol on Wayland; it returns null when neither host is running.
- * macOS has no equivalent until its status-item backend is connected.
+ * macOS owns an `NSStatusItem` in the menu bar; a click invokes the click handler and, when a menu
+ * is set, also pops that menu (so both callbacks remain usable). The tooltip is also the status
+ * button's accessibility label, and menu items may carry an optional icon path.
  */
 class TrayIcon final {
  public:

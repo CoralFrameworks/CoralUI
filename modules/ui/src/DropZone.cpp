@@ -70,7 +70,9 @@ void DropZone::drawSelf(RenderContext& context) {
 }
 
 DragEffect DropZone::onDragEnter(const DragEvent& event) {
-  const bool accepts = !event.payload.paths().empty() || event.payload.hasType("text/plain");
+  const bool accepts = !event.payload.paths().empty() ||
+    event.payload.hasType("text/plain") || event.payload.hasPromisedFiles() ||
+    event.payload.hasType("application/x-coral-file-promise");
   mHovered = accepts;
   setNeedsPaint();
   return accepts ? DragEffect::Copy : DragEffect::None;

@@ -932,6 +932,7 @@ class WaylandPlatform final : public WindowPlatform {
    */
   DragEffect beginDragOut(const DragPayload& payload, const DragEffect allowed) override {
     if (allowed != DragEffect::Copy) return kNoDragEffect;
+    if (payload.hasPromisedFiles()) return kNoDragEffect;
     if (mDataDevice == nullptr || mDataDeviceManager == nullptr || mWlSurface == nullptr ||
         mPointerButtonSerial == 0) {
       return kNoDragEffect;

@@ -30,6 +30,7 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,6 +70,15 @@ std::vector<std::string> uriListLines(const std::string& list) {
 
 class CocoaClipboard final : public Clipboard {
  public:
+  ~CocoaClipboard() override {
+    for (const std::string& directory: mVirtualDirectories) {
+      NSString* path = [NSString stringWithUTF8String:directory.c_str()];
+      if (path != nil) {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+      }
+    }
+  }
+
   [[nodiscard]] std::string get(const std::string& mime) const override {
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
     if (mime == "text/plain") {
@@ -81,53 +91,124 @@ class CocoaClipboard final : public Clipboard {
       return readFiles(pasteboard);
     }
     if (mime == "image/png") {
-      NSData* data = [pasteboard dataForType:NSPasteboardTypePNG];
-      if (data == nil) return {};
-      return std::string(static_cast<const char*>(data.bytes), data.length);
+      return dataString([pasteboard dataForType:NSPasteboardTypePNG]);
     }
+    if (mime == "text/rtf") {
+      return dataString([pasteboard dataForType:NSPasteboardTypeRTF]);
+    }
+    // Unknown MIME types are stored under their own pasteboard type name, mirroring the Win32
+    // backend's registered clipboard format. This keeps application-private MIME transfers intact.
+    if (!mime.empty()) return dataString([pasteboard dataForType:toNSString(mime)]);
     return {};
   }
 
   bool set(const std::string& mime, std::string data) override {
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
-    if (mime == "text/plain") {
+    return writeFormat(pasteboard, mime, data, true);
+  }
+
+  bool setVirtualFiles(std::vector<VirtualFile> files) override {
+    if (files.empty()) return false;
+    @autoreleasepool {
+      NSString* directory = [NSTemporaryDirectory()
+        stringByAppendingPathComponent:[NSString stringWithFormat:@"CoralUI-clipboard-%@",
+          [NSUUID UUID].UUIDString]];
+      NSError* directoryError = nil;
+      if (![[NSFileManager defaultManager] createDirectoryAtPath:directory
+                                    withIntermediateDirectories:YES
+                                                     attributes:nil
+                                                          error:&directoryError]) {
+        return false;
+      }
+      NSMutableArray<NSURL*>* urls = [NSMutableArray arrayWithCapacity:files.size()];
+      for (const VirtualFile& file: files) {
+        NSString* rawName = [NSString stringWithUTF8String:file.name.c_str()];
+        NSString* name = rawName.lastPathComponent;
+        if (name.length == 0 || [name isEqualToString:@"."] || [name isEqualToString:@".."]) {
+          name = @"file";
+        }
+        NSString* path = [directory stringByAppendingPathComponent:name];
+        NSData* contents = [NSData dataWithBytes:file.contents.data()
+                                          length:file.contents.size()];
+        NSError* writeError = nil;
+        if (![contents writeToURL:[NSURL fileURLWithPath:path]
+                         options:NSDataWritingAtomic
+                           error:&writeError]) {
+          [[NSFileManager defaultManager] removeItemAtPath:directory error:nil];
+          return false;
+        }
+        [urls addObject:[NSURL fileURLWithPath:path]];
+      }
+      NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
       [pasteboard clearContents];
-      return [pasteboard setString:toNSString(data) forType:NSPasteboardTypeString];
+      if (![pasteboard writeObjects:urls] || urls.count == 0) {
+        [[NSFileManager defaultManager] removeItemAtPath:directory error:nil];
+        return false;
+      }
+      const char* utf8 = directory.UTF8String;
+      if (utf8 != nullptr) mVirtualDirectories.emplace_back(utf8);
+      return true;
     }
-    if (mime == "text/html") {
-      [pasteboard clearContents];
-      return [pasteboard setString:toNSString(data) forType:NSPasteboardTypeHTML];
+  }
+
+  bool setFormats(const std::vector<Format>& formats) override {
+    if (formats.empty()) return false;
+    NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    [pasteboard clearContents];
+    bool written = true;
+    for (const Format& format: formats) {
+      if (!writeFormat(pasteboard, format.mime, format.data, false)) written = false;
     }
-    if (mime == "text/uri-list") {
-      return writeFiles(pasteboard, data);
-    }
-    if (mime == "image/png") {
-      [pasteboard clearContents];
-      NSData* bytes = [NSData dataWithBytes:data.data() length:data.size()];
-      return [pasteboard setData:bytes forType:NSPasteboardTypePNG];
-    }
-    return false;
+    return written;
   }
 
   [[nodiscard]] std::vector<std::string> formats() const override {
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
     std::vector<std::string> result;
-    if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeString ]] != nil) {
-      result.emplace_back("text/plain");
+    for (NSString* type in pasteboard.types) {
+      if ([type isEqualToString:NSPasteboardTypeString]) {
+        result.emplace_back("text/plain");
+      } else if ([type isEqualToString:NSPasteboardTypeHTML]) {
+        result.emplace_back("text/html");
+      } else if ([type isEqualToString:NSPasteboardTypeFileURL] ||
+                 [type isEqualToString:NSPasteboardTypeURL]) {
+        result.emplace_back("text/uri-list");
+      } else if ([type isEqualToString:NSPasteboardTypePNG]) {
+        result.emplace_back("image/png");
+      } else if ([type isEqualToString:NSPasteboardTypeRTF]) {
+        result.emplace_back("text/rtf");
+      } else if ([type containsString:@"/"]) {
+        result.emplace_back(fromNSString(type));
+      }
     }
-    if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeHTML ]] != nil) {
-      result.emplace_back("text/html");
-    }
-    if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeFileURL ]] != nil) {
-      result.emplace_back("text/uri-list");
-    }
-    if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypePNG ]] != nil) {
-      result.emplace_back("image/png");
-    }
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
     return result;
   }
 
  private:
+  static std::string dataString(NSData* data) {
+    if (data == nil || data.length == 0) return {};
+    return std::string(static_cast<const char*>(data.bytes), data.length);
+  }
+
+  static bool writeFormat(NSPasteboard* pasteboard, const std::string& mime,
+      const std::string& data, const bool clear) {
+    if (mime == "text/uri-list") return writeFiles(pasteboard, data, clear);
+    if (clear) [pasteboard clearContents];
+    if (mime == "text/plain") {
+      return [pasteboard setString:toNSString(data) forType:NSPasteboardTypeString];
+    }
+    if (mime == "text/html") {
+      return [pasteboard setString:toNSString(data) forType:NSPasteboardTypeHTML];
+    }
+    NSData* bytes = [NSData dataWithBytes:data.data() length:data.size()];
+    if (mime == "image/png") return [pasteboard setData:bytes forType:NSPasteboardTypePNG];
+    if (mime == "text/rtf") return [pasteboard setData:bytes forType:NSPasteboardTypeRTF];
+    if (mime.empty()) return false;
+    return [pasteboard setData:bytes forType:toNSString(mime)];
+  }
+
   static std::string readFiles(NSPasteboard* pasteboard) {
     NSArray<NSURL*>* urls = [pasteboard readObjectsForClasses:@[ [NSURL class] ]
                                                        options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
@@ -141,7 +222,9 @@ class CocoaClipboard final : public Clipboard {
     return list;
   }
 
-  static bool writeFiles(NSPasteboard* pasteboard, const std::string& list) {
+  std::vector<std::string> mVirtualDirectories;
+
+  static bool writeFiles(NSPasteboard* pasteboard, const std::string& list, const bool clear) {
     NSMutableArray<NSURL*>* urls = [NSMutableArray array];
     for (const std::string& line: uriListLines(list)) {
       NSString* text = toNSString(line);
@@ -151,7 +234,7 @@ class CocoaClipboard final : public Clipboard {
       if (url != nil) [urls addObject:url];
     }
     if (urls.count == 0) return false;
-    [pasteboard clearContents];
+    if (clear) [pasteboard clearContents];
     return [pasteboard writeObjects:urls];
   }
 };

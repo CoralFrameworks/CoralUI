@@ -103,7 +103,19 @@ class TextInput final : public Layer {
    * and set `spellIssues` through the app, which this convenience API does not model yet.
    */
   void setSpellCheckEnabled(bool enabled);
-  /** Enables the optional space-triggered autocorrect replacement. Defaults to off. */
+  /**
+   * Language used by spell check/autocorrect, for example "en-US"; empty asks the platform for its
+   * current language.
+   */
+  void setSpellCheckLanguage(std::string language);
+  [[nodiscard]] const std::string& spellCheckLanguage() const noexcept {
+    return mSpellLanguage;
+  }
+  /**
+   * Enables the optional space-triggered autocorrect replacement. Defaults to off.
+   *
+   * The replacement and the trailing space are one undo step.
+   */
   void setAutocorrectEnabled(bool enabled) {
     mAutocorrectEnabled = enabled;
   }
@@ -297,7 +309,10 @@ class TextInput final : public Layer {
   bool mSystemFallback = false;
   LineBreakPolicy mPolicy;
   bool mSpellCheckEnabled = false;
+  std::string mSpellLanguage;
   bool mAutocorrectEnabled = false;
+  /** Groups the autocorrect replacement and the trailing space into one undo snapshot. */
+  bool mSuppressUndo = false;
   std::vector<SpellIssue> mSpellIssues;
   bool mPolicyExplicit = false;
   Color mBackground = Color::MakeRGBA8(24, 26, 32, 255);

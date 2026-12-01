@@ -162,8 +162,10 @@ const GoldenScene kScenes[] = {
   { "window_scene_dpi2.png", 64, 64, 2.0f, buildDpi },
   { "dsl_panel.png", 64, 64, 1.0f, buildDslPanel },
   { "dsl_panel_dpi15.png", 64, 64, 1.5f, buildDslPanel },
+  { "dsl_panel_dpi2.png", 64, 64, 2.0f, buildDslPanel },
   { "dsl_page.png", 240, 160, 1.0f, buildDslPage },
   { "dsl_page_dpi15.png", 240, 160, 1.5f, buildDslPage },
+  { "dsl_page_dpi2.png", 240, 160, 2.0f, buildDslPage },
 };
 
 graphics::Bitmap renderScene(const GoldenScene& scene) {

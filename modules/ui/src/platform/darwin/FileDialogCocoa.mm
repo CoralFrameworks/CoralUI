@@ -24,6 +24,8 @@
 
 #include "../../FileDialogPlatform.h"
 
+#include <ui/Window.h>
+
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -96,6 +98,9 @@ FileDialogResult showPlatformFileDialog(const FileDialogKind kind,
       // AppKit panels are main-thread objects; refusing is better than a crash from a worker.
       return result;
     }
+    // A launch-time panel has no key window yet; without activation it can run modally behind the
+    // previously active app, which looks like a hang to the user.
+    [NSApp activateIgnoringOtherApps:YES];
 
     NSSavePanel* panel = nil;
     NSOpenPanel* openPanel = nil;
@@ -121,13 +126,21 @@ FileDialogResult showPlatformFileDialog(const FileDialogKind kind,
     if (!options.defaultPath.empty()) applyDefaultPath(panel, options.defaultPath);
     applyFilters(panel, options);
 
+    // Create the panel before activating: an app without any window cannot become active, and the
+    // panel would then run modally behind the previously active application.
+    [NSApp activateIgnoringOtherApps:YES];
+    [panel makeKeyAndOrderFront:nil];
+
     // If the caller named a parent and that window is the active one, run the panel as a sheet:
     // the dialog stays attached to its window like every other macOS document panel. The public
     // API is synchronous, so this waits for the completion handler on the main run loop; a detached
     // app-modal panel remains the fallback for a hidden/inactive parent.
     NSWindow* parent = nil;
     if (options.parent != nullptr && NSApp.isActive) {
-      parent = [NSApp keyWindow] != nil ? [NSApp keyWindow] : [NSApp mainWindow];
+      parent = (__bridge NSWindow*)options.parent->nativeWindowHandle();
+      if (parent == nil || !parent.isVisible) {
+        parent = [NSApp keyWindow] != nil ? [NSApp keyWindow] : [NSApp mainWindow];
+      }
       if (parent != nil && !parent.isVisible) parent = nil;
     }
     NSModalResponse response = NSModalResponseCancel;

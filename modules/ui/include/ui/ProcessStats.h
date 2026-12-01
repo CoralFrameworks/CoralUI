@@ -33,7 +33,7 @@ struct ProcessStatistics {
   uint64_t workingSetBytes = 0;
   /** Committed private bytes, which grow with leaks even when pages are paged out. */
   uint64_t privateBytes = 0;
-  /** Open kernel handles (Windows) / file descriptors (Linux). */
+  /** Open kernel handles (Windows) / file descriptors (Linux and macOS). */
   uint32_t handles = 0;
 };
 

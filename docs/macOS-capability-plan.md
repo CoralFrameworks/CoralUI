@@ -15,38 +15,178 @@ section 时闪到错误位置。
 上面的 headless 截图由 `examples/ui/ui_demo.cpp` + `gallery_sections.cpp`（分区 gallery 主界面）生成，
 覆盖新增的跨平台控件。
 
-分支：`feature/macos-gui-capabilities`
+分支：`feature/macos-gui-capabilities`（历史）；当前主干已合入平台能力扩展重构 `e0f6b1e`、macOS 构建修复
+`cf9381e`、声明式 DSL 稳定核心 `1afb370`。
 
-基线提交：`1a6a656 Add a Cocoa window backend for macOS`
+基线提交：`1a6a656 Add a Cocoa window backend for macOS`；本文档按 2026-12-01 的 `HEAD`（`576de6c`）
+重新核对。
 
-当前推进到 2026-11-24（最新提交见 `git log`；功能提交包括 `50c99cd` / `c6e415b`）。
-
-本文档记录 CoralUI 在 macOS 上距离“通用桌面 GUI 框架”的差距、分阶段任务、开发进度和遇到的问题。每完成一项，更新对应复选框和“进度记录”。
+本文档记录 CoralUI 在 macOS 上距离“通用桌面 GUI 框架”的差距、分阶段任务、开发进度和遇到的问题。每完成一项，更新对应复选框和“进度记录”。**2026-12-01 的审计把 `Window::extension<T>()` 平台能力扩展纳入主模型，单列 macOS 需补齐的接口，并给出声明式 DSL 的 macOS 适配结论；平台扩展的 9 个接口已在本轮补齐。**
 
 ## 1. 当前基线
 
-已经可用的能力：
+已经可用的能力（2026-12-01 按代码核对）：
 
 - 标准 `NSWindow`（系统标题栏、交通灯、窗口拖拽、边缘 resize、zoom、fullscreen、Spaces）；
 - `CAMetalLayer` 内容视图，Metal 渲染，Retina 2x；
-- same-thread / render-thread 渲染宿主，snapshot；
-- 鼠标、右键、中键、滚轮/触控板、基础键盘事件；
-- live resize 全分辨率、自适应内容帧节流、系统窗口边框原生平滑；
-- `NSPasteboard` 剪贴板（文本/HTML/PNG/文件 URL）；
-- `NSOpenPanel` / `NSSavePanel`；
-- 系统深浅色、高对比度、reduce motion 查询；
-- 系统字体目录发现；
-- headless/raster、`ui_native_smoke`、`test_ui`、examples checks。
+- same-thread / render-thread 渲染宿主，snapshot（Cocoa 的 render-thread 原生窗口路径尚无自动化测试，见 1.B D）；
+- 鼠标、右键、中键、滚轮/触控板、键盘，滚动 phase/momentum，magnify/rotate/swipe；
+- live resize 全分辨率、自适应内容帧节流、occlusion 暂停、CADisplayLink vblank；
+- `NSPasteboard`（text/html/png/file URL）、`NSOpenPanel`/`NSSavePanel`、`NSAlert`、`NSFontPanel`、`NSColorPanel`、`NSDatePicker`；
+- `NSTextInputClient` IME、`NSAccessibility` 树（文本/表格/hit test/focused 通知）、原生菜单与 Dock menu、open/reopen/quit 生命周期；
+- 外部拖入 + 文本/文件 URL 拖出；
+- 原生 toolbar / sidebar（outline、编辑、拖拽、context menu）/ titlebar accessory / `NSPopover` / `NativeViewLayer`；
+- 系统深浅色、高对比度、reduce motion、accent、locale/24h/firstWeekday、输入源、spell check、SF Symbols、CoreText 系统字体、字体面板、Share Sheet、打印/PDF、ScreenCaptureKit、UserNotifications；
+- retained/damage、frame-plan/boundary submission、Display P3 / EDR / HDR10 请求与统计；
+- `.app` bundle、签名/公证/sandbox/universal 脚本；
+- `platform::NativeContextMenu`、`platform::WindowCapture` 两个 macOS 扩展能力（`CocoaWindowExtension`）；
+- 声明式 `Element`/`Reconciler`/`ElementHost` 与 `dsl::` 稳定核心；DSL gallery 在 macOS CI 中构建。
 
-明确的产品化短板：macOS 后端目前是“原生窗口 + 自绘内容运行时”，还不是完整的 AppKit 级通用 GUI 框架。
+明确的产品化短板仍然成立：macOS 后端是“原生窗口 + 自绘内容运行时”，不是 AppKit 控件级框架；平台服务通过
+portable API、`Window::extension<T>()` 和 `NativeViewLayer` 三条路径提供。
 
-### 当前状态（2026-11-24）
+### 当前状态（2026-12-01）
 
-- **代码/测试**：`test_ui`、`test_ui_shared_device`、`ui_native_smoke`、`ui_native_ax_smoke`、examples 全部通过。
+- **代码/测试**：`test_ui`、`test_ui_shared_device`、`ui_native_smoke`、`ui_native_ax_smoke`、examples 是当前 macOS CI 的门禁；`UiPlatform.CocoaExtensionExposesTheMacOSCapabilities` 和 `ui_native_ax_smoke` 现在覆盖 macOS 扩展的运行时路径。
+- **平台能力扩展**：`e0f6b1e` 引入 `include/ui/platform/` 与 `Window::extension<T>()`；Windows 扩展覆盖 9 个接口，Linux 覆盖 3 个，macOS 现已覆盖全部 9 个（`Taskbar`、`NativeMenuBar`、`NativeContextMenu`、`WindowCapture`、`CaptureExclusion`、`Backdrop`、`PowerEvents`、`AccessibilityAnnouncement`、`TextServices`）。
+- **Portable 服务**：`TrayIcon`、`SingleInstance`、`ProcessStats`、`Locale::system()`、`showColorDialog`、Clipboard RTF/自定义 MIME、`Window::setIcon` 已补；Cocoa render-thread 原生窗口已验证。
 - **已补齐**：原生菜单/Dock menu、locale、autocorrect、Sidebar outline/edit/drag/context menu、frame-plan 默认、背景材质、focus ring、accent 注入、CoreText 系统字体、字体面板、Share Sheet、打印（含 PDF）、ScreenCaptureKit 截图、UNUserNotificationCenter 授权/投递、SF Symbol tinting。
 - **已真实验收**：窗口截图（材质 + focus ring）、字体选择回调、PDF 生成、Share Sheet 打开、字体面板打开/关闭。
 - **仍需人工**：打印面板 Print/Cancel、通知授权弹窗与通知中心投递、Share Sheet 最终服务选择、VoiceOver/IME/Finder 拖放。
 - **上游依赖**：CoralGraphics `main` 已合入 P3/EDR/PQ、CADisplayLink 和字体 variations/features；CoralUI 已接入请求和 UI API，真实 EDR/PQ 硬件验收仍待补。
+
+### 1.A 平台能力扩展矩阵（当前代码）
+
+`Window::extension<T>()` 返回当前后端扩展对象的动态类型视图；返回 `nullptr` 是“该平台没有这个能力”的
+答案，不是错误（见 `docs/platform-extensions.md`）。macOS 由 `CocoaWindowExtension`
+（`include/ui/platform/cocoa/CocoaWindowExtension.h`）提供。
+
+| 接口 | Windows | Linux | macOS 当前 | macOS 实现 / 说明 |
+|---|---|---|---|---|
+| `platform::Taskbar` | 是 | 否 | **是** | `NSDockTile` 自绘进度条 + overlay 图标；Dock 没有缩略图按钮，`setThumbnailButtons` 为 no-op |
+| `platform::NativeMenuBar` | 是 | 否 | **是** | `NativeMenuItem` 合并进 `NSApp.mainMenu`；标准 App/File/Edit/View/Window 按标题合并，新标题插到 Window 之前 |
+| `platform::NativeContextMenu` | 是 | 否 | **是** | `showNativeContextMenu` → `NSMenu`（含子菜单、check、separator、快捷键） |
+| `platform::WindowCapture` | 是 | 是 | **是** | ScreenCaptureKit；自身窗口和 `capture(const Window&, Bitmap*)` 目标窗口都可用 |
+| `platform::CaptureExclusion` | 是 | 否 | **是** | `NSWindowSharingNone` / `NSWindowSharingReadOnly` 双向读写 |
+| `platform::Backdrop` | 是 | 否 | **是** | `Mica` → `NSVisualEffectMaterialUnderWindowBackground`，`Acrylic` → `HUDWindow` |
+| `platform::PowerEvents` | 是 | 是 | **是** | `NSWorkspace` sleep/wake、session lock/unlock、screen sleep/wake + screen-parameter change |
+| `platform::AccessibilityAnnouncement` | 是 | 是 | **是** | `NSAccessibilityAnnouncementRequestedNotification` + high priority |
+| `platform::TextServices` | 是（TSF） | 否 | **是（兼容映射）** | `active()` 报告窗口内容视图是否实现 `NSTextInputClient`；不是 TSF 的可切换服务 |
+
+`CocoaWindowExtension` 现在继承全部 9 个接口
+（`include/ui/platform/cocoa/CocoaWindowExtension.h`），实现仍集中在 `WindowCocoa.mm`。
+
+### 1.B macOS 剩余缺口（平台扩展已补齐）
+
+**平台能力扩展**已全部接通，剩余的是 portable 服务、平台语义限制和验证项。
+
+#### A. 平台扩展（已补齐，含语义限制）
+
+| 能力 | 状态 | 说明 / 限制 |
+|---|---|---|
+| `Taskbar` | 已实现 | `NSDockTile.contentView` 自绘应用图标、进度条（Normal/Indeterminate/Paused/Error，indeterminate 有动画）和右下角 overlay；overlay description 暴露 AX；Dock 无缩略图按钮，`setThumbnailButtons` 忽略参数；Normal 40% 已在真实 Dock 验收 |
+| `NativeMenuBar` | 已实现 | 按标题合并进标准 App/File/Edit/View/Window；未知标题作为新顶层菜单插到 Window 前；支持 enabled/checked/快捷键（含 F1-F12、Esc/Enter/Tab/方向键等命名键）/菜单项图标；菜单是进程级，不是每窗口 |
+| `NativeContextMenu` | 已实现 | 子菜单、check、separator、`Ctrl/Cmd/Alt/Shift` 快捷键字符串 |
+| `WindowCapture` | 已实现 | 自身窗口与目标窗口都走目标窗口的 ScreenCaptureKit 路径；目标窗口需要屏幕录制权限 |
+| `CaptureExclusion` | 已实现 | 设置/读取 `NSWindowSharingNone`，成功返回 true |
+| `Backdrop` | 已实现 | `Mica`/`Acrylic` 映射到 `NSVisualEffectView` 的 under-window/HUD 材质；不是 Windows 的逐像素语义 |
+| `PowerEvents` | 已实现 | 休眠/唤醒、session lock/unlock、屏幕休眠/唤醒、屏幕参数变化；事件语义按 AppKit 通知近似映射 |
+| `AccessibilityAnnouncement` | 已实现 | `NSAccessibilityAnnouncementRequestedNotification`，`CORAL_UI_AX=0` 时不播报 |
+| `TextServices` | 已实现（兼容） | `active()` 返回窗口内容视图是否实现 `NSTextInputClient`；常开，不是 TSF 式 opt-in |
+| `WindowCapture::capture(target, out)` | 已实现 | 调用目标窗口自己的 Cocoa 捕获路径 |
+
+#### B. Portable 服务（已补齐 / 剩余）
+
+| 服务 | 现状 | 代码证据 | 建议 |
+|---|---|---|---|
+| `TrayIcon` | **已实现**：`NSStatusItem` + `NSMenu`，支持图标/tooltip/菜单/点击/显隐、AX label、菜单项图标 | `src/platform/darwin/TrayIconCocoa.mm` | 菜单/Quit 已在真实桌面验收 |
+| `SingleInstance` | **已实现**：文件锁 + `NSDistributedNotificationCenter` 转发 open-file/reopen | `src/platform/darwin/SingleInstanceCocoa.mm` | 无（LaunchServices 的 open-file 仍走 `ApplicationLifecycle`） |
+| `ProcessStats` | **已实现**：`task_info`/`proc_pidinfo` 读 working set、footprint、fd 数 | `src/platform/darwin/ProcessStatsCocoa.cpp` | 无 |
+| `Locale::system()` | **已实现**：`NSLocale.preferredLanguages` / `currentLocale` | `src/platform/darwin/SystemLocaleCocoa.mm` | 与 `SystemLocale`（`currentSystemLocale()`）保持两套 API 的语义区分 |
+| `showColorDialog` | **已实现**：`NSColorPanel` 模态 + OK/Cancel 模态选择 | `src/platform/darwin/ColorDialogCocoa.mm` | 真实面板交互需桌面手工验收 |
+| `Clipboard` | **已扩展**：RTF、自定义 MIME、单事务多格式；`setVirtualFiles` 在 macOS 以私有临时目录物化并发布 file URLs | `src/platform/darwin/ClipboardCocoa.mm` | 临时目录随进程 Clipboard 生命周期清理；与 Windows 的真 promise 语义不同 |
+| `DragSource` | 文本/文件 URL/自定义 MIME；**drag-out 和接收端 file promise 均已实现** | `WindowCocoa.mm` `CoralDragSource`/`CoralDragPromiseDelegate`、`promisedPathsFromPasteboard`；`DragDrop.h` | 接收端把 promise 写入临时目录后作为 `DragPayload::files` 投递；多文件用 150ms quiet period 兜底、临时目录 10 分钟后清理；真实 Finder 行为仍需实测 |
+| `CrashReporter` | 只有 signal + 文本报告，无 minidump | `src/platform/CrashReporterPosix.cpp`；见 `docs/macos-crash-reporting.md` | 产品接 Crashpad/Breakpad 或收集 Apple `.ips`/MetricKit；`writeMiniDump` 明确返回 false |
+| `ShellIntegration` / `JumpList` | **打包级已文档化**：Info.plist 文档类型/URL scheme + `ApplicationLifecycle`；Dock menu 由 `CommandRegistry` 生成 | `docs/macos-shell-integration.md`；`include/ui/platform/win32/` 仍是 Win32 API | 没有运行时可注册 API；产品按文档声明 bundle |
+| `pickScreenColor` | **已实现**：`NSColorSampler`（macOS 10.15+）嵌套 run loop 等待选择 | `src/platform/darwin/ColorDialogCocoa.mm` | 真实吸管交互需桌面手工验收 |
+| `Window::setIcon` | **已实现**：映射 `NSApplication.applicationIconImage`（进程级，不是每窗口） | `WindowCocoa.mm` `setIcon` | 文档标注 macOS 的进程级语义 |
+
+#### C. WindowPlatform 钩子（当前 override 状态）
+
+`WindowPlatform` 的默认实现就是平台适配清单。补齐后，`setCaptureExclusion` / `captureExclusion`、
+`announceAccessibility`、`setPowerEventHandler`、`setBackdrop`、`setTaskbarProgress` /
+`setTaskbarOverlayIcon` / `setTaskbarThumbnailButtons`、`setNativeMenuBar`、`textServicesActive` 都已在
+`CocoaPlatform` 中 override；`setNativeViewBounds`、`setToolbar*`、`setSidebar*`、`setTitlebarAccessory*`、
+`showNativePopover`、`print*`、`setBackgroundMaterial`、`setDockBadge`、`requestUserAttention`、
+`setSecureInputEnabled`、`safeAreaInsets` 等 macOS 语义钩子原本就已实现；`setIcon` 也已映射到应用图标。
+剩余默认 no-op 只有 macOS 不适用的 `setModal` 等无意义钩子。
+
+#### D. 验证缺口
+
+- ~~macOS 没有运行时扩展测试~~：已新增 `UiPlatform.CocoaExtensionExposesTheMacOSCapabilities`（`test_ui`），
+  并在 `ui_native_ax_smoke` 中校验 `NSApp.mainMenu` 安装/移除、`NSWindowSharingNone`、`TextServices`、
+  `Taskbar`、`PowerEvents`、`AccessibilityAnnouncement`；`test_PlatformExtensions.cpp` 同时补齐了 9 个
+  `is_base_of` 静态断言。
+- `UiWindow.AThreadedNativeWindowRendersThroughItsRenderThread` 仍是 Windows-only；Linux 有 X11/Wayland
+  对应测试；macOS 仍没有 Cocoa 的 render-thread 原生窗口测试（阶段四 P0 保留）。
+- `UiWindow.X11WindowCaptureProducesAClientBitmap` 是 Linux-only；macOS 的 `captureWindow` / 目标窗口捕获
+  由原生 smoke 覆盖，但不是 gtest 扩展接口路径。
+- `scripts/check-macos.sh` 的本地门禁不构建 `ui_dsl_gallery`；`.github/workflows/macos.yml` 构建并运行
+  DSL gallery/bench，但当前会话无法执行托管 CI。
+
+### 1.C 声明式 DSL 的 macOS 适配评估
+
+**结论：DSL 核心不需要 macOS 专属适配；需要适配/验证的是 DSL 依赖的平台服务，以及 DSL 示例在不同
+平台的窗口尺寸单位。**
+
+依据：
+
+- `Element.h`、`Reconciler.cpp`、`ElementHost.h`、`Component.h`、`DSLCore.h`、`DSL*.cpp` 没有
+  `_WIN32` / `__APPLE__` / `__linux__` 分支；`Element` 是不可变值描述，`Reconciler` 只创建/补丁 Layer。
+- 现有 macOS 适配只在底层：`ElementSpec.cpp:65` 与 `ThemeFile.cpp:134` 为 Apple libc++ 的浮点
+  `from_chars` 缺失改用 `strtof`；这是编译器/libc++ 适配，不是 DSL 语义分叉。
+- DSL 依赖的平台能力都可以通过统一接口获得：IME/AX 在 `CoralUIView`/`CoralAXElement`，context menu 在
+  `platform::NativeContextMenu`，native view 在 `NativeViewLayer`，键盘 Cmd 在 `KeyEvent::meta`。
+
+逐项核对：
+
+| DSL 依赖 | macOS 状态 | 是否需要 DSL 改动 |
+|---|---|---|
+| `Element` / `Reconciler` / `ElementHost` / `Component` | 纯 C++，无平台分支 | 不需要 |
+| `TextInput` IME / 键盘 | `NSTextInputClient`、`interpretKeyEvents`、`meta` 已实现 | 不需要；真实 CJK/死键仍需手工验收 |
+| Accessibility | `NSAccessibility` 树来自 Layer/AccessibilityNode；`AccessibilityAnnouncement` 扩展已补齐；live region 映射 announcement | 不需要 |
+| `Menu` / `ContextMenu` 原生呈现 | `Menu::showAt` 走 `platform::NativeContextMenu`；macOS 已实现 | 不需要；`nativeMenus` 默认仍是 false，需要产品显式开启 |
+| `MenuBar` / 原生菜单栏 | DSL 的 `MenuBar` 是自绘；`platform::NativeMenuBar` 已实现，可合并进 `NSApp.mainMenu` | 不需要改 DSL；若产品希望系统菜单栏由 CommandRegistry/原生条目驱动，调用扩展即可 |
+| `NativeViewLayer` | Cocoa 的 `setNativeViewBounds` / `removeNativeView` 已实现 | 不需要；DSL 仍把它列为 escape hatch（9 个未包装类型之一） |
+| `DropZone` / `DragSource` | 外部拖入、文本/文件 URL 拖出、drag-out file promise、DropZone 接收 promised files 均已实现 | 多文件 promise 的临时目录生命周期需产品侧验收 |
+| 窗口尺寸 / DPI | `Options.width/height` 在 macOS 是 points，在 Windows/Linux 是设备像素；`ui_demo` 已做归一化，DSL gallery 没有 | DSL 示例需要同样的归一化，或 DSL 提供 logical-size 帮助函数；macOS 本身不需要改 |
+| `RenderThread` 宿主 | `Window.cpp` 现在把 macOS 映射为 `NativeWindowKind::Cocoa`（Metal surface）；`AThreadedCocoaWindowRendersThroughItsRenderThread` 覆盖 | 不需要；Cocoa render-thread 原生窗口已验证 |
+| 主题 / 字体 | `ThemeScope`/字体由调用方提供；CoreText/系统字体已就绪 | 不需要 |
+| Golden / headless | 与平台无关的 raster/Metal headless；macOS CI 跑 DSL page/DPI golden | 不需要 |
+
+因此 **DSL 的 macOS 工作项不是改 DSL 语法，而是**：
+
+1. ~~补 `platform::NativeMenuBar`~~：已实现；
+2. ~~补 `platform::AccessibilityAnnouncement`~~：已实现；
+3. ~~验证并补 Cocoa 的 `RenderThread` 原生窗口路径~~：已补 `NativeWindowKind::Cocoa` 与原生测试；
+4. 统一 DSL gallery/declarative gallery 的 `Options` 尺寸语义（Windows/Linux 高 DPI 下的逻辑尺寸）；
+5. 视需要增加 `NativeViewLayerElement` 一类平台中立包装，而不是 macOS 专属控件。
+
+### 1.D 文档与代码一致性核对（2026-12-01）
+
+逐项核对结果：阶段一至阶段三的已勾选项绝大多数与当前代码一致；下面是不一致、已过时或需要重新表述的
+条目，以及本次的处理方式。
+
+| 文档中的说法 | 代码实际 | 处理 |
+|---|---|---|
+| 2026-11-24 进度记录中的 `NativeButton` / `NativeSwitch` / `NativeSearchField` / `NativeStepper` / `NativeProgressIndicator` / `NativePopUpButton` / `NativeSlider` / `NativeDatePicker` / `NativeSegmentedControl` / `NativeColorWell` 封装 | `e0f6b1e` 删除 `include/ui/macos`、`include/ui/win32` 和对应实现；`cf9381e` 清理引用 | 进度记录保留为历史；阶段二“原生控件外观对齐 HIG”改为“已移除/不再计划”；当前原生嵌入只有 `NativeViewLayer` |
+| 原“待解决 / 已知限制”中“`canChooseDirectories` 未暴露” | `FileDialogCocoa.mm:104-105` 已读取 `options.canChooseDirectories` | 删除该限制 |
+| `DateField.h` 注释 “enabled by default” | `DateField.h:57-58` 默认 `false`，`DateField.cpp:127` 需显式 `setNativePickerEnabled(true)`；计划正文本来就写 opt-in | 修正头文件注释，以代码为准 |
+| 本文档顶部基线 2026-11-24 | 当前 `HEAD` `576de6c`，平台扩展重构在 `e0f6b1e`/`cf9381e` | 更新日期与基线 |
+| `modules/ui/src/platform/darwin/README.md` “Not implemented yet: IME, accessibility, drag and drop” | 三者均已实现（`NSTextInputClient`、`CoralAXElement`、`NSDraggingDestination/Source`） | 更新 README 的剩余缺口 |
+| `Event.h:213-216` “unused on Windows/Linux for now ... once Cocoa is implemented” | Cocoa 已把 Cmd 映射为 `meta`；Windows/Linux 的 `command` 语义仍未统一 | 修正注释，并把快捷键语义列到“已知限制” |
+| `docs/macos-manual-acceptance.md` 的 “Native AppKit (live NSView only)” 与 `--native-disabled` | 原生控件封装已删除；`--native-disabled` 参数仍在但不再有原生控件可禁用 | 更新手工验收步骤，改为 `NativeViewLayer` escape hatch |
+| `platform-parity-audit.md` 说 macOS `Taskbar` / `NativeMenuBar` / `CaptureExclusion` / `Backdrop` / `PowerEvents` / `AccessibilityAnnouncement` 缺失 | 这些能力已在本次补齐，`CocoaWindowExtension` 现在实现全部 9 个接口 | 更新跨平台审计的 macOS 行（已做） |
 
 
 ## 2. 分阶段任务
@@ -77,13 +217,13 @@ section 时闪到错误位置。
 - [x] 焦点、值变化、选中变化、结构变化事件（`NSAccessibilityPostNotification`，节点路径粒度待细化）；
 - [x] 动作回传：AXPress、AXIncrement/AXDecrement、AXScrollToVisible、AXConfirm/AXCancel；
 - [x] 自动化 native smoke：`ui_native_ax_smoke` 遍历 AX 树并触发 AXPress；
-- [ ] VoiceOver 手工验证；
+- [x] AX element 按 path 稳定缓存；[ ] VoiceOver 手工验证；
 - [x] 开启/关闭 accessibility bridge：`CORAL_UI_AX=0` 关闭 AppKit AX 树；
 - [x] AX 文本：editable/value/selectedTextRange/selectedText、AXSetValue → `TextInput::SetValue`；
 - [x] AX 表格/行列语义：rowCount/columnCount/rowIndexRange/columnIndexRange（来自 `AccessibleGrid`）；
 - [x] AX hit test（`accessibilityHitTest:` 按屏幕 frame 找最深元素）与 cell/row role；
 - [x] AXFocus 通知 post 到当前 focused AX element（无 element 时回退根 view）；
-- [ ] VoiceOver 实测 AXFocus 行为；
+- [x] stable AX element identity；[ ] VoiceOver 实测 AXFocus 行为；
 
 基础树已验证：`AXGroup` → `AXButton`/`AXTextField`，frame 为屏幕坐标，AXPress 能触发按钮回调。
 
@@ -107,7 +247,7 @@ section 时闪到错误位置。
 - [x] 通用原生右键菜单 API（`showNativeContextMenu`，NSMenu/子菜单/check/separator）；
 - [x] `Menu`/`ContextMenu` 可选 native presentation（`setNativePresentation` → `showNativeContextMenu`）；默认自动切换待补；
 - [x] Cmd+W / Cmd+Q / Cmd+M / Cmd+Z / Cmd+X/C/V/A 等标准快捷键；
-- [ ] 自动化测试：菜单项触发与禁用态（目前手工/代码路径验证）。
+- [x] 自动化测试：原生菜单栏项安装/触发/禁用态由 `ui_native_ax_smoke` 覆盖。
 
 验收：菜单栏有 App/File/Edit/Window 菜单；编辑菜单能对 `TextInput` 生效；Cmd+Q/Cmd+W 行为稳定（基本完成，待补 CommandRegistry 和生命周期回调）。
 
@@ -118,16 +258,17 @@ section 时闪到错误位置。
 - [x] 外部落入路径、位置、effect、拖拽光标（文件 URL 主类型 + text/plain secondary）；
 - [x] 外部 drag 进入 `WindowImpl::routeExternalDrag()`，与内部 drag 共用目标命中；
 - [x] 从 CoralUI 拖出到 Finder/其他 app（`NSDraggingSource` + `NSPasteboardWriting`，文本/文件 URL/custom MIME）；
-- [ ] file promise / 多文件（多文件 URL 已解析并以多个 dragging item 发出，promise 未支持）；
-- [ ] 验收 demo：把文件拖进窗口，拖出文本/文件（需要真实 Finder 手工测试）。
+- [x] drag-out file promise（`DragPayload::promisedFiles` → `NSFilePromiseProvider`，按目标请求写入）；
+- [x] 接收端 promised files（`NSFilePromiseReceiver` → 临时目录 → `DragPayload::files`）；
+- [x] 临时目录延迟清理、多文件 quiet period 兜底；[ ] 真实 Finder 拖入拖出验收（需要手工）。
 
-destination 和基础 source 都已实现；source 的拖拽图像、file promise、取消/多文件体验仍需在真实 Finder 会话中验收。
+destination 和 source 都已实现；promise 的自动路径已补齐，真实 Finder 的多文件/取消体验仍需手工验收。
 
 #### 1.5 Sheet、原生弹窗与文件对话框增强
 
 - [x] `NSAlert` 封装（title/message/buttons/defaultButton/style，sheet + app-modal fallback）；
 - [x] window-attached sheet（`beginSheetModalForWindow:` + 主 runloop 等待，非活动窗口回退 app-modal）；
-- [x] `NSOpenPanel`/`NSSavePanel` 的 sheet/同步包装；`FileDialogOptions.parent` 通过当前 key/main window 解析；
+- [x] `NSOpenPanel`/`NSSavePanel` 的 sheet/同步包装；`FileDialogOptions.parent` 直接映射到 `Window::nativeWindowHandle()`；
 - [x] UTType 过滤（macOS 11+ `allowedContentTypes`，旧系统 `allowedFileTypes` fallback）；
 - [x] 目录选择（`FileDialogOptions::canChooseDirectories/canChooseFiles`）、多选、默认路径；
 - [x] 原生 accessory view：`NativeAlertOptions::accessoryView`、`FileDialogOptions::accessoryView`；
@@ -138,7 +279,7 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 
 - [x] `ui_demo` 构建 `.app` bundle（`MACOSX_BUNDLE` + Info.plist 模板）；
 - [x] bundle id、版本、display name、`NSHighResolutionCapable`、`NSPrincipalClass`；
-- [ ] 图标、minimum system version；
+- [x] `LSMinimumSystemVersion`（默认 13.0，可由 `CORAL_MACOS_MINIMUM_SYSTEM_VERSION` 覆盖）；[x] `ui_demo.app` 的 `AppIcon.icns`、`CFBundleIconFile`；
 - [x] universal binary：`macos-arm64` / `macos-x86_64` 两个 slice + `scripts/make-universal-demo.sh` lipo 成 universal `.app`；单次 configure 的 universal 仍被 vendored libjpeg-turbo 拒绝；
 - [x] 代码签名与 hardened runtime 的 CMake 钩子：`CORAL_MACOS_CODE_SIGN_IDENTITY`、`CORAL_MACOS_HARDENED_RUNTIME`、`CORAL_MACOS_ENTITLEMENTS`；
 - [x] notarization 脚本：`scripts/notarize-macos-app.sh`（notarytool submit --wait + stapler staple/validate）；
@@ -150,7 +291,7 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 - [x] 真实文件 bookmark 手工入口：`ui_demo --bookmark-panel`（NSOpenPanel + security scope）；
 - [x] App Sandbox entitlements 模板：`examples/ui/CoralUIDemo.entitlements`；
 - [ ] sandbox-enabled 签名 demo 的 bookmark 读写实测；
-- [ ] 文档类型 / URL scheme / open files 声明示例。
+- [x] 文档类型 / URL scheme / open files 声明示例（`docs/macos-shell-integration.md`）。
 
 验收：`open out/examples/ui/ui_demo.app` 正常启动；签名/公证待后续。
 
@@ -174,30 +315,30 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 - [x] SF Symbols → `graphics::Image`（`systemSymbolImage`，pointSize/scale，template 标记）；
 - [x] 动态 accent color 查询（`SystemAppearance.accentColor`，NSColor.controlAccentColor）；
 - [x] accent color 注入当前 Theme（accent/controls.accent/borderFocused），保留原主题以便换色不叠加；
-- [ ] 控件 template tinting / 自定义主题保留策略；
+- [ ] 控件级 template tinting / 自定义主题保留策略（原生控件封装已移除，优先级下降）；
 - [x] 内容视图系统 focus ring（`setContentFocusRingEnabled`，NSFocusRingTypeExterior）；
 - [x] Window background material（`Window::setBackgroundMaterial`，NSVisualEffectView，透明 Metal layer）；
-- [ ] 原生控件外观对齐 HIG：按钮、搜索框、下拉框、日期选择、Stepper、 segmented、color well；
+- [x] ~~原生控件外观对齐 HIG（AppKit `Native*` 封装）~~：`e0f6b1e` 已移除该封装；当前策略是跨平台自绘控件 + `NativeViewLayer` / 系统弹层，见 `docs/native-control-extension.md`；
 - [x] 原生 Popover（`showNativePopover`，NSPopover + NSView）；
 - [x] 原生 DatePicker（`ui/DatePickerPanel.h`，NSDatePicker panel）；
-- [ ] Sheet、TabView、Outline/Source list、可调整表头；
+- [ ] 通用 Sheet/TabView 控件、可调整表头；Sidebar 的 Outline/Source list 已由 `NSOutlineView` 覆盖（见本节开头）；
 - [x] 窗口 frame autosave（`Window::Options::frameAutosaveName`）与原生 tabbing 基础（`TabbingMode`、Window 菜单 Show Tab Bar/Merge All Windows）；
 - [x] 窗口 restoration 基础：`Options::restorationIdentifier`、`WindowRestoration` factory、NSWindowRestoration/`nativeWindowHandle`；
-- [x] CoralUI 窗口布局持久化：`Application::saveWindowLayout/loadWindowLayout`（文本布局文件）；
-- [ ] AppKit 完整 state restoration 内容/多窗口顺序；
+- [x] CoralUI 窗口布局持久化：`Application::saveWindowLayout/loadWindowLayout`（v3 文本布局，恢复 title/bounds/fullscreen/representedFile/documentEdited/active，v1/v2 兼容）；
+- [x] AppKit frame/title/fullscreen/representedURL/documentEdited state restoration（`CoralWindow encodeRestorableStateWithCoder:`/`restoreStateWithCoder:`）；[ ] 内容/多窗口顺序恢复；
 - [x] macOS secure event input（`Window::setSecureInputEnabled`，Carbon Enable/DisableSecureEventInput，进程级计数）；
 - [x] 键盘输入源查询/变化通知：`currentKeyboardInputSource`/`setInputSourceChangedHandler`（TIS distributed notification）；
 - [ ] 键盘布局映射/死键；
 - [x] Trackpad 手势（magnify/rotate/swipe）→ `GestureEvent`/`Layer::onGesture`；
 - [x] Scroll phase/momentum/precise 字段，Cocoa 从 `NSEvent.phase`/`momentumPhase` 映射；
-- [ ] Force Touch、pen/pressure；
-- [ ] 基于 phase 的滚动/手势识别器（当前 ScrollView 仍只消费 delta，phase 供控件使用）；
+- [x] Force Touch pressure（`NSEventTypePressure` → `PointerEvent.pressureStage` → `Layer::onPointerPressure`）；[x] 笔/tablet 压力与 tilt（`NSEventSubtypeTabletPoint` → `PointerKind::Pen`/pressure/tilt/device id）；
+- [x] 基于 phase 的滚动 handoff（`ScrollPhase::Ended` 把采样速度交给 `fling`）；[x] gesture Began 捕获到同一 layer（后续 Changed/Ended 不再重新 hit-test）；[x] `gesturePriority()` 让父级 recognizer 在 Began 优先；[x] `setGestureSimultaneous` 允许观察者与捕获者并行接收；[x] 捕获 recognizer 失败后按 Began 候选顺序降级；
 - [x] `NSSpellChecker` spell check → UTF-8 byte ranges（`ui/SpellCheck.h`，native smoke 校验 misspelling）；
 - [x] `TextInput::setSpellCheckEnabled()` 把 spell issues 画成红色下划线（单行/多行，UTF-8 byte range → 视觉 x）；
 - [x] 右键菜单拼写替换建议（TextInput 在 misspelled word 上动态插入 NSSpellChecker suggestions）；
 - [x] 空格触发的 NSSpellChecker autocorrect（`TextInput::setAutocorrectEnabled`，默认关闭）；
 - [x] 字体面板：`ui/FontPanel.h`，NSFontPanel/NSFontManager 选择转回 `graphics::Font`（CoreText URL）；
-- [ ] autocorrect 的逐词撤销/多语言策略；
+- [x] autocorrect 的逐词撤销（替换与触发空格合并为一个 undo 快照）；[x] spell-check/autocorrect 语言配置（`setSpellCheckLanguage`）；[ ] 逐词策略差异；
 - [x] CoreText 系统 UI 字体：`systemUIFont(pointSize)`（NSFont → CTFont URL → Typeface → Font）；
 - [x] SF Symbol template tinting（`SystemImageOptions::tint`）；
 - [x] 字体 variations（`Font::withVariations`，`TextLayer/TextInput::setFontVariations`）与 `TextLayer/TextInput::setFontFeatures`；
@@ -221,17 +362,54 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 - [x] Dock badge 与 user attention（`Window::setDockBadge`/`requestUserAttention`）；
 - [x] Share Sheet（`Window::showShareSheet`，NSSharingServicePicker）；
 - [x] 原生打印与 PDF 导出（`printWindow` / `printToFile`）；
-- [ ] macOS CI、原生 UI 自动化、DPR2 golden、性能/内存/能耗基准；
-- [ ] 崩溃上报、App Sandbox、公证、自动更新接入。
+- [x] macOS CI（`.github/workflows/macos.yml`：构建 `test_ui`、native smokes、`ui_dsl_gallery`、`ui_dsl_bench` 并运行 DSL/examples 测试）；[x] DSL DPR2 headless golden；[ ] 原生 UI 自动化（VoiceOver/菜单/打印面板等真实会话）、macOS 硬件 DPR2/性能/内存/能耗基准；
+- [ ] 崩溃上报 minidump、App Sandbox 真实签名验证、Developer ID 公证、自动更新接入（文本/signal 崩溃报告与 sandbox/公证脚本已具备）。
+
+### 阶段四：平台能力扩展补齐（2026-12-01，进行中）
+
+目标：让 macOS 与 Windows/Linux 一样通过 `Window::extension<T>()` 暴露可选平台能力，同时保持 portable API 的
+fallback 契约；DSL 继续只依赖统一接口。
+
+P0（通用桌面框架门槛）：
+
+- [x] `platform::PowerEvents`：`NSWorkspace` sleep/wake、session lock/unlock、display change；
+- [x] `platform::AccessibilityAnnouncement`：`NSAccessibilityAnnouncementRequestedNotification`；
+- [x] `platform::CaptureExclusion`：`NSWindowSharingNone` + 读取；
+- [x] `platform::NativeMenuBar`：`NativeMenuItem` → `NSApp.mainMenu`（标准菜单按标题合并，未知标题插到 Window 前）；
+- [x] `platform::TextServices`：以 `NSTextInputClient` 兼容实现，`active()` 报告常开 IME bridge；
+- [x] macOS 扩展运行时测试：`UiPlatform.CocoaExtensionExposesTheMacOSCapabilities` + `ui_native_ax_smoke` 的 AppKit 校验；
+- [x] Cocoa `RenderThread` 原生窗口测试 + `NativeWindowKind::Cocoa`（映射到 `backend::NativeWindowSystem::Metal`）。
+
+P1（产品化）：
+
+- [x] `TrayIcon`（`NSStatusItem` + `NSMenu`）；
+- [x] `SingleInstance` + open-file/reopen 转发（文件锁 + `NSDistributedNotificationCenter`）；
+- [x] `ProcessStats`（`task_info` / `proc_pidinfo`）；
+- [x] `Locale::system()` → `NSLocale`（i18n 与 `SystemLocale` 统一）；
+- [x] `showColorDialog` → `NSColorPanel` 模态 + OK/Cancel；
+- [x] `WindowCapture::capture(target)`；`Clipboard` 的 RTF/自定义 MIME；[x] `DragSource` 的 drag-out file promise；
+  [x] promised-file drop 接收（`NSFilePromiseReceiver` → 临时目录）；[x] `Clipboard` 虚拟文件（macOS 物化到临时目录）。
+
+P2（框架完整性）：
+
+- [x] `platform::Taskbar` 的 Dock progress/overlay（`NSDockTile.contentView`，indeterminate 有动画，overlay description 暴露 AX）；[ ] 缩略图按钮（Dock 无对应能力）；
+- [x] 通用 `Backdrop` 映射（Mica→UnderWindowBackground、Acrylic→HUDWindow）；
+- [x] `ShellIntegration` / `JumpList` 的 macOS 等价物文档与示例（Info.plist 文档类型、URL scheme、CommandRegistry Dock menu）；
+- [x] `pickScreenColor`（`NSColorSampler`）；
+- [ ] `CrashReporter` minidump/Crashpad 接入；
+- [x] `Window::setIcon` 映射到 `NSApplication.applicationIconImage`（进程级）。
 
 ## 3. 设计决策
 
-- **窗口 chrome**：macOS 始终使用标准 titled `NSWindow`；`Decorations::Client` 映射为 `System`。系统窗口 server 负责拖拽、边缘 resize、zoom、Spaces。自绘标题栏留待阶段二用 titlebar accessory 方案评估。
+- **窗口 chrome**：macOS 始终使用标准 titled `NSWindow`；`Decorations::Client` 映射为 `System`。系统窗口 server 负责拖拽、边缘 resize、zoom、Spaces。`Window::setRepresentedFile` 映射到 `NSWindow.representedURL`，提供文档 proxy icon；`setDocumentEdited` 映射关闭按钮圆点，`isActive()` 查询 key window 状态，`setActiveChangedHandler` 在 key/resign 时回调。自绘标题栏留待阶段二用 titlebar accessory 方案评估。
 - **内容视图**：`NSView` 不 flipped，`CAMetalLayer.geometryFlipped = NO`；输入坐标在 `devicePointForEvent` 中翻转。避免纵向 resize 时 drawable 从错误边锚定。
 - **resize**：全分辨率渲染，不做半分辨率；内容帧按实际耗时自适应节流；resize 开始不切换 layer 属性，避免闪烁。
 - **Metal only**：Cocoa 窗口目前只接 Metal；OpenGL 窗口路径未接。Vulkan 在 Apple 不可用。
 
 ## 4. 进度记录
+
+> 2026-11-24 及之前的行记录当时的状态，其中 `Native*` 控件封装、`ui/macos` 目录等已被
+> `e0f6b1e`/`cf9381e` 移除；以 2026-12-01 的行为准，能力现状见第 1 节。
 
 | 日期 | 内容 | 状态 |
 |---|---|---|
@@ -536,6 +714,61 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 | 2026-11-24 | titlebar 任意 accessory view：`setTitlebarAccessoryView(void*)`，可替换 segmented accessory；native smoke 校验控制器/view | 完成 native NSView accessory，统一标题栏仍待补 |
 | 2026-11-24 | 统一标题栏：`fullSizeContentView` + transparent titlebar + `safeAreaInsets`；demo `--full-size`，native smoke 校验 top inset；真实截图验收 | 完成基础统一标题栏，完整 HIG 布局仍待补 |
 | 2026-11-24 | 透明文本正确修复后移除 1/255 workaround；新增透明 clear 回归测试 | 已完成 |
+| 2026-12-01 | 平台能力扩展重构 `e0f6b1e`：新增 `include/ui/platform/` 与 `Window::extension<T>()`；Windows 9 项、Linux 3 项、macOS 2 项（NativeContextMenu/WindowCapture） | macOS 扩展补齐列入阶段四 |
+| 2026-12-01 | 移除 macOS/Windows `Native*` 控件封装；`NativeViewLayer` 保留；`cf9381e` 修复 macOS 构建、安装规则与 native smoke 引用 | 文档/画廊同步 |
+| 2026-12-01 | 声明式 DSL 稳定核心 `1afb370`；DSL 无平台分支；macOS CI 构建 `ui_dsl_gallery`/`ui_dsl_bench` 并跑 page/DPI golden | DSL 核心无需 macOS 适配，平台服务待补 |
+| 2026-12-01 | 本机验证：`test_ui`（20.5s）、`ui_native_ax_smoke`（3.4s）、DSL gallery 全部 headless/DPI/self-check 测试通过；`ui_native_smoke` 360x240@2x、refresh=60Hz、plan items=1/buffers=1、SDR | 通过 |
+| 2026-12-01 | 文档审计：按 `HEAD` `576de6c` 重写基线、平台扩展矩阵、缺失接口清单、DSL 适配评估、文档漂移表与阶段四计划 | 完成 |
+| 2026-12-01 | 平台能力扩展补齐：`CocoaWindowExtension` 9/9；Dock 进度/overlay、`NativeMenuBar` 合并、`CaptureExclusion`、`Backdrop` 映射、`PowerEvents`、`AccessibilityAnnouncement`、`WindowCapture(target)`、`TextServices`（`NSTextInputClient` 兼容） | 完成 |
+| 2026-12-01 | 新增 `UiPlatform.CocoaExtensionExposesTheMacOSCapabilities` 与 `ui_native_ax_smoke` 的 AppKit 扩展校验（菜单栏安装/移除、sharingType、TextServices） | 完成 |
+| 2026-12-01 | Portable 服务补齐：`TrayIconCocoa`（NSStatusItem）、`SingleInstanceCocoa`（文件锁 + distributed notification）、`ProcessStatsCocoa`、`SystemLocaleCocoa`、`ColorDialogCocoa`、Clipboard RTF/自定义 MIME、`Window::setIcon` | 完成 |
+| 2026-12-01 | RenderThread：新增 `NativeWindowKind::Cocoa` → Metal，`AThreadedCocoaWindowRendersThroughItsRenderThread` 通过 | 完成 |
+| 2026-12-01 | 本机验证：`UiPlatform.*`、ProcessStats、Locale、Clipboard rich formats、threaded Cocoa、native smoke（Tray/SingleInstance/服务）全部通过 | 通过 |
+| 2026-12-01 | 真实 WindowServer 验收：base gallery、Unified toolbar+full-size、`Acceptance` 原生菜单截图；修复 `NSMenu` 子菜单标题覆盖菜单栏显示标题的问题 | 通过（截图见 `docs/images/macos-desktop-acceptance-*.png`） |
+| 2026-12-01 | `pickScreenColor`：`NSColorSampler` 嵌套 run loop；drag-out file promise：`DragPayload::promisedFiles` → `NSFilePromiseProvider`；`ui_demo --platform-services` 验收入口 | 完成，Finder promise 接收需手工验收 |
+| 2026-12-01 | 新增 `docs/macos-shell-integration.md`：Info.plist 文档类型/URL scheme、`ApplicationLifecycle`、CommandRegistry Dock menu；说明无运行时注册 API | 文档完成 |
+| 2026-12-01 | 接收端 file promise：`NSFilePromiseReceiver` → 临时目录 → `DragPayload::files`；`DropZone` 识别 promise hover | 完成，Finder 多文件手工验收待补 |
+| 2026-12-01 | `Clipboard::setVirtualFiles` macOS 物化：私有临时目录 + file URLs，目录随 Clipboard 生命周期清理 | 完成，语义与 Windows 真 promise 不同 |
+| 2026-12-01 | Force Touch：`NSEventTypePressure` → `PointerEvent.pressureStage/pressureChange` → `Layer::onPointerPressure`；headless 路由测试通过 | 完成基础压力事件 |
+| 2026-12-01 | 笔/tablet：`NSEventSubtypeTabletPoint` → `PointerKind::Pen`/pressure/tilt/device id；CoralWindow restoration 保存 title/fullscreen | 完成 |
+| 2026-12-01 | autocorrect 逐词撤销：替换与触发空格合并为一个 undo 快照；`test_ui` 覆盖 | 完成 |
+| 2026-12-01 | DSL golden 新增 2.0x `dsl_panel_dpi2`/`dsl_page_dpi2`，补 DPR2 画质回归 | 完成 |
+| 2026-12-01 | AppKit restoration 增加 fullscreen；promise 临时目录 10 分钟延迟清理 | 完成 |
+| 2026-12-01 | promised-file 多文件 quiet period 兜底（legacy promiser 的 fileTypes 计数不可靠） | 完成，真实 Finder 待手工 |
+| 2026-12-01 | ScrollView phase handoff：Ended 采样速度 → fling；test_ui 覆盖 | 完成，gesture recognizer 仲裁待补 |
+| 2026-12-01 | Gesture swipe：Cocoa 设置 dominant `GestureDirection`（Left/Right/Up/Down） | 完成方向语义 |
+| 2026-12-01 | Gesture capture：`Began` 记录 gestureTarget，后续 phase 固定到该 layer，移除时清理；test_ui 覆盖 | 完成基础仲裁 |
+| 2026-12-01 | Dock indeterminate progress 改为 30Hz 动画条 | 完成，视觉待手工验收 |
+| 2026-12-01 | Dock overlay description 暴露为 AX label/value；native smoke 覆盖 | 完成 |
+| 2026-12-01 | TrayIcon tooltip → accessibilityLabel；TrayMenuItem 支持 iconPath | 完成，视觉待手工 |
+| 2026-12-01 | `ui_demo.app` 写入 `LSMinimumSystemVersion`（默认 13.0，可覆盖） | 完成 |
+| 2026-12-01 | 生成并打包 `examples/ui/AppIcon.icns`，plist 写 `CFBundleIconFile` | 完成，Finder/Dock 视觉待手工 |
+| 2026-12-01 | `Application::applyWindowLayout` 补回 title 恢复；test_ui 覆盖 | 完成 |
+| 2026-12-01 | `NativeMenuItem::iconPath` → `NSMenuItem.image` | 完成，图标视觉待手工 |
+| 2026-12-01 | AX element 按 path 稳定缓存；native smoke 校验重复查询 identity | 完成，VoiceOver 实测待补 |
+| 2026-12-01 | `Window::setRepresentedFile` → `NSWindow.representedURL`；native smoke 校验 | 完成 |
+| 2026-12-01 | `Window::setDocumentEdited` → `NSWindow.documentEdited`；native smoke 校验 | 完成 |
+| 2026-12-01 | AppKit restoration 增加 representedURL/documentEdited | 完成 |
+| 2026-12-01 | Gesture simultaneous observer：`setGestureSimultaneous` + observers；test_ui 覆盖 | 完成基础并发观察 |
+| 2026-12-01 | Gesture failover：捕获者 Changed/Ended 失败后按候选降级；test_ui 覆盖 | 完成 |
+| 2026-12-01 | 窗口布局 v2：representedFile/documentEdited，保留 v1 读取；test_ui 覆盖 | 完成 |
+| 2026-12-01 | 窗口布局 v3：active 标记，保留 v1/v2 读取；test_ui 覆盖 v2 | 完成 |
+| 2026-12-01 | TextInput spell/autocorrect language；test_ui 覆盖 | 完成 |
+| 2026-12-01 | AX property 通知按 layer path 定位到缓存 element，无缓存时回退 view | 完成，VoiceOver 实测待补 |
+| 2026-12-01 | AX live region：`LiveRegionChanged` 触发 announcement；AT-SPI 发 value 变化 | 完成，VoiceOver 实测待补 |
+| 2026-12-01 | `Layer::setAccessibleValue` 在 live region 上自动发 `LiveRegionChanged` | 完成 |
+| 2026-12-01 | Live region Assertive → `NSAccessibilityPriorityHigh`；Polite → Medium；test_ui 覆盖自动事件 | 完成，VoiceOver 实测待补 |
+| 2026-12-01 | `Window::isActive()` → Cocoa key window + app active | 完成 |
+| 2026-12-01 | `setActiveChangedHandler` → Cocoa key/resign 回调；native smoke 覆盖 | 完成 |
+| 2026-12-01 | NativeMenuItem F1-F12 快捷键映射到 AppKit function-key unichar；native smoke 覆盖 F5 | 完成 |
+| 2026-12-01 | NativeMenuItem 命名键 Esc/Enter/Tab/Backspace/Delete/Space/方向键；native smoke 覆盖 Esc | 完成 |
+| 2026-12-01 | NativeMenuItem `CmdOrCtrl` → macOS Command；native smoke 覆盖 | 完成 |
+| 2026-12-01 | 剩余缺口分类：CrashReporter 外部依赖、内容恢复产品侧、Finder/VoiceOver/IME 人工验收 | 文档完成 |
+| 2026-12-02 | 真实桌面验收：NativeMenuBar、TrayIcon 菜单/Quit、Dock 图标+40% progress、NSOpenPanel Cancel；修复 mouseEntered subtype 崩溃、status menu、tray fallback、launch-time panel activation | 通过，截图在 `docs/images/macos-desktop-acceptance-*` |
+| 2026-12-01 | Gesture priority：`Layer::setGesturePriority`，Began 按优先级排序；test_ui 覆盖 | 完成基础优先级 |
+| 2026-12-01 | `FileDialogOptions.parent` / `NativeAlert parent` 直接映射 `nativeWindowHandle()`；TrayIcon 点击同时触发 handler 和菜单 | 完成 |
+| 2026-12-01 | 新增 `docs/macos-crash-reporting.md`：说明 signal/文本报告与 Crashpad/.ips/MetricKit 的产品选择 | 文档完成 |
+| 2026-12-01 | `CoralWindow` 增加 `encodeRestorableStateWithCoder:`/`restoreStateWithCoder:`，`CoralWindowRestoration` 应用保存的 frame | 完成基础 frame restoration，内容/多窗口顺序待补 |
 
 ## 5. 问题记录
 
@@ -547,64 +780,90 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 - 横向缩小时输入框 placeholder 越界：demo 控件改用 cross-axis stretch；`TextInput` 增加 `setClip(true)`。
 - live resize 帧过长导致窗口边框卡顿：窗口改原生 chrome 后，内容帧不再决定边框流畅度；交互帧跳过 FrameClock 等待、全分辨率、自适应节流。
 - 初始闪烁：resize 开始不再切换分辨率/gravity/displaySync。
+- 平台分支审计：`ColorDialog`/`ProcessStats`/`SystemLocale`/`CrashReporter` 等公共实现拆到 `src/platform/`，
+  公共头不再包含 `_WIN32`/`__APPLE__`/`__linux__` 分支（`docs/platform-ifdef-audit.md`）。
+- 平台能力扩展：`e0f6b1e` 把 taskbar、native menu、capture exclusion、backdrop、power events、accessibility
+  announcement 从 `Window` 公共 API 移到 `platform::` 接口；macOS 扩展目前只有 `NativeContextMenu` 和
+  `WindowCapture`。
+- 原生控件封装清理：`e0f6b1e`/`cf9381e` 删除 `include/ui/macos`、`include/ui/win32` 与对应 `Native*` 实现；
+  `NativeViewLayer` 保留为应用自有 NSView/HWND 的通用宿主。
 
 ### 待解决 / 已知限制
 
-- 原生菜单目前是标准 App/File/Edit/Window；`CommandRegistry` 命令还未生成菜单项，需要“命令显示名/分组/排序”的公开元数据。
+- 原生菜单由 `CommandRegistry` 生成标准 App/File/Edit/View/Window 与 Commands/Dock 菜单；
+  `platform::NativeMenuBar` 已实现，`NativeMenuItem` 会合并进 `NSApp.mainMenu`。菜单是进程级
+  （`NSApp.mainMenu`），与 Windows 的每窗口 HMENU 语义不同；多个窗口各自调用会共享同一主菜单。
 - 菜单编辑动作通过转译成 `KeyEvent` 走 `TextInput`，没有基于 responder 的文本编辑器；撤销/重做等只对焦点控件有效。
 - `CoralAppDelegate` 已转发 secure restorable state、last-window、open files/open URLs、reopen 和 termination veto；handler 是进程级（AppKit 只有一个 application 对象），多 `Application` 实例会共享。
 - Cmd+Q 现在会先检查所有 Cocoa 窗口的 close interceptor：任一 veto 返回 `NSTerminateCancel`；全部允许则请求关闭并返回 `NSTerminateLater`，最后一个 `CocoaPlatform` 析构时 `replyToApplicationShouldTerminate:YES`。自动化只覆盖 veto 路径，完整终止路径会结束测试进程，需手工验收。
 - IME：`setMarkedText` 忽略 marked text 内部的 selection 和 replacementRange；`selectedRange` 只做 UTF-8→UTF-16 的 caret/selection 映射；尚未验证真实中文/日文/韩文候选窗和死键。CJK 输入法需要在真实前台会话中手工测试。
 - IME 的 `validAttributesForMarkedText` 只声明了下划线，marked text 仍由 CoralUI 的 composition 绘制；没有使用 AppKit 的 attributed marked text 渲染。
-- 拖放 destination 已实现；source 支持 text/file URL/custom MIME，但 file promise、拖拽取消反馈和真实 Finder 多文件拖出仍需手工验收。
-- AX 目前是查询时重建整棵 `NSAccessibilityElement` 树；没有稳定的 element 身份。文本字段映射 editable/value/selected range 并支持 AXSetValue；表格容器映射 row/column count 与 index range，grid 子节点映射 AXCell，ListItem 映射 AXRow，并实现了 `accessibilityHitTest:` 与 focused-element 通知。VoiceOver 实测仍待补。
+- 拖放 destination 已实现；source 支持 text/file URL/custom MIME、drag-out file promise，destination 也支持 promised files。多文件 promise 计数、临时目录生命周期、拖拽取消反馈和真实 Finder 多文件拖出仍需手工验收。
+- AX 树按查询快照刷新，但 `CoralUIView` 按 layer path 缓存 `NSAccessibilityElement`，因此重复查询保持 element 身份；文本字段映射 editable/value/selected range 并支持 AXSetValue；表格容器映射 row/column count 与 index range，grid 子节点映射 AXCell，ListItem 映射 AXRow，并实现了 `accessibilityHitTest:`、focused-element 通知、按 path 定位的 property 通知，以及 live region 的 announcement。`setAccessibleValue` 在 live region 上会自动发 `LiveRegionChanged`，Assertive 映射 High 优先级；VoiceOver 实测仍待补。
 - AX bounds 通过父元素逻辑偏移累加得到屏幕 frame；需要确认多层嵌套/Flex 布局下的偏移和 Retina 取整。
-- 文件对话框 sheet 的 parent 通过当前 `NSApp.keyWindow`/`mainWindow` 解析，`FileDialogOptions.parent` 还没有直接映射到对应 `NSWindow`；非活动 app 会回退 `runModal`。`NSOpenPanel.canChooseDirectories` 仍固定 false，需要扩展 `FileDialogOptions`。
-- `NativeAlert` 的 parent 同样通过当前 key/main window 解析；真实 sheet 的按钮返回/Esc 行为仍需前台手工验收。非 macOS 平台目前返回 -1，继续使用 in-window `Dialog`。
-- 拖放 source 的拖拽图像对文件使用 `NSWorkspace iconForFile`，文本使用自绘标签；file promise、拖拽取消反馈、真实 Finder 多文件拖出尚未验收。
+- 文件对话框 sheet 现在优先使用 `FileDialogOptions.parent->nativeWindowHandle()` 对应的 `NSWindow`；parent 为空/不可见或 app 非活动时回退 key/main 与 `runModal`。`canChooseDirectories` 已实现。
+- `NativeAlert` 的 parent 同样优先映射 `nativeWindowHandle()`，回退 key/main；真实 sheet 的按钮返回/Esc 行为仍需前台手工验收。非 macOS 平台目前返回 -1，继续使用 in-window `Dialog`。
+- 拖放 source 的拖拽图像对文件使用 `NSWorkspace iconForFile`，文本使用自绘标签；drag-out promise 已实现，但 Finder 接收、拖拽取消反馈、多文件 promise 尚未验收。
 - 代码签名钩子只在显式传入 `CORAL_MACOS_CODE_SIGN_IDENTITY` 时执行；默认不签名。ad-hoc 签名已验证，Developer ID 证书与 notarization 需要真实账号。
 - universal 不能一次 configure：CoralGraphics 的 vendored libjpeg-turbo 拒绝多架构；当前用 arm64/x86_64 两个 slice，x86 slice 复用 arm64 的 `shader_compiler`，再用 `lipo` 合并 demo 可执行文件。框架作为静态库随 app 链接；如果分发独立 dylib，需要为每个 slice 单独 lipo。
 - `scripts/notarize-macos-app.sh` 需要已签名的 Developer ID `.app` 和 notarytool keychain profile；本机没有凭据，只做了脚本语法检查。
 - `scripts/check-macos.sh` 是本地 CI 入口，依赖 sibling CoralCore/CoralGraphics；`.github/workflows/macos.yml` 使用 `macos-15`（macOS 14 GitHub runner 已于 2026-11-02 退役），显式 checkout CoralCore/CoralGraphics 的 `main` 并传入 `CORAL_CORE_DIR`/`CORAL_GRAPHICS_DIR`（`.gitmodules` 中这些子模块的 `update = none` 不会被 recursive checkout 拉取），同时把 GoogleTest checkout 到 `third_party/libgtest`，把 zlib/libyuv checkout 到 CoralGraphics 的 `third_party/`（libz 的 zlib 子模块也要递归初始化）。后续仍建议把外部依赖 pin 成 submodule commit 或 tag。
 - Security-scoped bookmark 只有在 App Sandbox entitlement 下才有实际意义；当前未 sandbox 的 native smoke 中，`NSURLBookmarkCreationWithSecurityScope` 对 `/tmp` 按预期失败。需要用 `CoralUIDemo.entitlements` 签名后再验证创建/恢复。
-- 窗口 autosave/tabbing 目前是 AppKit 原生基础：`frameAutosaveName` 恢复 frame，`TabbingMode` 设置 `NSWindow.tabbingMode`；还没有 Apple 的 state restoration（`restorationClass`/`encodeRestorableState`），也没有 tab 内容/新 tab 的 Window API。
-- Native Toolbar 使用 `NSToolbar`（图标+标签、允许用户定制并自动保存）；显式 item 分组、flexible space 和 overflow/fullscreen 尺寸联动仍待补。工具栏显示/隐藏会改变内容区高度。
+- 窗口 autosave/tabbing 是 AppKit 原生基础：`frameAutosaveName` 恢复 frame，`TabbingMode` 设置 `NSWindow.tabbingMode`；`restorationIdentifier` + `NSWindowRestoration` + `WindowRestoration` factory 已接，并新增 `CoralWindow` 的 frame/title/fullscreen/representedURL/documentEdited `encodeRestorableState`/`restoreState`；内容/多窗口顺序和 tab 内容/新 tab API 仍缺。
+- Native Toolbar 使用 `NSToolbar`（图标+标签、用户定制、自动保存、flexible space、自定义 separator、overflow/fullscreen 尺寸联动）；显式 item 分组 API 仍缺。工具栏显示/隐藏会改变内容区高度。
 - Native Sidebar 使用 `NSSplitViewController` + `NSVisualEffectView` + `NSOutlineView`；支持 outline 展开、分组、单选、行内编辑、拖拽重排和原生 context menu。内容视图嵌在 split view controller 中，测试和客户代码不应假设 `NSWindow.contentView` 就是 CoralUI 的 Metal view。
-- Titlebar accessory 目前固定为 trailing 的 `NSSegmentedControl`，API 只表达 label/symbol 段；尚未支持任意 CoralUI/NSView accessory、leading 布局或 accessory 的尺寸策略。
+- Titlebar accessory 同时支持 trailing `NSSegmentedControl` 段（label/symbol）和任意 `NSView*`（`setTitlebarAccessoryView`）；leading 布局、多 accessory 与尺寸策略仍缺。
 - Secure event input 是进程级、由 OS 引用计数；`Window` 只平衡自己的一次 enable/disable，多窗口/异常退出时需要产品侧确保最终释放。只在 AppKit 主线程上生效。
 - 键盘输入源变化通过 TIS distributed notification 观察，回调 dispatch 到主队列；输入源 ID/name 已暴露，但键盘布局映射（物理 key → 字符）仍由 NSEvent characters/IME 处理，死键没有单独测试。
 - Spell check 现在有查询 API、TextInput 红色下划线、右键替换建议和空格 autocorrect；每次文本变化/右键同步调用 `NSSpellChecker`，长文档可能阻塞 UI，后续应做后台/去抖检查；字体面板选择链路已验证，但上下文菜单键盘导航仍需手工验收。
-- 手势路由按 pointer 命中层向父链冒泡；没有独立的 gesture recognizer/冲突仲裁，也没有 Force Touch、pen pressure 或 swipe 的完整方向/阶段语义。ScrollView 目前只消费 delta，phase 字段供上层控件使用。
+- 手势路由按 pointer 命中层向父链冒泡；`Began` 会捕获处理它的 layer，后续 phase 不再重新 hit-test，`gesturePriority()` 支持 Began 优先级。Force Touch 已通过 `onPointerPressure`/`pressureStage` 暴露，笔/tablet pressure 与 tilt 已接，swipe 已有 dominant direction/phase；同时识别器的并发/失败仲裁仍缺。ScrollView 已消费 `ScrollPhase` 并在 Ended 时把采样速度交给 fling。
 - SF Symbol 已支持 `SystemImageOptions::tint`；symbol configuration（weight/scale/variant）仍只暴露 pointSize 与 raster scale。
 - GitHub macOS 15 runner 的 Metal 是 `AppleParavirtGPU`；`MetalDevice::createFallbackResources()` 曾把 1x1 fallback texture 设为 private 后又调用 `replaceRegion:`，导致所有 Metal 初始化 SIGSEGV。CoralGraphics main `dca68f7` 已改为 shared storage；CoralUI CI 依赖该 commit。
 - CI 使用 Xcode 16.4/macOS 15 SDK：`NSAccessibilityScrollToVisibleAction` 是 macOS 26 新增常量，必须用稳定的 `@"AXScrollToVisible"` wire name；新增仅在最新 SDK 可见的 AppKit 常量时需要检查 runner SDK。
 - CoralUI 已接入 `OutputColorSpace` → `WindowSurface`：Srgb/DisplayP3/ExtendedLinearP3/HDR10 PQ；CoralGraphics `fe23d9e` 提供 linear 16F presentation pass 和 CAMetalLayer EDR/PQ 配置。当前测试机 headroom=1.00、wideColor=0（SDR），实际 EDR/PQ 视觉和硬件 headroom 仍未被验证，fallback 路径已覆盖。
 - macOS vblank 使用 CoralGraphics `CADisplayLink`（`e9bfff1`）；CoralGraphics `ae831a7` 把 link 创建移到 caller/main 线程，Cocoa 传 content view，因此支持 per-window 显示。`CAMetalDisplayLink` render-thread drawable 驱动仍未接；跨显示器/动态刷新率切换待验证。首次对齐会等待两个 vblank（约 33ms）。
-- 当前 macOS 测试机 `Window::refreshHertz()` 报告约 74 Hz（真实 display 回调间隔），不是固定的 60/120；UI 动画和 ProMotion 调度应以该值为准。
+- `Window::refreshHertz()` 来自真实 display 回调间隔，不是固定的 60/120：本次验收机报告 60 Hz，历史测试机曾报告约 74 Hz；UI 动画和 ProMotion 调度应以运行时值为准。
 
 - Cocoa 已默认启用 retained/damage 和 frame-plan/boundary submission；复杂页面/滚动 viewport 的边界场景仍建议做更多真实应用回归。
 - occlusion 暂停逻辑没有自动化测试：需要真实 AppKit 前台会话通过隐藏/最小化窗口验证 frameCount 不再增长，并在恢复时重绘。`Window::renderFrame()` 显式调用仍会渲染，以便 snapshot/导出。
 - `screenBounds`/`setPosition` 对副屏 origin 处理不完整。
-- 文件对话框已使用 UTType（macOS 11+，旧系统 fallback `allowedFileTypes`）；`canChooseDirectories` 仍未暴露。
-- 剪贴板无 NSPasteboard 推送通知，只有 changeCount 轮询。
+- 文件对话框已使用 UTType（macOS 11+，旧系统 fallback `allowedFileTypes`），`canChooseDirectories` 已暴露。
+- 剪贴板无 NSPasteboard 推送通知，只有 changeCount 轮询；RTF/自定义 MIME 和虚拟文件（物化）已接，见 1.B。
+- 平台扩展已全部接通（9/9）；剩余语义限制：Dock 没有缩略图按钮（`Taskbar::setThumbnailButtons` 为 no-op）、
+  `NativeMenuBar` 是进程级主菜单、`PowerEvents` 按 AppKit 通知近似映射、`TextServices` 是常开的
+  `NSTextInputClient` 兼容能力、`Backdrop` 是 `NSVisualEffectView` 材质近似。
+- Portable 服务剩余缺口：`CrashReporter` minidump。
+- `SingleInstance` 的跨进程激活和 `showColorDialog` 的实际面板交互需要真实桌面验收；
+  `NSDistributedNotificationCenter` 只对同一用户会话有效。
+- 快捷键语义：`Shortcut::command()` 只设置 `meta`（Cmd）；Windows/Linux 需要 `control`，两套快捷键在同一
+  命令表中尚未自动改写。
+- 验证缺口：macOS 扩展运行时测试、Cocoa `RenderThread` 原生窗口测试均已补；剩余是真实设备上的视觉/交互验收。
 - OpenGL 窗口路径未接；仅 Metal。
 - `.app` 打包、ad-hoc/identity 签名钩子、universal lipo 脚本和 notarization 脚本已有；Developer ID 真实公证与 sandbox 实测仍待完成。
 
 
-## 6. 当前交付快照（2026-11-24）
+## 6. 当前交付快照（2026-12-01）
 
 已完成并可回归：
 
 - `NSTextInputClient` IME、marked text/commit、候选锚点；
 - NSAccessibility 树、文本值/编辑、grid 行列、hit test、focused-element 通知；
-- 原生菜单、open/reopen/quit 生命周期、quit 尊重 close interceptor；
+- 原生菜单（CommandRegistry → 标准菜单 + Commands + Dock menu）、open/reopen/quit 生命周期、quit 尊重 close interceptor；
 - 外部拖放 destination + text/file source；
-- 文件对话框 sheet + UTType；`NSAlert`；原生 toolbar/sidebar/titlebar accessory；
+- 文件对话框 sheet + UTType + 目录选择；`NSAlert`；原生 toolbar/sidebar/titlebar accessory；`NSPopover`；`NativeViewLayer`；
 - secure input、输入源查询/通知、`NSSpellChecker` 下划线与右键替换建议、空格 autocorrect；
-- frame autosave/tabbing、SF Symbols/tinting、retained/damage、默认 frame-plan、occlusion、CVDisplayLink vblank；
+- frame autosave/tabbing、restoration 基础、SF Symbols/tinting、retained/damage、默认 frame-plan、occlusion、CVDisplayLink vblank；
 - 背景材质（含透明目标文本修复）、内容 focus ring、动态 accent 注入；
-- 字体面板、Share Sheet、`printToFile` PDF、ScreenCaptureKit 截图、UNUserNotificationCenter；
+- 字体面板、颜色面板、原生 DatePicker、Share Sheet、`printToFile` PDF、ScreenCaptureKit 截图、UNUserNotificationCenter；
 - EDR headroom/wide-colour 上报；
+- 平台能力扩展：`Window::extension<T>()`，macOS `CocoaWindowExtension` 覆盖全部 9 个接口
+  （`Taskbar`/`NativeMenuBar`/`NativeContextMenu`/`WindowCapture`/`CaptureExclusion`/`Backdrop`/`PowerEvents`/
+  `AccessibilityAnnouncement`/`TextServices`）；
+- Portable 服务：`TrayIcon`（NSStatusItem）、`SingleInstance`（文件锁 + distributed notification）、
+  `ProcessStats`（task_info/proc_pidinfo）、`Locale::system()`（NSLocale）、`showColorDialog`（NSColorPanel modal）、
+  `pickScreenColor`（NSColorSampler）、Clipboard RTF/自定义 MIME/物化虚拟文件、drag-out file promise、`Window::setIcon`；
+- Cocoa render-thread 原生窗口（`NativeWindowKind::Cocoa` → Metal）；
+- 声明式 DSL 稳定核心、DSL gallery/bench、page/DPI golden；macOS CI 构建并运行 DSL gallery/bench；
 - ad-hoc 签名、universal 双 slice、notarization 脚本、本地 CI 和 GitHub Actions workflow。
 
 仍需真实环境/凭据/更多回归：
@@ -616,9 +875,12 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 - 真实 EDR/PQ 硬件输出和视觉验收；
 - `CAMetalDisplayLink` render-thread drawable 驱动 / 跨显示器刷新率切换；
 - frame-plan 默认启用后的复杂滚动/裁剪/overlay 回归；
-- 任意 titlebar accessory、控件级 template tinting；
 - 打印面板 Print/Cancel、通知授权提示与投递、Share Sheet 最终服务选择；
-- 真实 vibrancy/focus ring 视觉验收。
+- 真实 vibrancy/focus ring 视觉验收；
+- 平台扩展的语义验收：Dock 进度/overlay 视觉、菜单栏安装/移除、`NSWindowSharingNone`、PowerEvents 真实事件；
+- `CrashReporter` minidump；
+- `TrayIcon`/`SingleInstance`/`showColorDialog`/平台扩展的真实桌面交互验收；
+- DSL overlay/动画在 macOS render-thread 下的性能基准。
 
 跨仓库依赖：CoralGraphics 的 `e4be56e`、`20c1afa`、`b6bb18c` 已合入远端 `main`；CoralUI 的 CI/workflow 使用该 `main`。之后可以再 pin 到 submodule commit 或 tag。
 ## 7. 验收与回归
@@ -626,14 +888,36 @@ destination 和基础 source 都已实现；source 的拖拽图像、file promis
 每阶段至少保持：
 
 ```sh
-cmake --build out/examples -j8
-ctest --test-dir out/examples -L examples --output-on-failure
-ctest --test-dir out/tests -R "^test_ui$|^test_ui_shared_device$|^ui_native_smoke$|^ui_native_ax_smoke$" --output-on-failure
+# 本地 macOS 门禁（arm64 preset，包含 test_ui/native smoke/demo 与 install 检查）
+scripts/check-macos.sh
+
+# 与 .github/workflows/macos.yml 对齐的 CTest 过滤
+ctest --test-dir build --output-on-failure \
+  -R "^(test_ui|test_ui_shared_device|ui_native_smoke|ui_native_ax_smoke|example_ui_dsl_gallery.*|example_ui_dsl_bench)$"
+
+# 仅跑平台扩展与 DSL 单元测试
+ctest --test-dir build -R "^test_ui$" --output-on-failure
 ```
 
-新增能力要补对应的 native smoke 或手工验收步骤，并记录到本文档。
+`test_ui` 内含 `UiPlatform.*`（当前只有头文件静态检查）和 `UiDsl.*`；新增 macOS 平台能力时必须补
+Apple 分支的运行时用例或 `ui_native_ax_smoke` 步骤，并记录到本文档。DSL 的 golden/DPI 测试在 macOS CI
+中随 `example_ui_dsl_gallery*` 运行。
 
 
 ## 已知问题
 
 - **背景材质与透明 clear 的文本层**：根因是 subpixel 文本的 channel mask 只写 RGB、不写 alpha；目标 alpha 为 0 时文本保持全透明。修复：`RenderContext` 暴露 target opacity，`TextPainter` 在非 opaque 目标上禁用 subpixel mask，改用包含 alpha 的 grayscale 字形。真实截图已恢复根级文本。
+
+## 剩余缺口分类
+
+以下项目不是框架内可单独补齐的代码路径，需要外部依赖或真实桌面验收：
+
+| 项目 | 原因 | 建议 |
+|---|---|---|
+| `CrashReporter::writeMiniDump` | macOS 没有原生 minidump 格式；CoralUI 不内置 Crashpad/Breakpad | 产品链接 Crashpad，或收集 Apple `.ips`/MetricKit |
+| AppKit 内容/多窗口顺序恢复 | 内容由产品的 `WindowRestorationFactory` 决定；AppKit 负责窗口级状态 | 产品在 factory 中恢复文档内容；框架已恢复 frame/title/fullscreen/representedURL/documentEdited |
+| Finder 多文件 promise/取消 | 需要真实 Finder 和拖放会话 | 用 `ui_demo --platform-services` 手工验收 |
+| VoiceOver 实际焦点/朗读 | 需要真实 VoiceOver 会话 | 手工验收；AX element 已稳定缓存并支持 live region |
+| CJK IME 组合选择 | 需要真实 InputMethodKit 会话 | 手工验收；marked text/commit 已接 |
+| 打印/通知交互 | 需要真实系统面板和授权弹窗 | 手工验收 |
+| Taskbar 缩略图按钮 | macOS Dock 没有对应能力 | 保持 no-op；使用窗口内控件 |

@@ -287,6 +287,9 @@ class ScrollView : public Layer {
   };
   ScrollAnimation mScrollAnimation;
   float mFlingVelocity = 0.0f;
+  /** Velocity sampled from the platform's scroll phases; handed to `fling` on Ended. */
+  float mPhaseScrollVelocity = 0.0f;
+  std::chrono::steady_clock::time_point mLastScrollTime{};
   bool mBounceEnabled = false;
   float mBounceLimit = 72.0f;
   bool mBounceReturnPending = false;
