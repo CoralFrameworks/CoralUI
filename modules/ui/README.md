@@ -93,8 +93,7 @@ separate `modules/mvvm` library; `modules/ui` is the toolkit.
   atomic multi-format clipboard writes, spell checking, WinRT toast with notification-area fallback,
   native context menus/menu bar, printing, taskbar progress, window opacity and icon, DWM dark title,
   gestures and `WM_QUERYENDSESSION` handling. See
-  [docs/windows-capability-plan.md](../../docs/windows-capability-plan.md) and
-  [docs/platform-extensions.md](../../docs/platform-extensions.md).
+  [docs/platform-support.md](../../docs/platform-support.md).
 - Native control hosting: `NativeViewLayer` hosts a platform child view at a layer's absolute
   bounds; the Native* control wrappers were removed in favour of cross-platform controls. The hosted
   control is an airspace overlay, not part of the GPU frame.

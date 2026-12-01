@@ -154,9 +154,8 @@ the wrapper checklist and the list of gaps are in
 | Accessibility | UI Automation | AT-SPI | AT-SPI | `NSAccessibility` tree, actions, text, grid, hit test |
 
 
-Windows native-service coverage and its remaining gaps are tracked in
-[docs/windows-capability-plan.md](docs/windows-capability-plan.md) and
-[docs/platform-extensions.md](docs/platform-extensions.md).
+Windows/macOS/Linux native-service coverage and its remaining gaps are tracked in
+[docs/platform-support.md](docs/platform-support.md).
 
 Headless and software-raster targets work on every platform and are what the tests and examples
 use. The macOS window backend presents through Metal using the same `graphics::gpu::WindowSurface`

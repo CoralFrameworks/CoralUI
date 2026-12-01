@@ -160,8 +160,7 @@ behavior enters only through the window backend and the optional capability inte
   directory before the synchronous `DropEvent`); multi-file/temp-file lifecycle needs product
   validation.
 
-The detailed macOS status, including the missing platform extensions, is in
-[macOS-capability-plan.md](macOS-capability-plan.md) section 1.C.
+The detailed platform status is in [platform-support.md](platform-support.md).
 
 ## API contract
 

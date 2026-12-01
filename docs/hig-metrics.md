@@ -77,4 +77,4 @@ one-off HIG adjustment.
 ## Related
 
 - [cross-platform-controls.md](cross-platform-controls.md)
-- [native-control-extension.md](native-control-extension.md)
+- [platform-support.md](platform-support.md)

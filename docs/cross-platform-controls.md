@@ -170,6 +170,5 @@ Toast     pending deadline
 
 - [hig-metrics.md](hig-metrics.md) — default sizes and spacing.
 
-- [native-control-extension.md](native-control-extension.md) — optional AppKit controls and future
-  platform native-control extensions.
-- [macOS-capability-plan.md](macOS-capability-plan.md) — platform service status and manual checks.
+- [platform-support.md](platform-support.md) — public platform API, implementation matrix and
+  remaining verification gaps.
