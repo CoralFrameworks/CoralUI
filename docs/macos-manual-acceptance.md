@@ -18,11 +18,11 @@ The demo binds these shortcuts while it is the key window:
 
 | Shortcut | Action |
 | --- | --- |
-| Cmd+Shift+M | Toggle `BackgroundMaterial::Sidebar` |
+| Cmd+Shift+M | Toggle `Backdrop::Sidebar` |
 | Cmd+Shift+F | Toggle the native content focus ring |
 | Cmd+Shift+P | Open the native print panel |
 | Cmd+Shift+N | Request notification authorization, then post a notification |
-| Cmd+Shift+C | `captureWindow()` and print the captured size |
+| Cmd+Shift+C | `platform::WindowCapture::capture()` and print the captured size |
 | Cmd+Shift+G | Open `NSFontPanel`; the chosen face/size is printed |
 | Cmd+Shift+S | Open the share sheet |
 | Cmd+Shift+K | Open the native color panel; the selected RGBA is printed |

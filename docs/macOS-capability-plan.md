@@ -117,7 +117,7 @@ portable API、`Window::extension<T>()` 和 `NativeViewLayer` 三条路径提供
 `announceAccessibility`、`setPowerEventHandler`、`setBackdrop`、`setTaskbarProgress` /
 `setTaskbarOverlayIcon` / `setTaskbarThumbnailButtons`、`setNativeMenuBar`、`textServicesActive` 都已在
 `CocoaPlatform` 中 override；`setNativeViewBounds`、`setToolbar*`、`setSidebar*`、`setTitlebarAccessory*`、
-`showNativePopover`、`print*`、`setBackgroundMaterial`、`setDockBadge`、`requestUserAttention`、
+`showNativePopover`、`print*`、`platform::Backdrop`、`setDockBadge`、`requestUserAttention`、
 `setSecureInputEnabled`、`safeAreaInsets` 等 macOS 语义钩子原本就已实现；`setIcon` 也已映射到应用图标。
 剩余默认 no-op 只有 macOS 不适用的 `setModal` 等无意义钩子。
 
@@ -317,7 +317,7 @@ destination 和 source 都已实现；promise 的自动路径已补齐，真实 
 - [x] accent color 注入当前 Theme（accent/controls.accent/borderFocused），保留原主题以便换色不叠加；
 - [ ] 控件级 template tinting / 自定义主题保留策略（原生控件封装已移除，优先级下降）；
 - [x] 内容视图系统 focus ring（`setContentFocusRingEnabled`，NSFocusRingTypeExterior）；
-- [x] Window background material（`Window::setBackgroundMaterial`，NSVisualEffectView，透明 Metal layer）；
+- [x] Window backdrop/material（`platform::Backdrop` + `Window::Backdrop`，NSVisualEffectView，透明 Metal layer）；
 - [x] ~~原生控件外观对齐 HIG（AppKit `Native*` 封装）~~：`e0f6b1e` 已移除该封装；当前策略是跨平台自绘控件 + `NativeViewLayer` / 系统弹层，见 `docs/native-control-extension.md`；
 - [x] 原生 Popover（`showNativePopover`，NSPopover + NSView）；
 - [x] 原生 DatePicker（`ui/DatePickerPanel.h`，NSDatePicker panel）；
@@ -465,7 +465,7 @@ P2（框架完整性）：
 | 2026-11-23 | 阶段 3 通知：`postUserNotification`/`supportsUserNotifications`（NSUserNotificationCenter）；native smoke 校验能力 | 基础完成，UNUserNotificationCenter/授权待补 |
 | 2026-11-23 | 阶段 3 屏幕录制权限：`ui/ScreenCapture.h`，preflight/request；native smoke 校验非 Unavailable | 权限 API 完成，实际窗口截图/授权流程待补 |
 | 2026-11-23 | 阶段 3 打印：`printWindow` 将当前 snapshot 编码 PNG → NSImage → NSPrintOperation；native smoke 校验能力 | 基础完成，打印面板/分页待手工验收 |
-| 2026-11-23 | 阶段 2 背景材质：`BackgroundMaterial` + NSVisualEffectView 容器，Metal layer 透明；native smoke 校验 effect 安装 | 基础完成，真实 vibrancy/focus ring 待手工验收 |
+| 2026-11-23 | 阶段 2 背景材质：`Window::Backdrop` + NSVisualEffectView 容器，Metal layer 透明；native smoke 校验 effect 安装 | 基础完成，真实 vibrancy/focus ring 待手工验收 |
 | 2026-11-23 | 阶段 2 透明文本：根因是 subpixel 文本 channel mask 不写 alpha；`RenderContext` 标记目标 opacity，非 opaque 时走 grayscale 文本 | 正确修复，新增透明 clear 回归测试并更新真实验收截图 |
 | 2026-11-23 | 阶段 2 字体面板：`showFontPanel`/`hideFontPanel`，NSFontPanel 选择经 CTFont URL 转回 graphics::Font；native smoke 校验能力 | 基础完成，面板交互/variations 待手工验收 |
 | 2026-11-23 | 阶段 2 spell check UI：TextInput `setSpellCheckEnabled` 自动查询并绘制单行/多行红色下划线 | 下划线完成，右键建议/autocorrect/字体面板待补 |

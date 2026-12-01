@@ -90,8 +90,10 @@
 
 #include <ui/Window.h>
 #include <ui/TrayIcon.h>
+#include <ui/platform/Backdrop.h>
 #include <ui/platform/NativeMenuBar.h>
 #include <ui/platform/Taskbar.h>
+#include <ui/platform/WindowCapture.h>
 
 #include <graphics/Data.h>
 #include <graphics/Font.h>
@@ -447,13 +449,17 @@ int main(int argc, char** argv) {
   window->commands().bindAlias(Shortcut::command(Key::W), "window.close");
 
   // Manual acceptance shortcuts for the macOS platform services. Cmd+Shift+M/F/P/N/C/G/S/K.
+  const auto setBackdrop = [](Window& target, const Window::Backdrop backdrop) {
+    if (auto* capability = target.extension<platform::Backdrop>()) {
+      capability->setBackdrop(backdrop);
+    }
+  };
   bool acceptanceMaterial = false;
   bool acceptanceFocusRing = false;
   window->commands().bind(Shortcut{ Key::M, false, true, false, true }, "acceptance.material",
-    [w = window.get(), &acceptanceMaterial] {
+    [w = window.get(), &acceptanceMaterial, setBackdrop] {
       acceptanceMaterial = !acceptanceMaterial;
-      w->setBackgroundMaterial(acceptanceMaterial
-        ? Window::BackgroundMaterial::Sidebar : Window::BackgroundMaterial::None);
+      setBackdrop(*w, acceptanceMaterial ? Window::Backdrop::Sidebar : Window::Backdrop::None);
     });
   window->commands().bind(Shortcut{ Key::F, false, true, false, true }, "acceptance.focus-ring",
     [w = window.get(), &acceptanceFocusRing] {
@@ -478,7 +484,8 @@ int main(int argc, char** argv) {
   window->commands().bind(Shortcut{ Key::C, false, true, false, true }, "acceptance.capture",
     [w = window.get()] {
       graphics::Bitmap bitmap;
-      std::printf("captureWindow=%d %dx%d\n", w->captureWindow(&bitmap) ? 1 : 0,
+      auto* capture = w->extension<platform::WindowCapture>();
+      std::printf("captureWindow=%d %dx%d\n", capture != nullptr && capture->capture(&bitmap) ? 1 : 0,
         bitmap.width(), bitmap.height());
     });
   window->commands().bind(Shortcut{ Key::G, false, true, false, true }, "acceptance.font-panel",
@@ -532,7 +539,7 @@ int main(int argc, char** argv) {
     translucent.background = Color::MakeRGBA8(0, 0, 0, 0);
     window->setTheme(translucent);
     window->setClearColor(Color::MakeRGBA8(0, 0, 0, 0));
-    window->setBackgroundMaterial(Window::BackgroundMaterial::Sidebar);
+    setBackdrop(*window, Window::Backdrop::Sidebar);
     window->setContentFocusRingEnabled(true);
   }
 

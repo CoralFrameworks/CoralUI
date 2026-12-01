@@ -47,7 +47,7 @@ platform backend and owned by the window.
 | `platform::NativeContextMenu` | Yes | Yes | Not yet |
 | `platform::WindowCapture` | Yes (WGC + fallback) | Yes (ScreenCaptureKit, own + target) | Yes (X11 `XGetImage`) |
 | `platform::CaptureExclusion` | Yes | Yes (`NSWindowSharingNone`) | Not yet |
-| `platform::Backdrop` | Yes | Yes (`NSVisualEffectView` mapping) | Not yet |
+| `platform::Backdrop` | Yes (Mica/Acrylic) | Yes (Mica/Acrylic plus NSVisualEffectView material values) | Not yet |
 | `platform::PowerEvents` | Yes | Yes (`NSWorkspace` notifications) | Yes (logind D-Bus) |
 | `platform::AccessibilityAnnouncement` | Yes | Yes (`NSAccessibilityAnnouncementRequestedNotification`) | Yes (AT-SPI) |
 | `platform::TextServices` | Yes (TSF opt-in) | Yes (`NSTextInputClient` compatibility) | Not yet |

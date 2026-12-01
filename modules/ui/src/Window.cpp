@@ -145,7 +145,7 @@ struct WindowImpl final : detail::WindowHost {
   /** True while the platform reports the window hidden; automatic frames pause. */
   bool occluded = false;
   bool contentFocusRingEnabled = false;
-  Window::BackgroundMaterial backgroundMaterial = Window::BackgroundMaterial::None;
+  Window::Backdrop backdrop = Window::Backdrop::None;
   Color preMaterialClearColor{};
   bool hasPreMaterialClearColor = false;
   /** The theme the application installed, kept while high contrast overrides it. */
@@ -2433,10 +2433,6 @@ void Window::setPosition(const int x, const int y) {
   if (mImpl->platform != nullptr) mImpl->platform->setPosition(x, y);
 }
 
-void Window::setBackdrop(const Backdrop backdrop) {
-  if (mImpl != nullptr && mImpl->platform != nullptr) mImpl->platform->setBackdrop(backdrop);
-}
-
 void Window::setIcon(const std::string_view path) {
   if (mImpl != nullptr && mImpl->platform != nullptr) mImpl->platform->setIcon(path);
 }
@@ -2619,30 +2615,28 @@ std::string Window::selectedSidebarItem() const {
     ? mImpl->platform->selectedSidebarItem() : std::string();
 }
 
-void Window::setBackgroundMaterial(const BackgroundMaterial material) {
-  if (mImpl == nullptr) return;
-  if (mImpl->backgroundMaterial == material) return;
-  if (material != BackgroundMaterial::None && !mImpl->hasPreMaterialClearColor) {
+void Window::setBackdrop(const Backdrop backdrop) {
+  if (mImpl == nullptr || mImpl->platform == nullptr) return;
+  if (!mImpl->platform->supportsBackdrop(backdrop)) return;
+  if (mImpl->backdrop == backdrop) return;
+  const bool material = backdrop != Backdrop::None;
+  if (material && !mImpl->hasPreMaterialClearColor) {
     mImpl->preMaterialClearColor = mImpl->options.clearColor;
     mImpl->hasPreMaterialClearColor = true;
     Color transparent = mImpl->options.clearColor;
     transparent.alpha = 0.0f;
     setClearColor(transparent);
-  } else if (material == BackgroundMaterial::None && mImpl->hasPreMaterialClearColor) {
+  } else if (!material && mImpl->hasPreMaterialClearColor) {
     mImpl->hasPreMaterialClearColor = false;
     setClearColor(mImpl->preMaterialClearColor);
   }
-  mImpl->backgroundMaterial = material;
-  if (mImpl->platform != nullptr) mImpl->platform->setBackgroundMaterial(material);
+  mImpl->backdrop = backdrop;
+  if (mImpl->platform != nullptr) mImpl->platform->setBackdrop(backdrop);
 }
 
 OutputColorSpace Window::outputColorSpace() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
     ? mImpl->platform->outputColorSpace() : OutputColorSpace::Srgb;
-}
-
-Window::BackgroundMaterial Window::backgroundMaterial() const noexcept {
-  return mImpl != nullptr ? mImpl->backgroundMaterial : BackgroundMaterial::None;
 }
 
 bool Window::printWindow() {
@@ -2652,11 +2646,6 @@ bool Window::printWindow() {
 bool Window::captureWindow(graphics::Bitmap* out) {
   return mImpl != nullptr && mImpl->platform != nullptr &&
     mImpl->platform->captureWindow(out);
-}
-
-bool Window::supportsWindowCapture() const noexcept {
-  return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->supportsWindowCapture();
 }
 
 bool Window::printToFile(const std::string_view path) {

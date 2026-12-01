@@ -55,9 +55,9 @@ Current platform-only APIs:
 | Taskbar progress/overlay | — | `platform::Taskbar` | — | Not exposed |
 | Native menu bar | — | `platform::NativeMenuBar` | — | Custom `MenuBar` only |
 | Native context menu | — | `platform::NativeContextMenu` | — | Custom `Menu` only |
-| Window capture | — | `platform::WindowCapture` | — | X11; Wayland same-process |
+| Window capture | — | `platform::WindowCapture` (including target capture) | — | X11; Wayland same-process |
 | Capture exclusion | — | `platform::CaptureExclusion` | — | Not exposed |
-| Backdrop/material | — | `platform::Backdrop` | — | Not exposed |
+| Backdrop/material | — | `platform::Backdrop`; material values are in `Window::Backdrop` | — | Not exposed; unsupported values are rejected by `supportsBackdrop` |
 | Power/session events | — | `platform::PowerEvents` | — | logind |
 | Accessibility announcement | — | `platform::AccessibilityAnnouncement` | — | AT-SPI |
 | Text services/IME | — | `platform::TextServices` | — | Backend IME |
@@ -111,8 +111,8 @@ The following were duplicates or near-duplicates found while reconciling the pla
 | `platform::WindowCapture` vs `screenCaptureAccess()` | Kept both: capture capability vs OS permission state |
 | `MenuBar` / `Menu` vs `platform::NativeMenuBar` / `NativeContextMenu` | Kept both: custom-drawn controls vs native menus |
 | `platform::Taskbar` extension vs private `Window::setTaskbar*` bridge | Window methods are private compatibility implementation; public API remains the extension |
-| `Window::captureWindow` / `supportsWindowCapture` vs `platform::WindowCapture` | **Unresolved duplicate.** Both are public and implemented. Proposed canonical: `platform::WindowCapture` (it also supports target capture); keep `Window::captureWindow` as a portable convenience delegating to it, or remove it in a follow-up. |
-| `Window::setBackgroundMaterial` vs `platform::Backdrop` | **Unresolved overlap.** `BackgroundMaterial` is the macOS material detail, `Backdrop` is the cross-platform capability. Proposed: keep `platform::Backdrop` as the capability and move the macOS material enum behind the Cocoa extension. |
+| `Window::captureWindow` / `supportsWindowCapture` vs `platform::WindowCapture` | Resolved: `platform::WindowCapture` is the public capability; `Window::captureWindow` is private implementation used by the extensions. |
+| `Window::setBackgroundMaterial` / `BackgroundMaterial` vs `platform::Backdrop` | Resolved: the macOS material values are now part of `Window::Backdrop`; `platform::Backdrop` is the single public capability and `BackgroundMaterial` was removed. |
 | Sync close callback vs async close handler | **Retained for now.** Async is canonical; sync remains for `WindowPlatform::canClose()` preflight. |
 
 ## Naming rules
@@ -139,15 +139,9 @@ The following were duplicates or near-duplicates found while reconciling the pla
 
 These are the remaining API-level decisions before the contract is fully settled:
 
-1. **Window capture**: make `platform::WindowCapture` the only public entry point, with
-   `Window::captureWindow` delegating to it (compatibility) or remove the Window method. Tests and
-   the demo already exercise both paths.
-2. **Backdrop/material**: decide whether `Window::setBackgroundMaterial` remains a portable macOS
-   convenience or moves under the Cocoa extension. `platform::Backdrop` already covers the
-   cross-platform Mica/Acrylic/None contract.
-3. **Synchronous close**: express the AppKit termination preflight separately from the async close
+1. **Synchronous close**: express the AppKit termination preflight separately from the async close
    handler, then remove `setCloseRequestedCallback`.
-4. **Platform-only advanced APIs**: keep `win32::ShellIntegration`, `JumpList` and `Win32DragOut`
+2. **Platform-only advanced APIs**: keep `win32::ShellIntegration`, `JumpList` and `Win32DragOut`
    under `ui/platform/win32/`; do not add portable wrappers unless a product needs the operation on
    another platform.
 

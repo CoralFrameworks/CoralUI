@@ -891,7 +891,7 @@ int main() {
     }
     window->setContentFocusRingEnabled(false);
 
-    if (!window->supportsWindowCapture()) {
+    if (capture == nullptr) {
       std::fprintf(stderr, "FAIL: the Cocoa backend does not advertise ScreenCaptureKit capture\n");
       return 1;
     }

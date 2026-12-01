@@ -314,16 +314,6 @@ class Window final : public Renderer {
     UnifiedCompact,
   };
 
-  /** Native window background material (macOS NSVisualEffectView). */
-  enum class BackgroundMaterial : uint8_t {
-    None,
-    Sidebar,
-    HeaderView,
-    UnderWindowBackground,
-    ContentBackground,
-    HUDWindow,
-  };
-
   /** One item in the native sidebar context menu. */
   struct SidebarContextAction {
     std::string id;
@@ -347,10 +337,19 @@ class Window final : public Renderer {
     DisplayChange,
   };
   using PowerEventHandler = std::function<void(PowerEvent)>;
+  /**
+   * Cross-platform window backdrop. Windows implements Mica/Acrylic; the macOS backend maps the
+   * material values to NSVisualEffectMaterial; backends without a compositor backdrop ignore it.
+   */
   enum class Backdrop : uint8_t {
     None,
     Mica,
     Acrylic,
+    Sidebar,
+    HeaderView,
+    UnderWindowBackground,
+    ContentBackground,
+    HUDWindow,
   };
   struct Options {
     /**
@@ -645,13 +644,6 @@ class Window final : public Renderer {
    */
   void setSecureInputEnabled(bool enabled);
   [[nodiscard]] bool isSecureInputEnabled() const noexcept;
-  /**
-   * Sets the window's native background material. The Metal layer becomes non-opaque and the window
-   * clear colour gets zero alpha so the effect is visible; None restores the previous clear colour.
-   */
-  void setBackgroundMaterial(BackgroundMaterial material);
-  [[nodiscard]] BackgroundMaterial backgroundMaterial() const noexcept;
-
   /** Enables AppKit's exterior focus ring around the content view. */
   void setContentFocusRingEnabled(bool enabled);
   [[nodiscard]] bool contentFocusRingEnabled() const noexcept;
@@ -661,13 +653,6 @@ class Window final : public Renderer {
   /** Prints to @p path without showing a panel (PDF by default). */
   bool printToFile(std::string_view path);
   [[nodiscard]] bool supportsPrinting() const noexcept;
-
-  /**
-   * Captures the window through ScreenCaptureKit (including native chrome) into @p out.
-   * Requires macOS 14+ and screen-recording permission; returns false when the permission or capture fails.
-   */
-  bool captureWindow(graphics::Bitmap* out);
-  [[nodiscard]] bool supportsWindowCapture() const noexcept;
 
   /** Shows the native share sheet for @p text, anchored at a logical window rectangle. */
   void showShareSheet(std::string_view text, Rect anchor = {});
@@ -1249,6 +1234,9 @@ class Window final : public Renderer {
   friend class win32::Win32WindowExtension;
   friend class cocoa::CocoaWindowExtension;
   friend class linux_platform::LinuxWindowExtension;
+
+  /** Compatibility implementation used by platform::WindowCapture. */
+  bool captureWindow(graphics::Bitmap* out);
 
   // Platform-specific operations live behind WindowExtension interfaces. These private methods are
   // the compatibility implementation used by the platform extension classes.

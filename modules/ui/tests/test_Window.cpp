@@ -4254,7 +4254,8 @@ TEST(UiWin32, WindowCaptureProducesAClientBitmap) {
   if (window == nullptr) GTEST_SKIP() << "no native window in this session";
   window->pump();
   graphics::Bitmap bitmap;
-  if (!window->captureWindow(&bitmap)) {
+  auto* capture = window->extension<platform::WindowCapture>();
+  if (capture == nullptr || !capture->capture(&bitmap)) {
     GTEST_SKIP() << "this desktop cannot capture the window";
   }
   EXPECT_FALSE(bitmap.isEmpty());

@@ -17,7 +17,7 @@ file/color/font dialogs, notifications, print) remain platform services.
 | Window icon | Owned `HICON`, loaded with `LoadImageW` | `Window::setIcon` |
 | Taskbar progress | `ITaskbarList3`, TaskbarButtonCreated handshake | `Window::setTaskbarProgress` |
 | Taskbar overlay icon | `ITaskbarList3::SetOverlayIcon` with owned HICON | `Window::setTaskbarOverlayIcon` |\n| Thumbnail toolbar | `ITaskbarList3::ThumbBarAddButtons` / `ThumbBarUpdateButtons` | `Window::setTaskbarThumbnailButtons` |
-| Window capture | Windows Graphics Capture frame readback with PrintWindow/BitBlt fallback; capture exclusion via display affinity | `Window::captureWindow`, `Window::setCaptureExclusion` |
+| Window capture | Windows Graphics Capture frame readback with PrintWindow/BitBlt fallback; capture exclusion via display affinity | `platform::WindowCapture`, `platform::CaptureExclusion` |
 | Attention request | `FlashWindowEx` | `Window::requestUserAttention` |
 | Native context menu | `TrackPopupMenuEx`, nested items and checked/disabled state | `Window::showNativeContextMenu` |
 | Native menu bar | `HMENU`, accelerator table (`ACCEL`), `WM_COMMAND` routing | `Window::setNativeMenuBar` |
