@@ -72,7 +72,9 @@
 #include <ui/ColorPicker.h>
 #include <ui/Popup.h>
 #include <ui/Command.h>
+#include <ui/Application.h>
 #include <ui/ColorLayer.h>
+#include <ui/Dialog.h>
 #include <ui/FileDialog.h>
 #include <ui/FontPanel.h>
 #include <ui/Notification.h>
@@ -88,8 +90,10 @@
 
 #include <ui/Window.h>
 #include <ui/TrayIcon.h>
+#include <ui/platform/Backdrop.h>
 #include <ui/platform/NativeMenuBar.h>
 #include <ui/platform/Taskbar.h>
+#include <ui/platform/WindowCapture.h>
 
 #include <graphics/Data.h>
 #include <graphics/Font.h>
@@ -204,6 +208,9 @@ int main(int argc, char** argv) {
   bool bookmarkSmoke = false;
   bool bookmarkPanel = false;
   bool platformServices = false;
+  bool sheetDemo = false;
+  bool nestedSheetDemo = false;
+  bool documentDemo = false;
   int gallerySection = 0;
   std::string galleryControl;
   float clickX = -1.0f;
@@ -247,6 +254,13 @@ int main(int argc, char** argv) {
       bookmarkPanel = true;
     } else if (argument == "--platform-services") {
       platformServices = true;
+    } else if (argument == "--sheet-demo") {
+      sheetDemo = true;
+    } else if (argument == "--nested-sheet-demo") {
+      sheetDemo = true;
+      nestedSheetDemo = true;
+    } else if (argument == "--document-demo") {
+      documentDemo = true;
     } else if (argument == "--full-size") {
       fullSizeContentView = true;
     } else if (argument == "--render-host") {
@@ -277,7 +291,8 @@ int main(int argc, char** argv) {
         "[--platform auto|cocoa|x11|wayland] [--render-host same-thread|render-thread] "
         "[--scale S] [--theme dark|light] [--color-space srgb|p3|linear-p3|hdr10] "
         "[--focus-input] [--toolbar] [--native-disabled] [--ime-demo] [--acceptance] [--full-size] "
-        "[--platform-services] [--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
+        "[--platform-services] [--sheet-demo] [--nested-sheet-demo] [--document-demo] "
+        "[--bookmark-smoke] [--bookmark-panel] [--section N] [--control NAME]\n");
       return 0;
     }
   }
@@ -434,13 +449,17 @@ int main(int argc, char** argv) {
   window->commands().bindAlias(Shortcut::command(Key::W), "window.close");
 
   // Manual acceptance shortcuts for the macOS platform services. Cmd+Shift+M/F/P/N/C/G/S/K.
+  const auto setBackdrop = [](Window& target, const Window::Backdrop backdrop) {
+    if (auto* capability = target.extension<platform::Backdrop>()) {
+      capability->setBackdrop(backdrop);
+    }
+  };
   bool acceptanceMaterial = false;
   bool acceptanceFocusRing = false;
   window->commands().bind(Shortcut{ Key::M, false, true, false, true }, "acceptance.material",
-    [w = window.get(), &acceptanceMaterial] {
+    [w = window.get(), &acceptanceMaterial, setBackdrop] {
       acceptanceMaterial = !acceptanceMaterial;
-      w->setBackgroundMaterial(acceptanceMaterial
-        ? Window::BackgroundMaterial::Sidebar : Window::BackgroundMaterial::None);
+      setBackdrop(*w, acceptanceMaterial ? Window::Backdrop::Sidebar : Window::Backdrop::None);
     });
   window->commands().bind(Shortcut{ Key::F, false, true, false, true }, "acceptance.focus-ring",
     [w = window.get(), &acceptanceFocusRing] {
@@ -465,7 +484,8 @@ int main(int argc, char** argv) {
   window->commands().bind(Shortcut{ Key::C, false, true, false, true }, "acceptance.capture",
     [w = window.get()] {
       graphics::Bitmap bitmap;
-      std::printf("captureWindow=%d %dx%d\n", w->captureWindow(&bitmap) ? 1 : 0,
+      auto* capture = w->extension<platform::WindowCapture>();
+      std::printf("captureWindow=%d %dx%d\n", capture != nullptr && capture->capture(&bitmap) ? 1 : 0,
         bitmap.width(), bitmap.height());
     });
   window->commands().bind(Shortcut{ Key::G, false, true, false, true }, "acceptance.font-panel",
@@ -519,7 +539,7 @@ int main(int argc, char** argv) {
     translucent.background = Color::MakeRGBA8(0, 0, 0, 0);
     window->setTheme(translucent);
     window->setClearColor(Color::MakeRGBA8(0, 0, 0, 0));
-    window->setBackgroundMaterial(Window::BackgroundMaterial::Sidebar);
+    setBackdrop(*window, Window::Backdrop::Sidebar);
     window->setContentFocusRingEnabled(true);
   }
 
@@ -539,6 +559,114 @@ int main(int argc, char** argv) {
     galleryControl);
 
   window->setRoot(root);
+  if (sheetDemo) {
+    Window::Options sheetOptions;
+    sheetOptions.headless = false;
+    sheetOptions.width = 360;
+    sheetOptions.height = 240;
+    sheetOptions.title = "Sheet acceptance";
+    std::shared_ptr<Window> sheet(Window::create(sheetOptions).release());
+    if (sheet != nullptr) {
+      sheet->setTheme(theme);
+      auto dialog = std::make_shared<Dialog>("Sheet acceptance", theme.body);
+      dialog->setMessage("A native AppKit sheet attached to the gallery window.");
+      dialog->setDimmed(false);
+      dialog->setFillsBounds(true);
+      dialog->setBounds(Rect::MakeWH(
+        static_cast<float>(sheet->width()) / std::max(1.0f, sheet->uiScale()),
+        static_cast<float>(sheet->height()) / std::max(1.0f, sheet->uiScale())));
+      dialog->addButton("Cancel", {});
+      dialog->addButton("Accept", {});
+      dialog->setDefaultButton(1);
+      dialog->setOnResult([raw = sheet.get()](int result) {
+        raw->dismissSheet(result == 1
+          ? static_cast<int>(SheetResult::Accepted)
+          : static_cast<int>(SheetResult::Cancelled));
+      });
+      dialog->show();
+      sheet->setRoot(dialog);
+      std::printf("sheet-present=%d\n", window->presentAsSheet(sheet, [](int result) {
+        std::printf("sheet-result=%d\n", result);
+      }) ? 1 : 0);
+      if (nestedSheetDemo) {
+        Window::Options nestedOptions;
+        nestedOptions.headless = false;
+        nestedOptions.width = 300;
+        nestedOptions.height = 180;
+        nestedOptions.title = "Nested sheet";
+        std::shared_ptr<Window> nested(Window::create(nestedOptions).release());
+        if (nested != nullptr) {
+          nested->setTheme(theme);
+          auto nestedDialog = std::make_shared<Dialog>("Nested sheet", theme.body);
+          nestedDialog->setMessage("A nested sheet owned by the first sheet.");
+          nestedDialog->setBounds(Rect::MakeWH(
+            static_cast<float>(nested->width()) / std::max(1.0f, nested->uiScale()),
+            static_cast<float>(nested->height()) / std::max(1.0f, nested->uiScale())));
+          nestedDialog->addButton("Close", {});
+          nestedDialog->setOnResult([raw = nested.get()](int) {
+            raw->dismissSheet(static_cast<int>(SheetResult::Cancelled));
+          });
+          nestedDialog->show();
+          nested->setRoot(nestedDialog);
+          std::printf("nested-sheet-present=%d\n", sheet->presentAsSheet(
+            nested, [](int result) { std::printf("nested-sheet-result=%d\n", result); }) ? 1 : 0);
+        }
+      }
+    }
+  }
+  std::shared_ptr<Application> documentApplication;
+  if (documentDemo) {
+    window->setDocumentEdited(true);
+    documentApplication = Application::create();
+    const std::string documentPath = "/tmp/coral-document.txt";
+    window->setCloseRequestHandler([w = window.get(), theme, documentPath,
+                                     documentApplication = documentApplication.get()](
+                                     std::function<void(bool)> done) {
+      Window::Options promptOptions;
+      promptOptions.headless = false;
+      promptOptions.width = 360;
+      promptOptions.height = 220;
+      promptOptions.title = "Unsaved changes";
+      std::shared_ptr<Window> prompt(Window::create(promptOptions).release());
+      if (prompt == nullptr) {
+        done(true);
+        return;
+      }
+      prompt->setTheme(theme);
+      auto dialog = std::make_shared<Dialog>("Unsaved changes", theme.body);
+      dialog->setMessage("Save the document before closing it?");
+      dialog->setDimmed(false);
+      dialog->setFillsBounds(true);
+      dialog->setBounds(Rect::MakeWH(
+        static_cast<float>(prompt->width()) / std::max(1.0f, prompt->uiScale()),
+        static_cast<float>(prompt->height()) / std::max(1.0f, prompt->uiScale())));
+      dialog->addButton("Cancel", {});
+      dialog->addButton("Discard", {});
+      dialog->addButton("Save", {});
+      dialog->setDefaultButton(2);
+      dialog->setOnResult([raw = prompt.get()](int result) {
+        raw->dismissSheet(static_cast<int>(result));
+      });
+      dialog->show();
+      prompt->setRoot(dialog);
+      w->presentAsSheet(prompt, [w, done = std::move(done), documentPath,
+                                   documentApplication](int result) mutable {
+        if (result == 0) {
+          done(false);
+          return;
+        }
+        if (result == 2) {
+          std::ofstream file(documentPath);
+          file << "CoralUI document demo\n";
+          w->markDocumentSaved(documentPath);
+          if (documentApplication != nullptr) {
+            documentApplication->addRecentDocument(documentPath);
+          }
+        }
+        done(true);
+      });
+    });
+  }
   if (clickX >= 0.0f && clickY >= 0.0f) {
     PointerEvent click;
     click.position = { clickX, clickY };

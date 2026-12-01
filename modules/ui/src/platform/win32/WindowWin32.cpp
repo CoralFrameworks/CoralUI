@@ -636,6 +636,8 @@ public:
 
     Win32Platform* mOwner = nullptr;
   };
+  void setWindowHost(WindowHost& host) override { mHost = &host; }
+
   bool pump(WindowHost& host) override {
     mHost = &host;
     const bool envTsf = std::getenv("CORAL_UI_TSF") != nullptr &&
@@ -895,7 +897,6 @@ public:
     return true;
   }
 
-  [[nodiscard]] bool supportsWindowCapture() const override { return true; }
   [[nodiscard]] bool snapshot(graphics::Bitmap* out) override {
     return mSurface != nullptr && mSurface->readback(out);
   }
@@ -1206,6 +1207,11 @@ public:
     }
     SetLayeredWindowAttributes(mHwnd, 0,
       static_cast<BYTE>(std::lround(mOpacity * 255.0f)), LWA_ALPHA);
+  }
+
+  [[nodiscard]] bool supportsBackdrop(const Window::Backdrop backdrop) const override {
+    return backdrop == Window::Backdrop::None || backdrop == Window::Backdrop::Mica ||
+      backdrop == Window::Backdrop::Acrylic;
   }
 
   void setBackdrop(Window::Backdrop backdrop) override {

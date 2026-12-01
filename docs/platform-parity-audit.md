@@ -35,7 +35,7 @@ still by the Windows default `false`. Windows could use `PrintWindow`/WGC for th
 | `TrayIcon` | Yes | X11 XEmbed / Wayland StatusNotifier | Yes (NSStatusItem) | Menu/click behavior needs a real desktop check |
 | `SingleInstance` | Yes | Yes (D-Bus) | Yes (file lock + distributed notification) | NSDistributedNotificationCenter is same-user-session only |
 | `ShellIntegration` | Yes | No | Packaging-level | macOS uses Info.plist document types/URL schemes; see `docs/macos-shell-integration.md` |
-| `JumpList` | Yes | No | Dock menu via CommandRegistry | No portable JumpList API on macOS; see `docs/macos-shell-integration.md` |
+| `JumpList` | Yes (custom tasks + `addJumpListRecentDocument`) | No | Dock menu via CommandRegistry | Portable **recent documents** exist via `Application`; custom JumpList remains Win32-only; see `docs/platform-api-contract.md` |
 | `Clipboard` | Rich MIME, files, virtual files | MIME, PRIMARY, files | Text/HTML/PNG/RTF/file URLs/custom MIME + materialized virtual files | Linux virtual-file promises are missing |
 | `Drag and drop` | OLE | XDND / Wayland data device | `NSDraggingSource`/Destination + drag-out/receive file promises | macOS promise temp files are cleaned after 10 minutes; multi-file/cancel behavior needs Finder validation; Linux promises are incomplete |
 | `FileDialog` | Native | Portal + zenity/kdialog | Native | Linux portal availability varies by desktop |

@@ -107,7 +107,7 @@ portable API、`Window::extension<T>()` 和 `NativeViewLayer` 三条路径提供
 | `Clipboard` | **已扩展**：RTF、自定义 MIME、单事务多格式；`setVirtualFiles` 在 macOS 以私有临时目录物化并发布 file URLs | `src/platform/darwin/ClipboardCocoa.mm` | 临时目录随进程 Clipboard 生命周期清理；与 Windows 的真 promise 语义不同 |
 | `DragSource` | 文本/文件 URL/自定义 MIME；**drag-out 和接收端 file promise 均已实现** | `WindowCocoa.mm` `CoralDragSource`/`CoralDragPromiseDelegate`、`promisedPathsFromPasteboard`；`DragDrop.h` | 接收端把 promise 写入临时目录后作为 `DragPayload::files` 投递；多文件用 150ms quiet period 兜底、临时目录 10 分钟后清理；真实 Finder 行为仍需实测 |
 | `CrashReporter` | 只有 signal + 文本报告，无 minidump | `src/platform/CrashReporterPosix.cpp`；见 `docs/macos-crash-reporting.md` | 产品接 Crashpad/Breakpad 或收集 Apple `.ips`/MetricKit；`writeMiniDump` 明确返回 false |
-| `ShellIntegration` / `JumpList` | **打包级已文档化**：Info.plist 文档类型/URL scheme + `ApplicationLifecycle`；Dock menu 由 `CommandRegistry` 生成 | `docs/macos-shell-integration.md`；`include/ui/platform/win32/` 仍是 Win32 API | 没有运行时可注册 API；产品按文档声明 bundle |
+| `ShellIntegration` / `JumpList` | **打包级已文档化**：Info.plist 文档类型/URL scheme + `ApplicationLifecycle`；Dock menu 由 `CommandRegistry` 生成；最近文档走 portable `Application` | `docs/macos-shell-integration.md`；`docs/platform-api-contract.md` | 没有运行时可注册 API；没有 portable 自定义 JumpList API |
 | `pickScreenColor` | **已实现**：`NSColorSampler`（macOS 10.15+）嵌套 run loop 等待选择 | `src/platform/darwin/ColorDialogCocoa.mm` | 真实吸管交互需桌面手工验收 |
 | `Window::setIcon` | **已实现**：映射 `NSApplication.applicationIconImage`（进程级，不是每窗口） | `WindowCocoa.mm` `setIcon` | 文档标注 macOS 的进程级语义 |
 
@@ -117,7 +117,7 @@ portable API、`Window::extension<T>()` 和 `NativeViewLayer` 三条路径提供
 `announceAccessibility`、`setPowerEventHandler`、`setBackdrop`、`setTaskbarProgress` /
 `setTaskbarOverlayIcon` / `setTaskbarThumbnailButtons`、`setNativeMenuBar`、`textServicesActive` 都已在
 `CocoaPlatform` 中 override；`setNativeViewBounds`、`setToolbar*`、`setSidebar*`、`setTitlebarAccessory*`、
-`showNativePopover`、`print*`、`setBackgroundMaterial`、`setDockBadge`、`requestUserAttention`、
+`showNativePopover`、`print*`、`platform::Backdrop`、`setDockBadge`、`requestUserAttention`、
 `setSecureInputEnabled`、`safeAreaInsets` 等 macOS 语义钩子原本就已实现；`setIcon` 也已映射到应用图标。
 剩余默认 no-op 只有 macOS 不适用的 `setModal` 等无意义钩子。
 
@@ -317,7 +317,7 @@ destination 和 source 都已实现；promise 的自动路径已补齐，真实 
 - [x] accent color 注入当前 Theme（accent/controls.accent/borderFocused），保留原主题以便换色不叠加；
 - [ ] 控件级 template tinting / 自定义主题保留策略（原生控件封装已移除，优先级下降）；
 - [x] 内容视图系统 focus ring（`setContentFocusRingEnabled`，NSFocusRingTypeExterior）；
-- [x] Window background material（`Window::setBackgroundMaterial`，NSVisualEffectView，透明 Metal layer）；
+- [x] Window backdrop/material（`platform::Backdrop` + `Window::Backdrop`，NSVisualEffectView，透明 Metal layer）；
 - [x] ~~原生控件外观对齐 HIG（AppKit `Native*` 封装）~~：`e0f6b1e` 已移除该封装；当前策略是跨平台自绘控件 + `NativeViewLayer` / 系统弹层，见 `docs/native-control-extension.md`；
 - [x] 原生 Popover（`showNativePopover`，NSPopover + NSView）；
 - [x] 原生 DatePicker（`ui/DatePickerPanel.h`，NSDatePicker panel）；
@@ -465,7 +465,7 @@ P2（框架完整性）：
 | 2026-11-23 | 阶段 3 通知：`postUserNotification`/`supportsUserNotifications`（NSUserNotificationCenter）；native smoke 校验能力 | 基础完成，UNUserNotificationCenter/授权待补 |
 | 2026-11-23 | 阶段 3 屏幕录制权限：`ui/ScreenCapture.h`，preflight/request；native smoke 校验非 Unavailable | 权限 API 完成，实际窗口截图/授权流程待补 |
 | 2026-11-23 | 阶段 3 打印：`printWindow` 将当前 snapshot 编码 PNG → NSImage → NSPrintOperation；native smoke 校验能力 | 基础完成，打印面板/分页待手工验收 |
-| 2026-11-23 | 阶段 2 背景材质：`BackgroundMaterial` + NSVisualEffectView 容器，Metal layer 透明；native smoke 校验 effect 安装 | 基础完成，真实 vibrancy/focus ring 待手工验收 |
+| 2026-11-23 | 阶段 2 背景材质：`Window::Backdrop` + NSVisualEffectView 容器，Metal layer 透明；native smoke 校验 effect 安装 | 基础完成，真实 vibrancy/focus ring 待手工验收 |
 | 2026-11-23 | 阶段 2 透明文本：根因是 subpixel 文本 channel mask 不写 alpha；`RenderContext` 标记目标 opacity，非 opaque 时走 grayscale 文本 | 正确修复，新增透明 clear 回归测试并更新真实验收截图 |
 | 2026-11-23 | 阶段 2 字体面板：`showFontPanel`/`hideFontPanel`，NSFontPanel 选择经 CTFont URL 转回 graphics::Font；native smoke 校验能力 | 基础完成，面板交互/variations 待手工验收 |
 | 2026-11-23 | 阶段 2 spell check UI：TextInput `setSpellCheckEnabled` 自动查询并绘制单行/多行红色下划线 | 下划线完成，右键建议/autocorrect/字体面板待补 |
@@ -765,6 +765,11 @@ P2（框架完整性）：
 | 2026-12-01 | NativeMenuItem `CmdOrCtrl` → macOS Command；native smoke 覆盖 | 完成 |
 | 2026-12-01 | 剩余缺口分类：CrashReporter 外部依赖、内容恢复产品侧、Finder/VoiceOver/IME 人工验收 | 文档完成 |
 | 2026-12-02 | 真实桌面验收：NativeMenuBar、TrayIcon 菜单/Quit、Dock 图标+40% progress、NSOpenPanel Cancel；修复 mouseEntered subtype 崩溃、status menu、tray fallback、launch-time panel activation | 通过，截图在 `docs/images/macos-desktop-acceptance-*` |
+| 2026-12-02 | 原生 Sheet：`presentAsSheet/dismissSheet/isSheet/sheetParent/presentedSheet`、Cocoa `beginSheet/endSheet`、parent 持有生命周期、completion 一次、嵌套 sheet 级联/递归渲染、键盘 Esc 根回退、输入 host 绑定；`Dialog::setFillsBounds/setDimmed` 让 sheet 内容覆盖系统卡片；长消息通过 `TextLayout` 换行并增高面板；sheet 关闭 AppKit shadow、present 后聚焦首个控件；headless/native smoke/demo | 完成，系统 sheet material 仍由 WindowServer 控制 |
+| 2026-12-02 | 文档生命周期基础：`setCloseRequestHandler` 异步关闭、`setRepresentedFile`/`setDocumentEdited`/`markDocumentSaved`；headless/native smoke 覆盖 veto | 完成基础，最近文档待补 |
+| 2026-12-02 | macOS 文档关闭流程：`--document-demo` 的 Cancel/Discard/Save sheet、保存到 `/tmp/coral-document.txt`、`markDocumentSaved`、recent documents、关闭协商 | 完成 macOS close 流程，open/save-as 面板仍由产品接入 |
+| 2026-12-02 | 最近文档：`Application::addRecentDocument/clearRecentDocuments`，macOS `NSDocumentController`，Windows `addJumpListRecentDocument/clearJumpList`；Linux no-op fallback | 完成 macOS/Windows，Linux 待补 |
+| 2026-12-02 | Sheet 输入：present 前绑定 child `WindowHost`，parent frame loop 驱动 child；真实指针点击 Accept 可关闭 | 完成，键盘焦点/Esc 待手工 |
 | 2026-12-01 | Gesture priority：`Layer::setGesturePriority`，Began 按优先级排序；test_ui 覆盖 | 完成基础优先级 |
 | 2026-12-01 | `FileDialogOptions.parent` / `NativeAlert parent` 直接映射 `nativeWindowHandle()`；TrayIcon 点击同时触发 handler 和菜单 | 完成 |
 | 2026-12-01 | 新增 `docs/macos-crash-reporting.md`：说明 signal/文本报告与 Crashpad/.ips/MetricKit 的产品选择 | 文档完成 |

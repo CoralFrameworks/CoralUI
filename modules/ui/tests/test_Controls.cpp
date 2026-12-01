@@ -2861,6 +2861,27 @@ TEST(UiControls, DialogCarriesContentAndReportsItsResult) {
   EXPECT_EQ(results.back(), -1) << "Escape reports the cancel result";
 }
 
+TEST(UiControls, DialogWrapsLongMessagesInsteadOfClippingThem) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  Dialog shortDialog("Title", font);
+  shortDialog.setMessage("Short message");
+  shortDialog.setBounds(Rect::MakeWH(280.0f, 400.0f));
+  shortDialog.show();
+  shortDialog.layout();
+
+  Dialog longDialog("Title", font);
+  longDialog.setMessage(
+    "This is a deliberately long dialog message that must wrap inside the panel instead of "
+    "running past the right edge and being clipped by the sheet window.");
+  longDialog.setBounds(Rect::MakeWH(280.0f, 400.0f));
+  longDialog.show();
+  longDialog.layout();
+
+  EXPECT_GT(longDialog.panelBounds().getHeight(), shortDialog.panelBounds().getHeight())
+    << "a wrapped message grows the panel height";
+}
+
 TEST(UiControls, ModalOverlayBlocksThePageAndClosesOnEscape) {
   Window::Options options;
   options.headless = true;

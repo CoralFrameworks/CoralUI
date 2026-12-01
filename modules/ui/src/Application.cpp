@@ -20,6 +20,7 @@
 
 #include "WindowPlatform.h"
 #include "PlatformLifecycle.h"
+#include "RecentDocuments.h"
 
 #include <backend/Device.h>
 #include <core/event/EventHandler.h>
@@ -79,7 +80,7 @@ bool enqueueTask(const std::shared_ptr<ApplicationTaskQueue>& queue, std::functi
   return true;
 }
 
-} // namespace
+} // namespace anonymous
 
 Application::Application()
     : mQueue(std::make_shared<ApplicationTaskQueue>()) {}
@@ -241,6 +242,14 @@ bool Application::applyWindowLayout(const std::vector<WindowLayout>& layout) {
 
 void Application::activateWindow(Window& window) {
   window.raise();
+}
+
+void Application::addRecentDocument(std::string path) {
+  if (!path.empty()) detail::addRecentDocument(path);
+}
+
+void Application::clearRecentDocuments() {
+  detail::clearRecentDocuments();
 }
 
 size_t Application::closeAllWindows() {

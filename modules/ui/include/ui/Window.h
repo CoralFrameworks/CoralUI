@@ -56,6 +56,12 @@ class ThreadedRenderHost;
  * renders only after `requestFrame` (input, a posted task, an animation, a content frame), which is
  * what keeps an idle editor from recording and submitting 60 frames a second.
  */
+/** Result passed to a sheet completion handler. */
+enum class SheetResult : int {
+  Cancelled = 0,
+  Accepted = 1,
+};
+
 enum class FramePolicy {
   Continuous,
   OnDemand,
@@ -242,6 +248,7 @@ class CocoaWindowExtension;
 
 class Window final : public Renderer {
   friend class Application;
+  friend struct WindowImpl;
  public:
   enum class NativePlatform {
     Auto,
@@ -307,16 +314,6 @@ class Window final : public Renderer {
     UnifiedCompact,
   };
 
-  /** Native window background material (macOS NSVisualEffectView). */
-  enum class BackgroundMaterial : uint8_t {
-    None,
-    Sidebar,
-    HeaderView,
-    UnderWindowBackground,
-    ContentBackground,
-    HUDWindow,
-  };
-
   /** One item in the native sidebar context menu. */
   struct SidebarContextAction {
     std::string id;
@@ -340,10 +337,19 @@ class Window final : public Renderer {
     DisplayChange,
   };
   using PowerEventHandler = std::function<void(PowerEvent)>;
+  /**
+   * Cross-platform window backdrop. Windows implements Mica/Acrylic; the macOS backend maps the
+   * material values to NSVisualEffectMaterial; backends without a compositor backdrop ignore it.
+   */
   enum class Backdrop : uint8_t {
     None,
     Mica,
     Acrylic,
+    Sidebar,
+    HeaderView,
+    UnderWindowBackground,
+    ContentBackground,
+    HUDWindow,
   };
   struct Options {
     /**
@@ -543,6 +549,8 @@ class Window final : public Renderer {
    */
   void setRepresentedFile(std::string path);
   [[nodiscard]] const std::string& representedFile() const noexcept;
+  /** Convenience: set the represented path (when non-empty) and clear the edited state. */
+  void markDocumentSaved(std::string path = {});
   /**
    * macOS document-edited dot in the close button; other platforms keep the state for the window.
    */
@@ -636,13 +644,6 @@ class Window final : public Renderer {
    */
   void setSecureInputEnabled(bool enabled);
   [[nodiscard]] bool isSecureInputEnabled() const noexcept;
-  /**
-   * Sets the window's native background material. The Metal layer becomes non-opaque and the window
-   * clear colour gets zero alpha so the effect is visible; None restores the previous clear colour.
-   */
-  void setBackgroundMaterial(BackgroundMaterial material);
-  [[nodiscard]] BackgroundMaterial backgroundMaterial() const noexcept;
-
   /** Enables AppKit's exterior focus ring around the content view. */
   void setContentFocusRingEnabled(bool enabled);
   [[nodiscard]] bool contentFocusRingEnabled() const noexcept;
@@ -652,13 +653,6 @@ class Window final : public Renderer {
   /** Prints to @p path without showing a panel (PDF by default). */
   bool printToFile(std::string_view path);
   [[nodiscard]] bool supportsPrinting() const noexcept;
-
-  /**
-   * Captures the window through ScreenCaptureKit (including native chrome) into @p out.
-   * Requires macOS 14+ and screen-recording permission; returns false when the permission or capture fails.
-   */
-  bool captureWindow(graphics::Bitmap* out);
-  [[nodiscard]] bool supportsWindowCapture() const noexcept;
 
   /** Shows the native share sheet for @p text, anchored at a logical window rectangle. */
   void showShareSheet(std::string_view text, Rect anchor = {});
@@ -774,6 +768,20 @@ class Window final : public Renderer {
   [[nodiscard]] bool isModal() const noexcept;
 
   /**
+   * Presents @p sheet as a native sheet attached to this window.
+   *
+   * The parent keeps the shared sheet alive until it ends and completion runs exactly once.
+   * Sheets may nest; closing a parent sheet first dismisses its nested child sheet.
+   */
+  bool presentAsSheet(std::shared_ptr<Window> sheet,
+    std::function<void(int)> completion = {});
+  /** Ends the current sheet and reports @p result. No-op when no sheet is active. */
+  void dismissSheet(int result = static_cast<int>(SheetResult::Cancelled));
+  [[nodiscard]] bool isSheet() const noexcept;
+  [[nodiscard]] Window* sheetParent() const noexcept;
+  [[nodiscard]] Window* presentedSheet() const noexcept;
+
+  /**
    * The window rectangle in screen coordinates (device pixels).
    *
    * Wayland has no global window position; it returns `{0, 0, width, height}`. A headless window
@@ -788,6 +796,16 @@ class Window final : public Renderer {
    * default (no callback) allows the close.
    */
   void setCloseRequestedCallback(std::function<bool()> callback);
+
+  /**
+   * Asynchronous close negotiation for documents with a save prompt.
+   *
+   * The handler receives a completion function; call `complete(true)` to close, or
+   * `complete(false)`/never to keep the window open. The legacy synchronous callback above is
+   * still used when this handler is empty.
+   */
+  using CloseRequestHandler = std::function<void(std::function<void(bool)>)>;
+  void setCloseRequestHandler(CloseRequestHandler handler);
 
   /** Requests a close through the interceptor; a native close button uses the same path. */
   void requestClose();
@@ -1216,6 +1234,9 @@ class Window final : public Renderer {
   friend class win32::Win32WindowExtension;
   friend class cocoa::CocoaWindowExtension;
   friend class linux_platform::LinuxWindowExtension;
+
+  /** Compatibility implementation used by platform::WindowCapture. */
+  bool captureWindow(graphics::Bitmap* out);
 
   // Platform-specific operations live behind WindowExtension interfaces. These private methods are
   // the compatibility implementation used by the platform extension classes.

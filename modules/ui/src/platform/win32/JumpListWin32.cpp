@@ -195,7 +195,7 @@ bool setJumpListTasks(std::vector<JumpListTask> tasks) {
   }
   return SUCCEEDED(list->CommitList());
 }
-bool addRecentDocument(const std::string_view path) {
+bool addJumpListRecentDocument(const std::string_view path) {
   if (path.empty()) return false;
   const std::wstring wide = utf16(path);
   if (wide.empty()) return false;

@@ -18,11 +18,11 @@ The demo binds these shortcuts while it is the key window:
 
 | Shortcut | Action |
 | --- | --- |
-| Cmd+Shift+M | Toggle `BackgroundMaterial::Sidebar` |
+| Cmd+Shift+M | Toggle `Backdrop::Sidebar` |
 | Cmd+Shift+F | Toggle the native content focus ring |
 | Cmd+Shift+P | Open the native print panel |
 | Cmd+Shift+N | Request notification authorization, then post a notification |
-| Cmd+Shift+C | `captureWindow()` and print the captured size |
+| Cmd+Shift+C | `platform::WindowCapture::capture()` and print the captured size |
 | Cmd+Shift+G | Open `NSFontPanel`; the chosen face/size is printed |
 | Cmd+Shift+S | Open the share sheet |
 | Cmd+Shift+K | Open the native color panel; the selected RGBA is printed |
@@ -314,3 +314,97 @@ Still human-only after this pass:
 ![Native open panel](images/macos-desktop-acceptance-filepanel.png)
 
 ![Acceptance menu open](images/macos-desktop-acceptance-acceptance-menu.png)
+
+## 6h. Native Sheet acceptance
+
+Launch the one-level sheet demo:
+
+```sh
+open -n cmake-build-debug/examples/ui/ui_demo.app --args --sheet-demo --toolbar
+```
+
+`ui_demo` creates a second `Window`, gives it a `Dialog` content root and presents it from the
+gallery window with `Window::presentAsSheet()`. The parent keeps the sheet alive and the completion
+runs once.
+
+Expected:
+
+- the parent dims and its controls stop accepting input;
+- the sheet is an AppKit `NSWindow` whose `sheetParent` is the gallery window;
+- `Cancel`/`Accept` call `sheet->dismissSheet(...)` and report `0`/`1` to the completion;
+- closing the parent first dismisses the sheet and any nested sheet;
+- `--nested-sheet-demo` presents a second sheet from the first; the native smoke also verifies the
+  `sheetParent` chain and completion order.
+
+The 2026-12-02 pass confirmed the AppKit sheet attachment, dimmed parent, `sheetParent` relation,
+content rendering, pointer delivery into the sheet, and programmatic plus pointer-driven
+`dismissSheet` completion. The sheet is bound to its parent frame loop before presentation, so
+input reaches the child `Window` even though the child does not own its own run loop. On the current
+macOS 26 WindowServer the system renders the sheet as a centered card. The native smoke covers
+`dismissSheet`/completion programmatically; real keyboard focus/Esc behavior still needs a human
+pass.
+
+`presentAsSheet()` returns false for a second sheet on the same parent and for a window that is
+already a sheet or already owns a sheet. Nested sheets are supported; `dismissSheet()` cascades from
+the outermost parent. The headless and non-Cocoa fallback keeps the same parent/modal ownership
+state without native attachment.
+
+The Cocoa sheet canvas is made non-opaque before presentation. The native WindowServer still paints
+its own sheet material/shadow, so a transparent sheet is not completely chrome-free; for a dialog
+that should visually own the sheet, disable the Dialog scrim and let it fill the bounds:
+
+```cpp
+dialog->setDimmed(false);
+dialog->setFillsBounds(true);
+```
+
+The `--sheet-demo` path uses that combination. This avoids the previous dark margin between the
+system sheet card and the centered Dialog panel. Dialog messages are laid out with `TextLayout`, so
+long copy wraps and grows the panel instead of drawing past the panel edge. The sheet window also
+disables its AppKit shadow; the remaining rounded surface is drawn by the filling Dialog, not by a
+separate system card. `Window::presentAsSheet()` focuses the first focusable control in the sheet;
+the native smoke covers `NSWindow.sheetParent`, nested sheets, completion order and async close.
+
+![Native AppKit sheet](images/macos-desktop-acceptance-sheet.png)
+
+![Nested AppKit sheets](images/macos-desktop-acceptance-nested-sheet.png)
+
+## 6i. Recent documents
+
+`Application::addRecentDocument(path)` and `clearRecentDocuments()` use
+`NSDocumentController` on macOS. They are intentionally application-level: a `Window` can be
+represented by a file, but only the application knows whether the file belongs in the system recent
+list.
+
+Expected:
+
+- `addRecentDocument("/tmp/example.coral")` adds the URL to the application's recent documents;
+- a non-empty `Window::markDocumentSaved(path)` leaves the edited dot cleared and the represented
+  file set; the product may then call `Application::addRecentDocument(path)`;
+- `clearRecentDocuments()` clears the platform list.
+
+Windows already provides the shell Jump List through
+`ui/platform/win32/JumpList.h` (`SHAddToRecentDocs` / `clearJumpList`), and
+`Application::addRecentDocument` now forwards to it. Linux recent-file integration and a custom Open
+Recent menu for the framework's non-NSDocument windows remain follow-up work.
+
+## 6j. Document close flow
+
+Launch:
+
+```sh
+open -n cmake-build-debug/examples/ui/ui_demo.app --args --document-demo --toolbar
+```
+
+The gallery is marked edited. Close it with the window close button or Cmd+W; the close request
+opens a native sheet with `Cancel`, `Discard`, and `Save`.
+
+- `Cancel` completes the close handler with `false`, so the window stays open;
+- `Discard` completes with `true` and closes without writing;
+- `Save` writes `/tmp/coral-document.txt`, calls `markDocumentSaved(path)`, adds the path to the
+  macOS recent-documents list and closes.
+
+The sheet uses the same `Dialog::setDimmed(false)` + `setFillsBounds(true)` styling as the sheet
+demo, and the first sheet control receives focus.
+
+![Document close sheet](images/macos-desktop-acceptance-document-close.png)

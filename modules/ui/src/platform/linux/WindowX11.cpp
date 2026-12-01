@@ -332,6 +332,8 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     return mDpiScale;
   }
 
+  void setWindowHost(WindowHost& host) override { mHost = &host; }
+
   bool pump(WindowHost& host) override {
 #if defined(CORAL_UI_HAS_ATSPI)
     if (mAccessibility) mAccessibility->pump();

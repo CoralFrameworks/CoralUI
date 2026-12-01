@@ -328,6 +328,15 @@ class WindowPlatform {
   virtual void setTitle(std::string_view title) { (void)title; }
   virtual bool isActive() const { return false; }
   virtual void setRepresentedFile(std::string_view path) { (void)path; }
+  /** Native sheet support; false lets Window fall back to a modal transient. */
+  /** Bind the host before a sheet child is driven by the parent's frame loop. */
+  virtual void setWindowHost(WindowHost& host) { (void)host; }
+  virtual bool presentSheet(WindowPlatform& sheet, std::function<void(int)> completion) {
+    (void)sheet;
+    (void)completion;
+    return false;
+  }
+  virtual void dismissSheet(int result) { (void)result; }
   virtual void setDocumentEdited(bool edited) { (void)edited; }
   virtual void setPosition(int x, int y) {
     (void)x;
@@ -339,6 +348,10 @@ class WindowPlatform {
   }
   virtual void setIcon(std::string_view path) {
     (void)path;
+  }
+  [[nodiscard]] virtual bool supportsBackdrop(Window::Backdrop backdrop) const {
+    (void)backdrop;
+    return false;
   }
   virtual void setBackdrop(Window::Backdrop backdrop) {
     (void)backdrop;
@@ -453,9 +466,6 @@ class WindowPlatform {
     (void)out;
     return false;
   }
-  [[nodiscard]] virtual bool supportsWindowCapture() const {
-    return false;
-  }
   virtual bool printWindow() {
     return false;
   }
@@ -468,9 +478,6 @@ class WindowPlatform {
   }
   virtual void setContentFocusRingEnabled(bool enabled) {
     (void)enabled;
-  }
-  virtual void setBackgroundMaterial(Window::BackgroundMaterial material) {
-    (void)material;
   }
   virtual void showShareSheet(std::string_view text, Rect anchor) {
     (void)text;

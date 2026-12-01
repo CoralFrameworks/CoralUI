@@ -54,7 +54,7 @@ struct JumpListTask {
  * Replaces the application's custom Jump List tasks.
  *
  * Windows builds an `ICustomDestinationList` from shell links and their `PKEY_Title`; recent
- * documents added with `addRecentDocument` remain in the shell-owned category.
+ * documents added with `addJumpListRecentDocument` remain in the shell-owned category.
  */
 [[nodiscard]] bool setJumpListTasks(std::vector<JumpListTask> tasks);
 /**
@@ -63,7 +63,7 @@ struct JumpListTask {
  * Windows uses `SHAddToRecentDocs`, so the shell owns the list and updates it as documents are
  * opened. Other platforms return false.
  */
-[[nodiscard]] bool addRecentDocument(std::string_view path);
+[[nodiscard]] bool addJumpListRecentDocument(std::string_view path);
 
 /** Removes the current application's Jump List, including its recent-document category. */
 [[nodiscard]] bool clearJumpList();
