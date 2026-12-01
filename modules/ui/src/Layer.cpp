@@ -885,10 +885,14 @@ void Layer::setBounds(const Rect& bounds) {
   if (mBounds == bounds) {
     return;
   }
-  invalidateClipMask();
-  addDamage(mBounds);
   const bool sizeChanged = mBounds.getWidth() != bounds.getWidth() ||
                            mBounds.getHeight() != bounds.getHeight();
+  // A moved rounded-clip layer keeps its mask: the bitmap is drawn in its own space, so only a new
+  // size (or radius) needs a new one -- `clipMaskFor` keys the cache accordingly. Dropping it here
+  // made every scrolled frame rebuild every visible rounded mask, which was the Layout page's
+  // dominant frame cost (tens of milliseconds per frame).
+  if (sizeChanged) invalidateClipMask();
+  addDamage(mBounds);
   mBounds = bounds;
   if (sizeChanged) onBoundsSizeChanged();
   setNeedsPaint();
@@ -1457,9 +1461,20 @@ graphics::Bitmap* Layer::clipMaskFor(RenderContext& context) {
   }
   const Rect layerBounds = Rect::MakeLTRB(layerLeft, layerTop, layerRight, layerBottom);
   const float deviceRadius = mClipRadius * std::max(0.001f, canvas.transformScale());
-  if (mClipMask != nullptr && mClipMaskDeviceSize == target &&
-      mClipMaskDeviceBounds == layerBounds && mClipMaskRadius == deviceRadius &&
-      mClipMaskRevision == mClipPathRevision) {
+  // ## A rounded clip's mask does not depend on where the layer is
+  //
+  // The mask is drawn in the bitmap's own space -- the rounded rect is translated to the bitmap origin
+  // -- so it depends on the layer's *size*, the radius and the scale, not on its device position.
+  // Comparing the full bounds made a scrolling page rebuild the mask for every visible rounded element
+  // on every frame, which was the dominant cost of the Layout page's paint (tens of milliseconds per
+  // frame). A path clip is different: its device-space path is baked into the bitmap, so its position
+  // stays in the key.
+  const bool sameRegion = pathClip
+    ? mClipMaskDeviceBounds == layerBounds
+    : (mClipMaskDeviceBounds.getWidth() == layerBounds.getWidth() &&
+       mClipMaskDeviceBounds.getHeight() == layerBounds.getHeight());
+  if (mClipMask != nullptr && mClipMaskDeviceSize == target && sameRegion &&
+      mClipMaskRadius == deviceRadius && mClipMaskRevision == mClipPathRevision) {
     return mClipMask.get();
   }
 
