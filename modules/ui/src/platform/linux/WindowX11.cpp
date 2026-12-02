@@ -39,6 +39,8 @@
 
 #include <poll.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -229,6 +231,20 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   }
 
   bool initialize(std::string* diagnostics) {
+    // NVIDIA's GLX vendor library registers a per-display close hook through GLVND. With the 550
+    // series the library is unloaded when the last GLX context is destroyed, but the hook pointer
+    // remains in the Display: the subsequent XCloseDisplay jumps into unmapped code. Keeping one
+    // reference for the life of the process avoids the teardown crash; Mesa and other vendors do not
+    // provide the library, so the probe is a no-op there.
+    static const bool glxVendorPinned = [] {
+      for (const char* name: { "libGLX_nvidia.so.0", "libGLX_nvidia.so" }) {
+        if (void* library = dlopen(name, RTLD_NOW | RTLD_LOCAL); library != nullptr) {
+          return true;
+        }
+      }
+      return false;
+    }();
+    (void)glxVendorPinned;
     // The phase-2 render thread creates the window surface with this same Display while the UI
     // thread pumps events; Xlib needs its process-wide locks initialized before the first request.
     static const bool threadsInitialized = [] {
@@ -1041,7 +1057,9 @@ class X11Platform final : public WindowPlatform, public ImeHost {
           mWidth = width;
           mHeight = height;
           if (mSurface != nullptr) {
-            mSurface->resize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+            if (!mSurface->resize(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) {
+              mDiagnostics = mSurface->diagnostics();
+            }
           }
           mHost->platformResized(width, height);
         }
@@ -1242,8 +1260,6 @@ std::unique_ptr<WindowPlatform> createX11Platform(const Window::Options& options
 }
 
 } // namespace coral::ui::detail
-
-
 
 
 

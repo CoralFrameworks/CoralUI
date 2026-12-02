@@ -1273,7 +1273,9 @@ void TextInput::showContextMenu(const Point& position) {
   mContextWordBegin = range.first;
   mContextWordEnd = range.second;
   std::vector<std::string> suggestions;
-  if (mContextWordEnd > mContextWordBegin) {
+  // A field with spell checking disabled must not grow suggestion rows: the setting owns both the
+  // underline decoration and the context-menu replacement list.
+  if (mSpellCheckEnabled && mContextWordEnd > mContextWordBegin) {
     const std::string word = mText.substr(mContextWordBegin, mContextWordEnd - mContextWordBegin);
     // Only offer replacements for a word the checker actually flags; guesses for a correct word are
     // noise in a text-field context menu.

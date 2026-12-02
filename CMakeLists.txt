@@ -36,9 +36,16 @@ if (CORALUI_TOP_LEVEL)
     set(IS_HOST_PLATFORM TRUE)
   endif ()
   if (NOT DEFINED CORAL_BUILD_TESTS)
-    set(CORAL_BUILD_TESTS ON CACHE BOOL "Build the CoralUI tests")
+    if (DEFINED CORALUI_BUILD_TESTS)
+      set(CORAL_BUILD_TESTS "${CORALUI_BUILD_TESTS}")
+    else ()
+      set(CORAL_BUILD_TESTS ON)
+    endif ()
   endif ()
-  set(CORALUI_BUILD_TESTS ON CACHE BOOL "Build the CoralUI tests")
+  # The public switch is CORAL_BUILD_TESTS; echo it into CORALUI_BUILD_TESTS so the rest of this file
+  # and the installed package see one value. FORCE is deliberate: a cache entry left from an earlier
+  # configure must not silently turn the suites back on when the caller passed OFF.
+  set(CORALUI_BUILD_TESTS "${CORAL_BUILD_TESTS}" CACHE BOOL "Build the CoralUI tests" FORCE)
 else ()
   if (NOT DEFINED CORAL_BUILD_TESTS)
     set(CORAL_BUILD_TESTS OFF CACHE BOOL "Build the CoralUI tests")

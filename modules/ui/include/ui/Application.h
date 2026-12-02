@@ -173,7 +173,8 @@ class Application {
    * Adds @p path to the platform recent-documents list.
    *
    * macOS uses `NSDocumentController`; Windows uses the shell Jump List through
-   * `SHAddToRecentDocs`. Linux currently keeps no persistent list.
+   * `SHAddToRecentDocs`; Linux writes the freedesktop `recently-used.xbel` list under
+   * `$XDG_DATA_HOME`.
    */
   void addRecentDocument(std::string path);
   /**
@@ -233,4 +234,3 @@ class Application {
 } // namespace coral::ui
 
 #endif // CORAL_UI_APPLICATION_H
-

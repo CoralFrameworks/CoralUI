@@ -1897,6 +1897,7 @@ struct WindowImpl final : detail::WindowHost {
     graphics::Canvas* canvas = platform->beginFrame();
     if (canvas == nullptr) {
       diagnostics = platform->diagnostics();
+      if (diagnostics.empty()) diagnostics = "the platform did not begin a frame";
       running = false;
       return false;
     }
@@ -2067,6 +2068,10 @@ struct WindowImpl final : detail::WindowHost {
     }
     clearFrameDamage();
     if (!presented) {      diagnostics = platform->diagnostics();
+      if (diagnostics.empty()) {
+        diagnostics = damaged ? "the platform did not present the damage frame"
+                              : "the platform did not present the frame";
+      }
       running = false;
       return false;
     }
@@ -3744,5 +3749,4 @@ const Theme& Window::theme() const noexcept {
 }
 
 } // namespace coral::ui
-
 

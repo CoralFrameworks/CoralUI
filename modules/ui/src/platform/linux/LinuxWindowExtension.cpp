@@ -22,7 +22,9 @@
 
 #include "LinuxWindowCapture.h"
 
+#if defined(CORAL_UI_HAS_DBUS)
 #include <dbus/dbus.h>
+#endif
 
 #include <atomic>
 #include <mutex>
@@ -39,6 +41,7 @@ namespace coral::ui::linux_platform {
 struct LinuxWindowExtension::Impl {
   ~Impl() { stop(); }
 
+#if defined(CORAL_UI_HAS_DBUS)
   static DBusHandlerResult filter(DBusConnection*, DBusMessage* message, void* data) {
     auto* self = static_cast<Impl*>(data);
     const char* interface = dbus_message_get_interface(message);
@@ -80,8 +83,15 @@ struct LinuxWindowExtension::Impl {
     const std::lock_guard lock(mutex);
     handler = std::move(next);
   }
+#else
+  void setHandler(Window::PowerEventHandler next) {
+    const std::lock_guard lock(mutex);
+    handler = std::move(next);
+  }
+#endif
 
   void start() {
+#if defined(CORAL_UI_HAS_DBUS)
     DBusError error;
     dbus_error_init(&error);
     connection = dbus_bus_get_private(DBUS_BUS_SYSTEM, &error);
@@ -122,9 +132,11 @@ struct LinuxWindowExtension::Impl {
         dbus_connection_read_write_dispatch(connection, 200);
       }
     });
+#endif
   }
 
   void stop() {
+#if defined(CORAL_UI_HAS_DBUS)
     running.store(false, std::memory_order_release);
     if (thread.joinable()) thread.join();
     if (connection != nullptr) {
@@ -133,9 +145,12 @@ struct LinuxWindowExtension::Impl {
       dbus_connection_unref(connection);
       connection = nullptr;
     }
+#endif
   }
 
+#if defined(CORAL_UI_HAS_DBUS)
   DBusConnection* connection = nullptr;
+#endif
   std::thread thread;
   std::atomic<bool> running{ false };
   std::mutex mutex;
@@ -166,7 +181,11 @@ bool LinuxWindowExtension::capture(const Window& target, graphics::Bitmap* out) 
   if (out == nullptr) return false;
   switch (target.nativePlatform()) {
     case Window::NativePlatform::X11:
+#if defined(CORAL_UI_X11)
       return x11::capture(target, out);
+#else
+      return false;
+#endif
     case Window::NativePlatform::Wayland:
       // Both windows belong to this process; Wayland still forbids reading another client surface.
       return wayland::capture(target, out);

@@ -92,12 +92,16 @@ preflight (`WindowPlatform::canClose`) is synchronous. New code should use
 |---|---|---|
 | Windows | `SHAddToRecentDocs` (recent list); advanced custom tasks use `win32::setJumpListTasks` | recent list and shell Jump List |
 | macOS | `NSDocumentController.noteNewRecentDocumentURL:` / `clearRecentDocuments:` | application recent documents |
-| Linux | No-op fallback | none yet |
+| Linux | freedesktop `recently-used.xbel` under `$XDG_DATA_HOME` (default `~/.local/share`) | per-user recent list shared with the desktop |
 
 Win32 has an additional advanced entry point, `addJumpListRecentDocument`, for code that already
 targets the shell Jump List directly. `Application::clearRecentDocuments` uses
 `SHAddToRecentDocs(SHARD_PIDL, nullptr)` and does not delete custom Jump List tasks; `clearJumpList`
 remains the advanced full-Jump-List clear.
+
+The Linux list is the freedesktop user-wide file, so `clearRecentDocuments` removes that file rather
+than one application's entries; a desktop that wants per-application history should keep its own
+list and use the XBEL only as the shell integration surface.
 
 ### 2.3 Capability matrix
 
@@ -162,16 +166,21 @@ controls unless an airspace overlay is unavoidable. Linux has no cross-client em
 | `SingleInstance` | named mutex + `WM_COPYDATA` | file lock + `NSDistributedNotificationCenter` | session D-Bus |
 | `CrashReporter` | minidump + text report | text/signal report; `writeMiniDump` false; use `.ips`/MetricKit/Crashpad for production | text/signal report |
 | `NativeViewLayer` | native child view overlay | native child view overlay | inert; no cross-client embedding |
-| `screenCaptureAccess` | Granted/no per-app prompt | preflight/request permission | Unavailable |
-| `SystemFonts`, `Locale`, `SystemImage`, `Print`, `ShellIntegration` | native implementations | native implementations | partial/fallback |
+| `screenCaptureAccess` | Granted/no per-app prompt | preflight/request permission | X11 Granted; Wayland probes `org.freedesktop.portal.ScreenCast` and requests through its picker |
+| `SystemFonts` | native implementation | native implementation | fontconfig directories with a real default UI face |
+| `Locale` | native implementation | native implementation | POSIX locale + `nl_langinfo(_l)` |
+| `SystemImage` | Segoe symbol fonts | SF Symbols | no standard symbol font; fallback |
+| `Print`, `ShellIntegration` | native implementations | native implementations | partial/fallback |
+| `SpellCheck` | Windows spell checker | NSSpellChecker | Enchant 2 loaded with `dlopen`; no-op when absent |
+| `ColorDialog` | `ChooseColor` | `NSColorPanel` | `zenity --color-selection` / `kdialog --getcolor`; screen eyedropper unavailable |
 
 ### 2.7 Accessibility and IME
 
 | Area | Windows | macOS | Linux |
 |---|---|---|---|
 | tree | UIA | `NSAccessibility` | AT-SPI Accessible/Component/Action |
-| text/value/selection | UIA patterns | AX properties | AT-SPI text/value/selection missing |
-| tables | UIA Grid/GridItem | AX grid metadata | AT-SPI table missing |
+| text/value/selection | UIA patterns | AX properties | AT-SPI Text/EditableText/Value/Selection |
+| tables | UIA Grid/GridItem | AX grid metadata | AT-SPI Table/Grid properties and cell lookup |
 | announcement | UIA notification | accessibility announcement | AT-SPI announcement |
 | IME | IMM32 default, TSF opt-in | `NSTextInputClient` | XIM/IBus/Wayland text-input |
 
@@ -204,7 +213,9 @@ controls unless an airspace overlay is unavoidable. Linux has no cross-client em
 - X11 and Wayland have different protocols. X11 supports `XGetImage` capture and XEmbed tray;
   Wayland supports same-process capture and StatusNotifierItem.
 - There is no native menu bar, taskbar, backdrop or capture-exclusion protocol common to desktops.
-- Wayland external capture requires a portal/PipeWire permission flow that is not implemented.
+- Wayland external capture needs a portal/PipeWire consumer. The portal permission probe and picker
+  are implemented for `screenCaptureAccess`/`requestScreenCaptureAccess`; `platform::WindowCapture`
+  still only receives a CoralUI `Window`, so a foreign surface has no target to fill.
 - AT-SPI currently exposes Accessible/Component/Action only; text/value/selection/table are major
   gaps.
 
@@ -214,7 +225,7 @@ controls unless an airspace overlay is unavoidable. Linux has no cross-client em
 |---|---|---|
 | Windows | Product-level general GUI implementation; build and native suite previously passed (833 tests, 831 passed, 2 skipped in the recorded audit) | Windows CI script and native suite |
 | macOS | Local Debug build, `test_ui`, `ui_native_smoke`, `ui_native_ax_smoke` pass; hosted CI is the final gate | macOS workflow + manual WindowServer checks |
-| Linux | Builds and runs under WSLg; 816 tests, 811 passed, 4 skipped in the recorded audit; no Linux CI workflow | WSLg/manual |
+| Linux | Builds and runs under Xorg; 837 tests, 829 passed, 8 skipped in the recorded audit (`scripts/build-linux.sh`); no Linux CI workflow | Xorg + `scripts/build-linux.sh --native`/manual WindowServer checks |
 
 Known verification gaps:
 
@@ -222,8 +233,11 @@ Known verification gaps:
   behavior still need a real desktop session.
 - Windows: TSF candidate-window/commit edge cases and some notification identity paths need a real
   desktop IME/session.
-- Linux: no CI workflow, AT-SPI text/selection/table, Linux spell check/input settings/native panels,
-  external Wayland capture and virtual-file promises.
+- Linux: no CI workflow, AT-SPI nested relation events, input-source change monitoring, native
+  colour/font panels, virtual-file promises, and external Wayland window capture through the
+  ScreenCast portal. `WindowCapture::capture(const Window&)` only names a CoralUI window, so it can
+  snapshot same-process surfaces; selecting a foreign compositor surface would need either a portal
+  picker API or a new capture entry point that returns the selected stream.
 
 ## 4. Verification commands
 
@@ -231,6 +245,17 @@ Known verification gaps:
 cmake --build cmake-build-debug -j8 --target test_ui ui_native_smoke ui_native_ax_smoke ui_demo
 ctest --test-dir cmake-build-debug --output-on-failure \
   -R "^(test_ui|ui_native_smoke|ui_native_ax_smoke)$"
+```
+
+Linux one-command flow (bootstraps `.gitmodules`, builds, tests and optionally packages):
+
+```sh
+./scripts/bootstrap.sh
+./scripts/build-linux.sh
+./scripts/build-linux.sh --package
+# Rootless development packages for a minimal Debian/Ubuntu image:
+./scripts/linux-deps.sh --sysroot .deps/linux-sysroot
+CORAL_LINUX_SYSROOT=.deps/linux-sysroot ./scripts/build-linux.sh
 ```
 
 macOS shell integration smoke:
