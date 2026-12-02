@@ -153,6 +153,31 @@ class GalleryPage final : public Layer {
   bool mFullSize = false;
 };
 
+/**
+ * Keeps the gallery page at the window's logical size.
+ *
+ * The page has explicit bounds rather than layout parameters, so it does not follow the root when
+ * the window is resized. That matters on a scaled display: the window is 1600x1200 device pixels
+ * at 200%, while the page lays out at 800x600 logical units. Without this, a resize leaves the page
+ * at its old size and the renderer draws it into one corner of the larger target.
+ */
+class PageRoot final : public Layer {
+ public:
+  explicit PageRoot(std::shared_ptr<Layer> page) : mPage(std::move(page)) {}
+
+  void layout() override {
+    if (mPage != nullptr) {
+      const Rect area = bounds();
+      mPage->setBounds(Rect::MakeWH(area.getWidth(), area.getHeight()));
+      mPage->measure(Size{ area.getWidth(), area.getHeight() });
+      mPage->layout();
+    }
+  }
+
+ private:
+  std::shared_ptr<Layer> mPage;
+};
+
 std::shared_ptr<const graphics::Image> galleryIcon() {
   graphics::Bitmap bitmap = graphics::Bitmap::allocate(16, 16);
   graphics::Pixmap pixels = bitmap.lockPixels();
@@ -544,10 +569,10 @@ int main(int argc, char** argv) {
   }
 
   std::shared_ptr<TextInput> inputField;
-  auto root = std::make_shared<Layer>();
+  auto page = std::make_shared<GalleryPage>(window.get(), fullSizeContentView);
+  auto root = std::make_shared<PageRoot>(page);
   if (acceptance) root->setBackgroundColor(Color::MakeRGBA8(0, 0, 0, 0));
   else root->setBackgroundColorRole(ThemeColorRole::Background);
-  auto page = std::make_shared<GalleryPage>(window.get(), fullSizeContentView);
   // The layer tree lays out at width()/uiScale() logical units on every platform.
   page->setBounds(Rect::MakeWH(static_cast<float>(window->width()) / windowScale,
     static_cast<float>(window->height()) / windowScale));
