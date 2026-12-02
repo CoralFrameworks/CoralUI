@@ -487,7 +487,9 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     return true;
   }
   [[nodiscard]] bool isInteractivelyResizing() const override {
-    return mResizePending;
+    if (mResizePending) return true;
+    if (mLastConfigure == std::chrono::steady_clock::time_point{}) return false;
+    return std::chrono::steady_clock::now() - mLastConfigure < std::chrono::milliseconds(200);
   }
   bool recreate() override {
     if (mOptions.renderHost == RenderHostKind::RenderThread) return true;
@@ -1074,6 +1076,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
           mWidth = width;
           mHeight = height;
           mResizePending = true;
+          mLastConfigure = std::chrono::steady_clock::now();
           // Do not rebuild the swapchain here. A live resize delivers a ConfigureNotify for every
           // pointer motion, and rebuilding the window targets in the event handler destroys the
           // frame the compositor is about to use: the window stays black until the drag ends, and a
@@ -1266,6 +1269,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   int mWidth = 0;
   int mHeight = 0;
   bool mResizePending = false;
+  std::chrono::steady_clock::time_point mLastConfigure{};
   Point mLastPointer{};
   float mDpiScale = 1.0f;
   std::string mDiagnostics;

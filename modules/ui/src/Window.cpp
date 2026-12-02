@@ -3054,7 +3054,8 @@ bool Window::tick(const bool blockOnIdle) {
     mImpl->frameCount < mImpl->options.frameLimit;
   // An occluded window keeps its pending request (do not exchange it away): the first visible tick
   // then renders, while the idle loop can stay parked without a full repaint per animation tick.
-  bool wanted = mImpl->policy == FramePolicy::Continuous || animating || limitPending;
+  const bool resizing = mImpl->platform != nullptr && mImpl->platform->isInteractivelyResizing();
+  bool wanted = mImpl->policy == FramePolicy::Continuous || animating || limitPending || resizing;
   if (!wanted && !mImpl->occluded) {
     wanted = mImpl->frameWanted.exchange(false, std::memory_order_acq_rel);
   }
