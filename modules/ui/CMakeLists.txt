@@ -450,11 +450,15 @@ if (UNIX AND NOT APPLE)
   # a minimal image without libdbus still builds a working X11/headless window and uses the portable
   # no-op fallbacks.
   find_package(PkgConfig QUIET)
+  set(CORAL_DBUS_AVAILABLE FALSE)
   if (PkgConfig_FOUND)
     pkg_check_modules(CORAL_DBUS QUIET IMPORTED_TARGET dbus-1)
+    if (CORAL_DBUS_FOUND AND TARGET PkgConfig::CORAL_DBUS)
+      set(CORAL_DBUS_AVAILABLE TRUE)
+    endif ()
   endif ()
   target_sources(${TARGET} PRIVATE src/platform/linux/LinuxWindowExtension.cpp)
-  if (CORAL_DBUS_FOUND)
+  if (CORAL_DBUS_AVAILABLE)
     target_sources(${TARGET} PRIVATE
         src/platform/linux/SingleInstanceLinux.cpp
         src/platform/linux/NotificationLinux.cpp
@@ -480,7 +484,7 @@ if (UNIX AND NOT APPLE)
       src/platform/linux/ScreenCaptureLinux.cpp
       src/platform/linux/InputSourceLinux.cpp
       src/platform/linux/wayland/WindowCaptureWayland.cpp)
-  if (CORAL_DBUS_FOUND)
+  if (CORAL_DBUS_AVAILABLE)
     target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WaylandScreenCast.cpp)
   else ()
     target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WaylandScreenCastStub.cpp)
@@ -893,7 +897,7 @@ if (UNIX AND NOT APPLE)
 
   # The AT-SPI tree is the one D-Bus consumer that is independent of the window system; its source is
   # selected here so a headless build with libdbus still publishes accessibility for a window.
-  if (CORAL_DBUS_FOUND)
+  if (CORAL_DBUS_AVAILABLE)
     target_sources(${TARGET} PRIVATE src/platform/linux/AtspiBridge.cpp)
     target_compile_definitions(${TARGET} PRIVATE CORAL_UI_HAS_ATSPI=1)
   else ()

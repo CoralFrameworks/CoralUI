@@ -31,7 +31,9 @@
 #include <graphics/Bitmap.h>
 #include <graphics/Font.h>
 
+#if defined(CORAL_UI_HAS_DBUS)
 #include <dbus/dbus.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -136,6 +138,7 @@ class XEmbedTrayHost {
   XErrorHandler previousErrorHandler = nullptr;
 };
 
+#if defined(CORAL_UI_HAS_DBUS)
 class StatusNotifierWatcherMock {
  public:
   ~StatusNotifierWatcherMock() { stop(); }
@@ -287,6 +290,7 @@ class NotificationService {
   std::thread thread;
   std::atomic<bool> running{ false };
 };
+#endif
 } // namespace
 
 TEST(UiLinux, TrayIconDocksIntoAnXEmbedManager) {
@@ -304,6 +308,7 @@ TEST(UiLinux, TrayIconDocksIntoAnXEmbedManager) {
 }
 
 
+#if defined(CORAL_UI_HAS_DBUS)
 TEST(UiLinux, NotificationPostsAndDispatchesAction) {
   NotificationService service;
   if (!service.start()) GTEST_SKIP() << "no session D-Bus is available";
@@ -318,6 +323,7 @@ TEST(UiLinux, NotificationPostsAndDispatchesAction) {
   }
   EXPECT_TRUE(activated.load(std::memory_order_acquire));
 }
+#endif
 
 TEST(UiLinux, WaylandWindowCaptureUsesTheClientSnapshot) {
   coral::ui::Window::Options options;
@@ -337,6 +343,7 @@ TEST(UiLinux, WaylandWindowCaptureUsesTheClientSnapshot) {
   EXPECT_EQ(bitmap.height(), 200);
 }
 
+#if defined(CORAL_UI_HAS_DBUS)
 TEST(UiLinux, WaylandTrayRegistersWithStatusNotifierWatcher) {
   if (std::getenv("WAYLAND_DISPLAY") == nullptr) GTEST_SKIP() << "no Wayland session";
   StatusNotifierWatcherMock watcher;
@@ -346,6 +353,7 @@ TEST(UiLinux, WaylandTrayRegistersWithStatusNotifierWatcher) {
   EXPECT_TRUE(watcher.waitRegistered());
   EXPECT_TRUE(tray->setMenu({ { 1, "Open", false, true, false } }, [](uint32_t) {}));
 }
+#endif
 
 TEST(UiLinux, X11CrossWindowCaptureUsesTheTargetSize) {
   coral::ui::Window::Options sourceOptions;
