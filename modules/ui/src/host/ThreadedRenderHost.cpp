@@ -182,6 +182,7 @@ bool ThreadedRenderHost::Impl::createTarget(const uint64_t id, const Options& op
     configuration.sampleCount = 1;
     configuration.presentMode = backend::PresentMode::Mailbox;
     configuration.outputColorSpace = options.outputColorSpace;
+    configuration.jobSystem = options.jobSystem;
     configuration.preferred = toBackend(options.rendererApi);
     if (device != nullptr) {
       target->windowSurface = graphics::gpu::WindowSurface::makeOn(device.get(), configuration);
@@ -203,6 +204,7 @@ bool ThreadedRenderHost::Impl::createTarget(const uint64_t id, const Options& op
     configuration.stencil = true;
     configuration.sampleCount = 1;
     configuration.maxFramesInFlight = 1;
+    configuration.jobSystem = options.jobSystem;
     configuration.label = options.label;
     if (device != nullptr) {
       target->surface = graphics::gpu::Surface::makeOn(device.get(), configuration);

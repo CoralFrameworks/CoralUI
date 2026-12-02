@@ -38,6 +38,10 @@
 #include <string>
 #include <vector>
 
+namespace utils {
+class JobSystem;
+} // namespace utils
+
 namespace coral::ui {
 
 class CommandRegistry;
@@ -385,6 +389,21 @@ class Window final : public Renderer {
  * thread (`RenderThread`). Defaults to `SameThread`, the historical path.
      */
     RenderHostKind renderHost = RenderHostKind::SameThread;
+
+    /**
+     * Worker pool for the renderer's CPU stages, or null to let the window create one.
+     *
+     * Coverage-field rasterisation, path precompilation and the image placement stage are parallel
+     * across independent work, and they are the window's largest CPU cost on a frame that reveals new
+     * content: measured at 3840x2400, a page's first paint spends 50 ms rasterising its coverage fields
+     * on one thread. The renderer's own measurement puts the pool at a 3.9x speed-up of that stage.
+     *
+     * Null asks the window to create and own a pool sized to the machine, which is what an application
+     * wants unless it already has one: pass a pool here to share it (it is **borrowed**, so it must
+     * outlive the window) or to control its thread count. The pool is also handed to a render-thread
+     * host, so every path the window can take uses it.
+     */
+    utils::JobSystem* jobSystem = nullptr;
 
     /**
      * Advanced: an application/session host shared by several windows. `Application` installs one

@@ -35,6 +35,10 @@ namespace backend {
 class Device;
 }
 
+namespace utils {
+class JobSystem;
+} // namespace utils
+
 namespace coral::ui::host {
 
 /**
@@ -75,6 +79,13 @@ class ThreadedRenderHost final : public RenderHost {
     /** Swapchain colour space requested by the owning window. */
     backend::SwapchainColorSpace outputColorSpace = backend::SwapchainColorSpace::Srgb;
     const char* label = "ui-threaded-host";
+    /**
+     * Worker pool handed to the surface's renderer, or null for single-threaded CPU stages.
+     *
+     * Borrowed: the owner must outlive the host. See `Window::Options::jobSystem` for why a pool is
+     * worth having at all.
+     */
+    utils::JobSystem* jobSystem = nullptr;
   };
 
   using PresentationCallback = std::function<void(const FrameCompletion&)>;

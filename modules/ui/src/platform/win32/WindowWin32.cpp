@@ -1544,6 +1544,7 @@ public:
 private:
   bool createSurface() {
     graphics::gpu::WindowSurface::Configuration configuration;
+    configuration.jobSystem = mOptions.jobSystem;
   configuration.hdrOutput = mOptions.hdrOutput;
     configuration.nativeWindow = mHwnd;
     // The WGL backend needs the window's device context as well as its HWND. Without it the

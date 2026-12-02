@@ -3124,6 +3124,7 @@ class CocoaPlatform final : public WindowPlatform {
       return false;
     }
     graphics::gpu::WindowSurface::Configuration configuration;
+    configuration.jobSystem = mOptions.jobSystem;
     configuration.nativeWindow = (__bridge void*) mMetalLayer;
     configuration.nativeWindowSystem = backend::NativeWindowSystem::Metal;
     configuration.width = static_cast<uint32_t>(mWidth);

@@ -15,6 +15,8 @@
  */
 
 #include <ui/Window.h>
+
+#include <utils/JobSystem.h>
 #include <ui/CandidateListView.h>
 #include <ui/Popup.h>
 #include <backend/Device.h>
@@ -109,6 +111,14 @@ struct WindowImpl final : detail::WindowHost {
   }
 
   Window::Options options;
+  /**
+   * The pool this window created for `options.jobSystem` being null.
+   *
+   * Declared here, right after the options, so it is destroyed **after** everything below it -- the
+   * platform and the render host both hand the pointer to a surface whose renderer keeps using it, and
+   * a pool destroyed before them is a use-after-free on the render thread rather than a slow frame.
+   */
+  std::unique_ptr<utils::JobSystem> ownedJobSystem;
   /** Debug guard: the layer tree, layout, input and recording all belong to this thread. */
   host::ThreadAffinity uiAffinity{ "window-ui" };
   std::string windowTitle;
@@ -1508,6 +1518,7 @@ struct WindowImpl final : detail::WindowHost {
       }
     }
     hostOptions.label = options.headless ? "ui-headless-threaded" : "ui-window-threaded";
+    hostOptions.jobSystem = options.jobSystem;
     return hostOptions;
   }
 
@@ -2194,11 +2205,18 @@ std::unique_ptr<Window> Window::create(const Options& options) {
 
   auto impl = std::make_unique<WindowImpl>(options);
   impl->policy = options.framePolicy;
+  // The renderer's CPU stages are parallel across independent work and the whole window is one
+  // application of that: a first paint rasterises every coverage field the page owns. A caller that did
+  // not bring a pool gets one, because the alternative default is a 50 ms frame spent on one thread.
+  if (impl->options.jobSystem == nullptr) {
+    impl->ownedJobSystem = std::make_unique<utils::JobSystem>(0, "coral-ui");
+    impl->options.jobSystem = impl->ownedJobSystem.get();
+  }
   std::string platformDiagnostics;
   backend::Device* sharedDevice = options.sharedDevice != nullptr
     ? static_cast<backend::Device*>(options.sharedDevice->nativeHandle())
     : nullptr;
-  impl->platform = detail::createWindowPlatform(options, sharedDevice, &platformDiagnostics);
+  impl->platform = detail::createWindowPlatform(impl->options, sharedDevice, &platformDiagnostics);
   if (impl->platform == nullptr) {
     impl->diagnostics = platformDiagnostics.empty() ? "no UI platform is available" : platformDiagnostics;
     gLastCreationError = impl->diagnostics;

@@ -1354,6 +1354,7 @@ class WaylandPlatform final : public WindowPlatform {
 
   bool createSurface() {
     graphics::gpu::WindowSurface::Configuration configuration;
+    configuration.jobSystem = mOptions.jobSystem;
   configuration.hdrOutput = mOptions.hdrOutput;
     configuration.nativeWindow = mWlSurface;
     configuration.nativeWindowExtra = mEglWindow;

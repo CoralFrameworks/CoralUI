@@ -997,6 +997,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
 
   bool createSurface() {
     graphics::gpu::WindowSurface::Configuration configuration;
+    configuration.jobSystem = mOptions.jobSystem;
   configuration.hdrOutput = mOptions.hdrOutput;
     configuration.nativeWindow = reinterpret_cast<void*>(static_cast<uintptr_t>(mWindow));
     configuration.nativeDisplay = mDisplay;
