@@ -130,7 +130,9 @@ int main() {
   damaged->setRepaintBoundary(true);
   root->addChild(damaged);
   if (!window->renderFrame()) {
-    std::fprintf(stderr, "FAIL: the native frame with a damage child did not render\n");
+    std::fprintf(stderr, "FAIL: the native frame with a damage child did not render: %s "
+        "(running=%d frames=%d requested=%d)\n", window->diagnostics().c_str(),
+      window->running() ? 1 : 0, window->frameCount(), window->frameRequested() ? 1 : 0);
     return 1;
   }
   damaged->setColor(graphics::Color::MakeRGBA8(0, 255, 0, 255));

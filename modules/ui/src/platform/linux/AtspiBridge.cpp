@@ -23,8 +23,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -164,6 +166,239 @@ void appendObjectRef(DBusMessageIter* iter, const std::string& bus, const std::s
   dbus_message_iter_close_container(iter, &structure);
 }
 
+// AT-SPI addresses text in UTF-16 code units (the same unit Windows UIA uses), while the toolkit
+// stores UTF-8. These helpers are the one conversion boundary.
+std::u16string utf8ToUtf16(const std::string_view text) {
+  std::u16string result;
+  result.reserve(text.size());
+  std::size_t index = 0;
+  const auto continuation = [&text](const std::size_t offset) {
+    return offset < text.size() &&
+      (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80;
+  };
+  while (index < text.size()) {
+    const unsigned char lead = static_cast<unsigned char>(text[index]);
+    uint32_t codePoint = 0xFFFD;
+    std::size_t length = 1;
+    if (lead < 0x80) {
+      codePoint = lead;
+    } else if ((lead & 0xE0) == 0xC0 && continuation(index + 1)) {
+      codePoint = ((lead & 0x1Fu) << 6) |
+        (static_cast<unsigned char>(text[index + 1]) & 0x3Fu);
+      length = 2;
+      if (codePoint < 0x80) codePoint = 0xFFFD;
+    } else if ((lead & 0xF0) == 0xE0 && continuation(index + 1) &&
+        continuation(index + 2)) {
+      codePoint = ((lead & 0x0Fu) << 12) |
+        ((static_cast<unsigned char>(text[index + 1]) & 0x3Fu) << 6) |
+        (static_cast<unsigned char>(text[index + 2]) & 0x3Fu);
+      length = 3;
+      if (codePoint < 0x800 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+        codePoint = 0xFFFD;
+      }
+    } else if ((lead & 0xF8) == 0xF0 && continuation(index + 1) &&
+        continuation(index + 2) && continuation(index + 3)) {
+      codePoint = ((lead & 0x07u) << 18) |
+        ((static_cast<unsigned char>(text[index + 1]) & 0x3Fu) << 12) |
+        ((static_cast<unsigned char>(text[index + 2]) & 0x3Fu) << 6) |
+        (static_cast<unsigned char>(text[index + 3]) & 0x3Fu);
+      length = 4;
+      if (codePoint < 0x10000 || codePoint > 0x10FFFF) codePoint = 0xFFFD;
+    }
+    if (codePoint <= 0xFFFF) {
+      result.push_back(static_cast<char16_t>(codePoint));
+    } else {
+      codePoint -= 0x10000;
+      result.push_back(static_cast<char16_t>(0xD800 + (codePoint >> 10)));
+      result.push_back(static_cast<char16_t>(0xDC00 + (codePoint & 0x3FF)));
+    }
+    index += length;
+  }
+  return result;
+}
+
+std::string utf16ToUtf8(const std::u16string_view text) {
+  std::string result;
+  result.reserve(text.size());
+  for (std::size_t index = 0; index < text.size(); ++index) {
+    uint32_t codePoint = text[index];
+    if (codePoint >= 0xD800 && codePoint <= 0xDBFF && index + 1 < text.size() &&
+        text[index + 1] >= 0xDC00 && text[index + 1] <= 0xDFFF) {
+      codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (text[index + 1] - 0xDC00);
+      ++index;
+    } else if (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
+      codePoint = 0xFFFD;
+    }
+    if (codePoint < 0x80) {
+      result.push_back(static_cast<char>(codePoint));
+    } else if (codePoint < 0x800) {
+      result.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
+      result.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+    } else if (codePoint < 0x10000) {
+      result.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
+      result.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+      result.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+    } else {
+      result.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
+      result.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
+      result.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+      result.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+    }
+  }
+  return result;
+}
+
+int textLength(const AccessibilityNode& node) {
+  return static_cast<int>(utf8ToUtf16(node.value).size());
+}
+
+std::u16string textSlice(const AccessibilityNode& node, const int start, const int end) {
+  const std::u16string text = utf8ToUtf16(node.value);
+  const int length = static_cast<int>(text.size());
+  const int begin = std::clamp(start < 0 ? 0 : start, 0, length);
+  const int finish = std::clamp(end < 0 ? length : end, begin, length);
+  return text.substr(static_cast<std::size_t>(begin),
+    static_cast<std::size_t>(finish - begin));
+}
+
+struct TextRange {
+  std::string text;
+  int start = 0;
+  int end = 0;
+};
+
+bool isWordCharacter(const char16_t character) {
+  if (character == u' ' || character == u'\t' || character == u'\n' || character == u'\r') {
+    return false;
+  }
+  switch (character) {
+    case u'.': case u',': case u';': case u':': case u'!': case u'?':
+    case u'(': case u')': case u'[': case u']': case u'{': case u'}':
+    case u'"': case u'\'':
+      return false;
+    default:
+      return true;
+  }
+}
+
+bool isSentenceSeparator(const char16_t character) {
+  return character == u'.' || character == u'!' || character == u'?' || character == u'\n';
+}
+
+TextRange rangeAt(const std::u16string& text, const int offset, const uint32_t granularity) {
+  const int length = static_cast<int>(text.size());
+  if (length == 0) return {};
+  int position = std::clamp(offset, 0, length - 1);
+  if (granularity == 0) {
+    return { utf16ToUtf8(text.substr(static_cast<std::size_t>(position), 1)), position,
+      position + 1 };
+  }
+
+  int start = position;
+  int end = position + 1;
+  if (granularity == 3 || granularity == 4) {
+    while (start > 0 && !isSentenceSeparator(text[static_cast<std::size_t>(start - 1)])) --start;
+    while (end < length && !isSentenceSeparator(text[static_cast<std::size_t>(end)])) ++end;
+    while (end < length && isSentenceSeparator(text[static_cast<std::size_t>(end)])) ++end;
+  } else if (granularity == 5 || granularity == 6) {
+    while (start > 0 && text[static_cast<std::size_t>(start - 1)] != u'\n') --start;
+    while (end < length && text[static_cast<std::size_t>(end)] != u'\n') ++end;
+  } else {
+    while (start > 0 && isWordCharacter(text[static_cast<std::size_t>(start - 1)])) --start;
+    while (end < length && isWordCharacter(text[static_cast<std::size_t>(end)])) ++end;
+  }
+  return { utf16ToUtf8(text.substr(static_cast<std::size_t>(start),
+    static_cast<std::size_t>(end - start))), start, end };
+}
+
+void appendString(DBusMessageIter* iter, const std::string& value) {
+  const char* text = value.c_str();
+  dbus_message_iter_append_basic(iter, DBUS_TYPE_STRING, &text);
+}
+
+void appendInt(DBusMessageIter* iter, const int value) {
+  const dbus_int32_t number = value;
+  dbus_message_iter_append_basic(iter, DBUS_TYPE_INT32, &number);
+}
+
+void appendUInt(DBusMessageIter* iter, const uint32_t value) {
+  const dbus_uint32_t number = value;
+  dbus_message_iter_append_basic(iter, DBUS_TYPE_UINT32, &number);
+}
+
+void appendDouble(DBusMessageIter* iter, const double value) {
+  dbus_message_iter_append_basic(iter, DBUS_TYPE_DOUBLE, &value);
+}
+
+struct PropertySpec {
+  std::string name;
+  std::string signature;
+  std::function<void(DBusMessageIter*)> append;
+};
+
+std::vector<PropertySpec> propertiesFor(const std::string& interface,
+    const AccessibilityNode& node, const bool appRoot, const std::string& busName) {
+  std::vector<PropertySpec> properties;
+  const auto version = [&properties] {
+    properties.push_back({ "version", "u",
+      [](DBusMessageIter* iter) { appendUInt(iter, 1); } });
+  };
+  const auto integer = [&properties](const char* name, const int value) {
+    properties.push_back({ name, "i",
+      [value](DBusMessageIter* iter) { appendInt(iter, value); } });
+  };
+  const auto number = [&properties](const char* name, const double value) {
+    properties.push_back({ name, "d",
+      [value](DBusMessageIter* iter) { appendDouble(iter, value); } });
+  };
+  const auto text = [&properties](const char* name, const std::string& value) {
+    properties.push_back({ name, "s",
+      [value](DBusMessageIter* iter) { appendString(iter, value); } });
+  };
+  const auto nullObject = [&properties, &busName](const char* name) {
+    properties.push_back({ name, "(so)", [busName](DBusMessageIter* iter) {
+      appendObjectRef(iter, busName, kNullPath);
+    } });
+  };
+
+  if (interface == "org.a11y.atspi.Action") {
+    version();
+    integer("NActions", !appRoot &&
+      static_cast<uint8_t>(node.actions) != 0 ? 1 : 0);
+  } else if (interface == "org.a11y.atspi.Value") {
+    version();
+    const AccessibleRange range = node.range.value_or(AccessibleRange{});
+    number("MinimumValue", range.minimum);
+    number("MaximumValue", range.maximum);
+    number("MinimumIncrement", range.step);
+    number("CurrentValue", range.value);
+    text("Text", atspiName(node));
+  } else if (interface == "org.a11y.atspi.Text") {
+    version();
+    integer("CharacterCount", appRoot ? 0 : textLength(node));
+    integer("CaretOffset", appRoot ? 0 : (node.textSelection ? node.textSelection->start : 0));
+  } else if (interface == "org.a11y.atspi.EditableText") {
+    version();
+  } else if (interface == "org.a11y.atspi.Selection") {
+    version();
+    int selected = 0;
+    for (const AccessibilityNode& child: node.children) {
+      if (child.selected) ++selected;
+    }
+    integer("NSelectedChildren", appRoot ? 0 : selected);
+  } else if (interface == "org.a11y.atspi.Table") {
+    version();
+    const AccessibleGrid grid = node.grid.value_or(AccessibleGrid{});
+    integer("NRows", grid.rows);
+    integer("NColumns", grid.columns);
+    nullObject("Caption");
+    nullObject("Summary");
+    integer("NSelectedRows", 0);
+    integer("NSelectedColumns", 0);
+  }
+  return properties;
+}
+
 const char* kIntrospectionXml = R"XML(<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <node>
   <interface name="org.a11y.atspi.Accessible">
@@ -195,7 +430,95 @@ const char* kIntrospectionXml = R"XML(<!DOCTYPE node PUBLIC "-//freedesktop//DTD
     <method name="DoAction"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
     <method name="GetName"><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
     <method name="GetDescription"><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
+    <method name="GetLocalizedName"><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
     <method name="GetKeyBinding"><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
+    <property name="version" type="u" access="read"/>
+    <property name="NActions" type="i" access="read"/>
+  </interface>
+  <interface name="org.a11y.atspi.Value">
+    <property name="version" type="u" access="read"/>
+    <property name="MinimumValue" type="d" access="read"/>
+    <property name="MaximumValue" type="d" access="read"/>
+    <property name="MinimumIncrement" type="d" access="read"/>
+    <property name="CurrentValue" type="d" access="readwrite"/>
+    <property name="Text" type="s" access="read"/>
+  </interface>
+  <interface name="org.a11y.atspi.Text">
+    <method name="GetStringAtOffset"><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="s"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetText"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
+    <method name="SetCaretOffset"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="GetTextBeforeOffset"><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="s"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetTextAtOffset"><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="s"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetTextAfterOffset"><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="s"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetCharacterAtOffset"><arg direction="in" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetAttributeValue"><arg direction="in" type="i"/><arg direction="in" type="s"/><arg direction="out" type="s"/></method>
+    <method name="GetAttributes"><arg direction="in" type="i"/><arg direction="out" type="a{ss}"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetDefaultAttributes"><arg direction="out" type="a{ss}"/></method>
+    <method name="GetCharacterExtents"><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetOffsetAtPoint"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="i"/></method>
+    <method name="GetNSelections"><arg direction="out" type="i"/></method>
+    <method name="GetSelection"><arg direction="in" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="AddSelection"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="RemoveSelection"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="SetSelection"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="GetRangeExtents"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetBoundedRanges"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="in" type="u"/><arg direction="in" type="u"/><arg direction="out" type="a(iisv)"/></method>
+    <method name="GetAttributeRun"><arg direction="in" type="i"/><arg direction="in" type="b"/><arg direction="out" type="a{ss}"/><arg direction="out" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetDefaultAttributeSet"><arg direction="out" type="a{ss}"/></method>
+    <method name="ScrollSubstringTo"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="out" type="b"/></method>
+    <method name="ScrollSubstringToPoint"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="in" type="u"/><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <property name="version" type="u" access="read"/>
+    <property name="CharacterCount" type="i" access="read"/>
+    <property name="CaretOffset" type="i" access="read"/>
+  </interface>
+  <interface name="org.a11y.atspi.EditableText">
+    <method name="SetTextContents"><arg direction="in" type="s"/><arg direction="out" type="b"/></method>
+    <method name="InsertText"><arg direction="in" type="i"/><arg direction="in" type="s"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="CopyText"><arg direction="in" type="i"/><arg direction="in" type="i"/></method>
+    <method name="CutText"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="DeleteText"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="PasteText"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <property name="version" type="u" access="read"/>
+  </interface>
+  <interface name="org.a11y.atspi.Selection">
+    <method name="GetSelectedChild"><arg direction="in" type="i"/><arg direction="out" type="(so)"/></method>
+    <method name="SelectChild"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="DeselectSelectedChild"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="IsChildSelected"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="SelectAll"><arg direction="out" type="b"/></method>
+    <method name="ClearSelection"><arg direction="out" type="b"/></method>
+    <method name="DeselectChild"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <property name="version" type="u" access="read"/>
+    <property name="NSelectedChildren" type="i" access="read"/>
+  </interface>
+  <interface name="org.a11y.atspi.Table">
+    <method name="GetAccessibleAt"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="(so)"/></method>
+    <method name="GetIndexAt"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetRowAtIndex"><arg direction="in" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetColumnAtIndex"><arg direction="in" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetRowDescription"><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
+    <method name="GetColumnDescription"><arg direction="in" type="i"/><arg direction="out" type="s"/></method>
+    <method name="GetRowExtentAt"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetColumnExtentAt"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="i"/></method>
+    <method name="GetRowHeader"><arg direction="in" type="i"/><arg direction="out" type="(so)"/></method>
+    <method name="GetColumnHeader"><arg direction="in" type="i"/><arg direction="out" type="(so)"/></method>
+    <method name="GetSelectedRows"><arg direction="out" type="ai"/></method>
+    <method name="GetSelectedColumns"><arg direction="out" type="ai"/></method>
+    <method name="IsRowSelected"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="IsColumnSelected"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="IsSelected"><arg direction="in" type="i"/><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="AddRowSelection"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="AddColumnSelection"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="RemoveRowSelection"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="RemoveColumnSelection"><arg direction="in" type="i"/><arg direction="out" type="b"/></method>
+    <method name="GetRowColumnExtentsAtIndex"><arg direction="in" type="i"/><arg direction="out" type="b"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="i"/><arg direction="out" type="b"/></method>
+    <property name="version" type="u" access="read"/>
+    <property name="NRows" type="i" access="read"/>
+    <property name="NColumns" type="i" access="read"/>
+    <property name="Caption" type="(so)" access="read"/>
+    <property name="Summary" type="(so)" access="read"/>
+    <property name="NSelectedRows" type="i" access="read"/>
+    <property name="NSelectedColumns" type="i" access="read"/>
   </interface>
   <interface name="org.a11y.atspi.Application">
     <method name="GetApplicationBusName"><arg direction="out" type="s"/></method>
@@ -684,10 +1007,10 @@ void appendInterfaces(Reply& reply, const AccessibilityNode& node, const bool ap
   if (appRoot) add("org.a11y.atspi.Application");
   const std::vector<std::string> interfaces = atspiInterfaces(node);
   for (const std::string& name: interfaces) {
-    // Only advertise what this bridge really answers. Text/Value/Selection/Table are mapped in
-    // `AccessibilityAtSpi` but not implemented here yet; advertising them made clients call methods
-    // that returned no reply.
-    if (name == "org.a11y.atspi.Action") add(name.c_str());
+    // The bridge answers every interface `atspiInterfaces` maps for this node: Action, Value, Text,
+    // EditableText, Selection and Table. Advertising one it does not handle would make a client call
+    // a method that never replies.
+    add(name.c_str());
   }
   (void)windowRoot;
   dbus_message_iter_close_container(&reply.iter, &array);
@@ -725,9 +1048,8 @@ void appendInterfaceNames(DBusMessageIter* parent, const AccessibilityNode& node
   add("org.a11y.atspi.Component");
   if (appRoot) add("org.a11y.atspi.Application");
   const std::vector<std::string> interfaces = atspiInterfaces(node);
-  if (std::find(interfaces.begin(), interfaces.end(), "org.a11y.atspi.Action") !=
-      interfaces.end()) {
-    add("org.a11y.atspi.Action");
+  for (const std::string& name: interfaces) {
+    add(name.c_str());
   }
   dbus_message_iter_close_container(parent, &array);
 }
@@ -841,21 +1163,6 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     reply.send(mConnection);
     return DBUS_HANDLER_RESULT_HANDLED;
   }
-  if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "GetAll")) {
-    Reply reply(message);
-    DBusMessageIter dict;
-    dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
-    dbus_message_iter_close_container(&reply.iter, &dict);
-    reply.send(mConnection);
-    return DBUS_HANDLER_RESULT_HANDLED;
-  }
-  if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "Get") ||
-      dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "Set")) {
-    sendError(mConnection, message, "org.freedesktop.DBus.Error.NotSupported",
-      "property is not supported");
-    return DBUS_HANDLER_RESULT_HANDLED;
-  }
-
   const std::string objectPath(path);
   const bool appRoot = objectPath == kAppPath;
   WindowBridge* window = nullptr;
@@ -881,6 +1188,110 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
   Located located;
   if (!appRoot && !getNode(window, relative, &snapshot, &located)) {
     sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs", "no such accessible");
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+
+  // D-Bus properties: the modern AT-SPI interfaces expose their state (Value, Text, Table, ...)
+  // through org.freedesktop.DBus.Properties rather than getter methods.
+  if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "GetAll")) {
+    const char* interfaceName = nullptr;
+    if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_STRING, &interfaceName,
+        DBUS_TYPE_INVALID) || interfaceName == nullptr) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "Properties.GetAll needs an interface name");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    const AccessibilityNode emptyNode;
+    const std::vector<PropertySpec> properties = propertiesFor(interfaceName,
+      appRoot ? emptyNode : *located.node, appRoot, mBusName);
+    Reply reply(message);
+    DBusMessageIter dict;
+    dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+    for (const PropertySpec& property: properties) {
+      appendString(&dict, property.name);
+      DBusMessageIter variant;
+      dbus_message_iter_open_container(&dict, DBUS_TYPE_VARIANT,
+        property.signature.c_str(), &variant);
+      property.append(&variant);
+      dbus_message_iter_close_container(&dict, &variant);
+    }
+    dbus_message_iter_close_container(&reply.iter, &dict);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "Get")) {
+    const char* interfaceName = nullptr;
+    const char* propertyName = nullptr;
+    if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_STRING, &interfaceName,
+        DBUS_TYPE_STRING, &propertyName, DBUS_TYPE_INVALID) || interfaceName == nullptr ||
+        propertyName == nullptr) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "Properties.Get needs interface and property names");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    const AccessibilityNode emptyNode;
+    const std::vector<PropertySpec> properties = propertiesFor(interfaceName,
+      appRoot ? emptyNode : *located.node, appRoot, mBusName);
+    for (const PropertySpec& property: properties) {
+      if (property.name != propertyName) continue;
+      Reply reply(message);
+      DBusMessageIter variant;
+      dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_VARIANT,
+        property.signature.c_str(), &variant);
+      property.append(&variant);
+      dbus_message_iter_close_container(&reply.iter, &variant);
+      reply.send(mConnection);
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    sendError(mConnection, message, "org.freedesktop.DBus.Error.UnknownProperty",
+      "the property does not exist on this accessible");
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "Set")) {
+    DBusMessageIter iter;
+    const char* interfaceName = nullptr;
+    const char* propertyName = nullptr;
+    if (!dbus_message_iter_init(message, &iter) ||
+        dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "Properties.Set needs interface, property and value");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    dbus_message_iter_get_basic(&iter, &interfaceName);
+    if (!dbus_message_iter_next(&iter) ||
+        dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "Properties.Set needs interface, property and value");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    dbus_message_iter_get_basic(&iter, &propertyName);
+    if (!dbus_message_iter_next(&iter) ||
+        dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_VARIANT) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "Properties.Set needs interface, property and value");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    DBusMessageIter variant;
+    dbus_message_iter_recurse(&iter, &variant);
+    if (!appRoot && interfaceName != nullptr && propertyName != nullptr &&
+        std::string_view(interfaceName) == "org.a11y.atspi.Value" &&
+        std::string_view(propertyName) == "CurrentValue" &&
+        dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_DOUBLE) {
+      double value = 0.0;
+      dbus_message_iter_get_basic(&variant, &value);
+      if (window->invoker() != nullptr) {
+        (void)window->invoker()(located.node->path, AccessibilityAction::SetValue,
+          std::to_string(value));
+      }
+    } else if (!appRoot && interfaceName != nullptr && propertyName != nullptr &&
+        std::string_view(interfaceName) == "org.a11y.atspi.Text" &&
+        std::string_view(propertyName) == "CaretOffset") {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.NotSupported",
+        "CaretOffset is read-only");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    Reply reply(message);
+    reply.send(mConnection);
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1155,11 +1566,457 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetName") ||
       dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetDescription") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetLocalizedName") ||
       dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetKeyBinding")) {
     Reply reply(message);
     const char* text = dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetName")
       ? "click" : "";
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+
+  // Text
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetText")) {
+    int startOffset = 0;
+    int endOffset = 0;
+    if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &startOffset,
+        DBUS_TYPE_INT32, &endOffset, DBUS_TYPE_INVALID)) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "GetText needs start and end offsets");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    Reply reply(message);
+    appendString(&reply.iter, utf16ToUtf8(textSlice(appRoot ? AccessibilityNode{} : *located.node,
+      startOffset, endOffset)));
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetStringAtOffset") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetTextAtOffset")) {
+    int offset = 0;
+    uint32_t granularity = 0;
+    if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &offset,
+        DBUS_TYPE_UINT32, &granularity, DBUS_TYPE_INVALID)) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "the text range needs an offset and a granularity");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    const AccessibilityNode node = appRoot ? AccessibilityNode{} : *located.node;
+    // GetStringAtOffset numbers its granularity by meaning (0 char, 1 word, 2 sentence, 3 line,
+    // 4 paragraph); the deprecated GetTextAtOffset numbers boundaries (3/4 sentence start/end,
+    // 5/6 line start/end). Map the former onto the shared range helper.
+    uint32_t rangeGranularity = granularity;
+    if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetStringAtOffset")) {
+      if (granularity == 2) rangeGranularity = 3;
+      if (granularity >= 3) rangeGranularity = 5;
+    }
+    const TextRange range = rangeAt(utf8ToUtf16(node.value), offset, rangeGranularity);
+    Reply reply(message);
+    appendString(&reply.iter, range.text);
+    appendInt(&reply.iter, range.start);
+    appendInt(&reply.iter, range.end);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetTextBeforeOffset") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetTextAfterOffset")) {
+    int offset = 0;
+    uint32_t granularity = 0;
+    if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &offset,
+        DBUS_TYPE_UINT32, &granularity, DBUS_TYPE_INVALID)) {
+      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+        "the text range needs an offset and a granularity");
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    const AccessibilityNode node = appRoot ? AccessibilityNode{} : *located.node;
+    const std::u16string text = utf8ToUtf16(node.value);
+    const bool before = dbus_message_is_method_call(message, "org.a11y.atspi.Text",
+      "GetTextBeforeOffset");
+    const int target = before ? std::max(0, offset - 1)
+      : std::min(static_cast<int>(text.size()), offset + 1);
+    const TextRange range = rangeAt(text, target, granularity);
+    Reply reply(message);
+    appendString(&reply.iter, range.text);
+    appendInt(&reply.iter, range.start);
+    appendInt(&reply.iter, range.end);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetCharacterAtOffset")) {
+    int offset = 0;
+    uint32_t codePoint = 0xFFFFFFFFu;
+    if (dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &offset,
+        DBUS_TYPE_INVALID)) {
+      const std::u16string text = utf8ToUtf16(appRoot ? std::string() : located.node->value);
+      if (offset >= 0 && static_cast<std::size_t>(offset) < text.size()) {
+        codePoint = text[static_cast<std::size_t>(offset)];
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF &&
+            static_cast<std::size_t>(offset + 1) < text.size() &&
+            text[static_cast<std::size_t>(offset + 1)] >= 0xDC00 &&
+            text[static_cast<std::size_t>(offset + 1)] <= 0xDFFF) {
+          codePoint = 0x10000 + ((codePoint - 0xD800) << 10) +
+            (text[static_cast<std::size_t>(offset + 1)] - 0xDC00);
+        }
+      }
+    }
+    Reply reply(message);
+    const dbus_int32_t value = static_cast<dbus_int32_t>(codePoint);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &value);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetAttributeValue")) {
+    Reply reply(message);
+    appendString(&reply.iter, "");
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetAttributes") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetAttributeRun")) {
+    Reply reply(message);
+    DBusMessageIter dict;
+    dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "{ss}", &dict);
+    dbus_message_iter_close_container(&reply.iter, &dict);
+    appendInt(&reply.iter, 0);
+    appendInt(&reply.iter, appRoot ? 0 : textLength(*located.node));
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetDefaultAttributes") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetDefaultAttributeSet")) {
+    Reply reply(message);
+    DBusMessageIter dict;
+    dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "{ss}", &dict);
+    dbus_message_iter_close_container(&reply.iter, &dict);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetCharacterExtents") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetRangeExtents")) {
+    Reply reply(message);
+    const Rect bounds = appRoot ? Rect{} : located.node->bounds;
+    const int x = static_cast<int>(bounds.getLeft());
+    const int y = static_cast<int>(bounds.getTop());
+    const int width = static_cast<int>(bounds.getWidth());
+    const int height = static_cast<int>(bounds.getHeight());
+    appendInt(&reply.iter, x);
+    appendInt(&reply.iter, y);
+    appendInt(&reply.iter, width);
+    appendInt(&reply.iter, height);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetOffsetAtPoint")) {
+    Reply reply(message);
+    appendInt(&reply.iter, 0);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetNSelections")) {
+    Reply reply(message);
+    const bool selected = !appRoot && located.node->textSelection.has_value() &&
+      located.node->textSelection->start != located.node->textSelection->end;
+    appendInt(&reply.iter, selected ? 1 : 0);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetSelection")) {
+    int selection = 0;
+    dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &selection, DBUS_TYPE_INVALID);
+    Reply reply(message);
+    const bool selected = !appRoot && selection == 0 && located.node->textSelection.has_value();
+    appendInt(&reply.iter, selected ? located.node->textSelection->start : 0);
+    appendInt(&reply.iter, selected ? located.node->textSelection->end : 0);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "AddSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "RemoveSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "SetSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "ScrollSubstringTo") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Text", "ScrollSubstringToPoint")) {
+    Reply reply(message);
+    const dbus_bool_t done = FALSE;
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetBoundedRanges")) {
+    Reply reply(message);
+    DBusMessageIter array;
+    dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "(iisv)", &array);
+    dbus_message_iter_close_container(&reply.iter, &array);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "SetCaretOffset")) {
+    Reply reply(message);
+    const dbus_bool_t done = FALSE;
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+
+  // EditableText
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "SetTextContents")) {
+    const char* contents = nullptr;
+    dbus_bool_t done = FALSE;
+    if (!appRoot && dbus_message_get_args(message, nullptr, DBUS_TYPE_STRING, &contents,
+        DBUS_TYPE_INVALID) && contents != nullptr && window->invoker() != nullptr) {
+      done = window->invoker()(located.node->path, AccessibilityAction::SetValue, contents)
+        ? TRUE : FALSE;
+    }
+    Reply reply(message);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "InsertText") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "DeleteText") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "CutText")) {
+    const bool insert = dbus_message_is_method_call(message, "org.a11y.atspi.EditableText",
+      "InsertText");
+    int position = 0;
+    int endPosition = 0;
+    const char* insertedText = nullptr;
+    int insertedLength = 0;
+    bool parsed = false;
+    if (insert) {
+      parsed = dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &position,
+        DBUS_TYPE_STRING, &insertedText, DBUS_TYPE_INT32, &insertedLength, DBUS_TYPE_INVALID);
+    } else {
+      parsed = dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &position,
+        DBUS_TYPE_INT32, &endPosition, DBUS_TYPE_INVALID);
+    }
+    dbus_bool_t done = FALSE;
+    if (!appRoot && parsed && window->invoker() != nullptr) {
+      const std::u16string current = utf8ToUtf16(located.node->value);
+      std::u16string updated = current;
+      if (insert) {
+        const std::u16string addition = utf8ToUtf16(insertedText != nullptr ? insertedText : "");
+        const std::size_t at = static_cast<std::size_t>(
+          std::clamp(position, 0, static_cast<int>(current.size())));
+        updated = current.substr(0, at) + addition + current.substr(at);
+      } else {
+        const int length = static_cast<int>(current.size());
+        const int begin = std::clamp(position, 0, length);
+        const int finish = std::clamp(endPosition, begin, length);
+        updated = current.substr(0, static_cast<std::size_t>(begin)) +
+          current.substr(static_cast<std::size_t>(finish));
+      }
+      done = window->invoker()(located.node->path, AccessibilityAction::SetValue,
+        utf16ToUtf8(updated)) ? TRUE : FALSE;
+    }
+    Reply reply(message);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "CopyText")) {
+    Reply reply(message);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "PasteText")) {
+    Reply reply(message);
+    const dbus_bool_t done = FALSE;
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+
+  // Selection
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "GetSelectedChild")) {
+    int selectedIndex = 0;
+    dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &selectedIndex, DBUS_TYPE_INVALID);
+    std::string childPath;
+    if (!appRoot) {
+      int seen = 0;
+      for (std::size_t index = 0; index < located.node->children.size(); ++index) {
+        if (!located.node->children[index].selected) continue;
+        if (seen++ != selectedIndex) continue;
+        const std::string path = relative.empty() ? std::to_string(index)
+          : relative + "/" + std::to_string(index);
+        childPath = referencePath(window->id(), path);
+        break;
+      }
+    }
+    Reply reply(message);
+    appendObjectRef(&reply.iter, mBusName, childPath.empty() ? kNullPath : childPath);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "IsChildSelected")) {
+    int childIndex = -1;
+    dbus_bool_t selected = FALSE;
+    if (!appRoot && dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &childIndex,
+        DBUS_TYPE_INVALID) && childIndex >= 0 &&
+        static_cast<std::size_t>(childIndex) < located.node->children.size()) {
+      selected = located.node->children[static_cast<std::size_t>(childIndex)].selected
+        ? TRUE : FALSE;
+    }
+    Reply reply(message);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &selected);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "SelectChild") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "SelectAll")) {
+    int childIndex = -1;
+    if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "SelectChild")) {
+      dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &childIndex, DBUS_TYPE_INVALID);
+    }
+    dbus_bool_t done = FALSE;
+    if (!appRoot && window->invoker() != nullptr) {
+      const int begin = dbus_message_is_method_call(message, "org.a11y.atspi.Selection",
+        "SelectAll") ? 0 : childIndex;
+      const int end = dbus_message_is_method_call(message, "org.a11y.atspi.Selection",
+        "SelectAll") ? static_cast<int>(located.node->children.size()) : childIndex + 1;
+      for (int index = begin; index >= 0 && index < end &&
+          static_cast<std::size_t>(index) < located.node->children.size(); ++index) {
+        const std::string path = relative.empty() ? std::to_string(index)
+          : relative + "/" + std::to_string(index);
+        if (window->invoker()(path, AccessibilityAction::Select, "")) done = TRUE;
+      }
+    }
+    Reply reply(message);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "DeselectSelectedChild") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "ClearSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "DeselectChild")) {
+    Reply reply(message);
+    const dbus_bool_t done = FALSE;
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+
+  // Table
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetAccessibleAt") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetIndexAt")) {
+    int row = -1;
+    int column = -1;
+    int index = -1;
+    if (!appRoot && dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &row,
+        DBUS_TYPE_INT32, &column, DBUS_TYPE_INVALID)) {
+      const AccessibleGrid grid = located.node->grid.value_or(AccessibleGrid{});
+      if (row >= 0 && column >= 0 && row < grid.rows && column < grid.columns) {
+        index = row * grid.columns + column;
+      }
+    }
+    Reply reply(message);
+    if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetAccessibleAt")) {
+      if (index >= 0 && static_cast<std::size_t>(index) < (appRoot ? 0u :
+          static_cast<unsigned>(located.node->children.size()))) {
+        appendObjectRef(&reply.iter, mBusName,
+          referencePath(window->id(), relative.empty() ? std::to_string(index)
+            : relative + "/" + std::to_string(index)));
+      } else {
+        appendObjectRef(&reply.iter, mBusName, kNullPath);
+      }
+    } else {
+      appendInt(&reply.iter, index);
+    }
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowAtIndex") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnAtIndex")) {
+    int index = -1;
+    int value = -1;
+    if (!appRoot && dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &index,
+        DBUS_TYPE_INVALID)) {
+      const AccessibleGrid grid = located.node->grid.value_or(AccessibleGrid{});
+      if (grid.columns > 0 && index >= 0) {
+        value = dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowAtIndex")
+          ? index / grid.columns : index % grid.columns;
+      }
+    }
+    Reply reply(message);
+    appendInt(&reply.iter, value);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowDescription") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnDescription")) {
+    Reply reply(message);
+    appendString(&reply.iter, "");
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowExtentAt") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnExtentAt")) {
+    Reply reply(message);
+    appendInt(&reply.iter, 1);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowHeader") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnHeader")) {
+    Reply reply(message);
+    appendObjectRef(&reply.iter, mBusName, kNullPath);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetSelectedRows") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetSelectedColumns")) {
+    Reply reply(message);
+    DBusMessageIter array;
+    dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "i", &array);
+    dbus_message_iter_close_container(&reply.iter, &array);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "IsRowSelected") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "IsColumnSelected") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "IsSelected")) {
+    Reply reply(message);
+    const dbus_bool_t selected = FALSE;
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &selected);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "AddRowSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "AddColumnSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "RemoveRowSelection") ||
+      dbus_message_is_method_call(message, "org.a11y.atspi.Table", "RemoveColumnSelection")) {
+    Reply reply(message);
+    const dbus_bool_t done = FALSE;
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
+    reply.send(mConnection);
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+  if (dbus_message_is_method_call(message, "org.a11y.atspi.Table",
+        "GetRowColumnExtentsAtIndex")) {
+    int index = -1;
+    int row = -1;
+    int column = -1;
+    dbus_bool_t valid = FALSE;
+    dbus_bool_t selected = FALSE;
+    if (!appRoot && dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &index,
+        DBUS_TYPE_INVALID)) {
+      const AccessibleGrid grid = located.node->grid.value_or(AccessibleGrid{});
+      if (grid.columns > 0 && index >= 0 && index < grid.rows * grid.columns) {
+        row = index / grid.columns;
+        column = index % grid.columns;
+        valid = TRUE;
+        if (static_cast<std::size_t>(index) < located.node->children.size()) {
+          selected = located.node->children[static_cast<std::size_t>(index)].selected
+            ? TRUE : FALSE;
+        }
+      }
+    }
+    Reply reply(message);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &valid);
+    appendInt(&reply.iter, row);
+    appendInt(&reply.iter, column);
+    appendInt(&reply.iter, 1);
+    appendInt(&reply.iter, 1);
+    dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &selected);
     reply.send(mConnection);
     return DBUS_HANDLER_RESULT_HANDLED;
   }

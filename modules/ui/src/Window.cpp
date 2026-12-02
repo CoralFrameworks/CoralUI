@@ -47,6 +47,7 @@
 #include <map>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <iterator>
 #include <mutex>
 #include <utility>
@@ -1897,6 +1898,15 @@ struct WindowImpl final : detail::WindowHost {
     graphics::Canvas* canvas = platform->beginFrame();
     if (canvas == nullptr) {
       diagnostics = platform->diagnostics();
+      if (diagnostics.empty()) diagnostics = "the platform did not begin a frame";
+      // A live resize invalidates the swapchain repeatedly. Ending the run loop here closed the
+      // application on a size change; retry once the window manager has delivered another Configure,
+      // and let the normal error path take over if the failure outlives the resize.
+      if (platform->isInteractivelyResizing()) {
+        markFrameNeeded();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return true;
+      }
       running = false;
       return false;
     }
@@ -2067,6 +2077,15 @@ struct WindowImpl final : detail::WindowHost {
     }
     clearFrameDamage();
     if (!presented) {      diagnostics = platform->diagnostics();
+      if (diagnostics.empty()) {
+        diagnostics = damaged ? "the platform did not present the damage frame"
+                              : "the platform did not present the frame";
+      }
+      if (platform->isInteractivelyResizing()) {
+        markFrameNeeded();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return true;
+      }
       running = false;
       return false;
     }
@@ -3035,7 +3054,8 @@ bool Window::tick(const bool blockOnIdle) {
     mImpl->frameCount < mImpl->options.frameLimit;
   // An occluded window keeps its pending request (do not exchange it away): the first visible tick
   // then renders, while the idle loop can stay parked without a full repaint per animation tick.
-  bool wanted = mImpl->policy == FramePolicy::Continuous || animating || limitPending;
+  const bool resizing = mImpl->platform != nullptr && mImpl->platform->isInteractivelyResizing();
+  bool wanted = mImpl->policy == FramePolicy::Continuous || animating || limitPending || resizing;
   if (!wanted && !mImpl->occluded) {
     wanted = mImpl->frameWanted.exchange(false, std::memory_order_acq_rel);
   }
@@ -3744,5 +3764,3 @@ const Theme& Window::theme() const noexcept {
 }
 
 } // namespace coral::ui
-
-

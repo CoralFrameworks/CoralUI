@@ -39,9 +39,12 @@
 
 #include <poll.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -229,6 +232,20 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   }
 
   bool initialize(std::string* diagnostics) {
+    // NVIDIA's GLX vendor library registers a per-display close hook through GLVND. With the 550
+    // series the library is unloaded when the last GLX context is destroyed, but the hook pointer
+    // remains in the Display: the subsequent XCloseDisplay jumps into unmapped code. Keeping one
+    // reference for the life of the process avoids the teardown crash; Mesa and other vendors do not
+    // provide the library, so the probe is a no-op there.
+    static const bool glxVendorPinned = [] {
+      for (const char* name: { "libGLX_nvidia.so.0", "libGLX_nvidia.so" }) {
+        if (void* library = dlopen(name, RTLD_NOW | RTLD_LOCAL); library != nullptr) {
+          return true;
+        }
+      }
+      return false;
+    }();
+    (void)glxVendorPinned;
     // The phase-2 render thread creates the window surface with this same Display while the UI
     // thread pumps events; Xlib needs its process-wide locks initialized before the first request.
     static const bool threadsInitialized = [] {
@@ -244,9 +261,18 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     mWake.open();
     mDpiScale = queryDpiScale(mDisplay);
     const int screen = DefaultScreen(mDisplay);
-    mWindow = XCreateSimpleWindow(mDisplay, RootWindow(mDisplay, screen), 0, 0,
+    // A simple window carries an opaque background pixel, and X paints newly exposed pixels with it
+    // before the GPU frame arrives -- the black band seen while a resize drag exposes more area. No
+    // background and no server-side backing store leave the compositor holding the previous contents
+    // until the swapchain presents the next frame.
+    XSetWindowAttributes attributes{};
+    attributes.background_pixmap = None;
+    attributes.bit_gravity = NorthWestGravity;
+    attributes.backing_store = NotUseful;
+    mWindow = XCreateWindow(mDisplay, RootWindow(mDisplay, screen), 0, 0,
       static_cast<unsigned int>(mWidth), static_cast<unsigned int>(mHeight), 0,
-      BlackPixel(mDisplay, screen), BlackPixel(mDisplay, screen));
+      CopyFromParent, InputOutput, CopyFromParent,
+      CWBackPixmap | CWBitGravity | CWBackingStore, &attributes);
     XStoreName(mDisplay, mWindow, mOptions.title.c_str());
     XClassHint classHint{};
     classHint.res_name = const_cast<char*>(mOptions.appId.c_str());
@@ -374,18 +400,32 @@ class X11Platform final : public WindowPlatform, public ImeHost {
         return nullptr;
       }
     }
-    return mSurface->beginFrame();
+    graphics::Canvas* canvas = mSurface->beginFrame();
+    if (canvas == nullptr) {
+      mDiagnostics = mSurface->diagnostics();
+      if (mDiagnostics.empty()) mDiagnostics = "the window surface did not begin a frame";
+    }
+    return canvas;
   }
   bool present() override {
-    return mSurface != nullptr && mSurface->present();
+    if (mSurface == nullptr || !mSurface->present()) return false;
+    mResizePending = false;
+    XFlush(mDisplay);
+    return true;
   }
   [[nodiscard]] bool supportsRetainedFrames() const override { return true; }
   bool presentRetained() override {
-    return mSurface != nullptr && mSurface->presentRetained();
+    if (mSurface == nullptr || !mSurface->presentRetained()) return false;
+    mResizePending = false;
+    XFlush(mDisplay);
+    return true;
   }
   [[nodiscard]] bool supportsDamageRects() const override { return true; }
   bool presentDamage(const Rect& damage) override {
-    return mSurface != nullptr && mSurface->presentDamage(damage);
+    if (mSurface == nullptr || !mSurface->presentDamage(damage)) return false;
+    mResizePending = false;
+    XFlush(mDisplay);
+    return true;
   }
   /** Multi-list window frames, behind the same opt-in as the Win32 window path. */
   [[nodiscard]] bool supportsBoundarySubmission() const override {
@@ -404,7 +444,10 @@ class X11Platform final : public WindowPlatform, public ImeHost {
       windowItem.opacity = item.opacity;
       windowItems.push_back(std::move(windowItem));
     }
-    return mSurface->presentListItems(windowItems);
+    if (!mSurface->presentListItems(windowItems)) return false;
+    mResizePending = false;
+    XFlush(mDisplay);
+    return true;
   }
   [[nodiscard]] uint32_t lastFrameCommandBuffers() const override {
     return mSurface != nullptr ? mSurface->lastFrameSubmitCount() : 0;
@@ -455,6 +498,11 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     mWidth = static_cast<int>(width);
     mHeight = static_cast<int>(height);
     return true;
+  }
+  [[nodiscard]] bool isInteractivelyResizing() const override {
+    if (mResizePending) return true;
+    if (mLastConfigure == std::chrono::steady_clock::time_point{}) return false;
+    return std::chrono::steady_clock::now() - mLastConfigure < std::chrono::milliseconds(200);
   }
   bool recreate() override {
     if (mOptions.renderHost == RenderHostKind::RenderThread) return true;
@@ -1034,16 +1082,30 @@ class X11Platform final : public WindowPlatform, public ImeHost {
         if (event.xproperty.atom == mNetWmState) readWindowState();
         break;
       }
+      case Expose: {
+        // With no background pixmap X may expose undefined pixels after an occlusion or a resize
+        // whose ConfigureNotify was coalesced. Repaint the full client area on the final expose.
+        if (event.xexpose.count == 0) {
+          mHost->platformResized(mWidth, mHeight);
+          XFlush(mDisplay);
+        }
+        break;
+      }
       case ConfigureNotify: {
         const int width = event.xconfigure.width;
         const int height = event.xconfigure.height;
         if (width > 0 && height > 0 && (width != mWidth || height != mHeight)) {
           mWidth = width;
           mHeight = height;
-          if (mSurface != nullptr) {
-            mSurface->resize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-          }
+          mResizePending = true;
+          mLastConfigure = std::chrono::steady_clock::now();
+          // Do not rebuild the swapchain here. A live resize delivers a ConfigureNotify for every
+          // pointer motion, and rebuilding the window targets in the event handler destroys the
+          // frame the compositor is about to use: the window stays black until the drag ends, and a
+          // driver can fail the next target allocation. `beginFrame` already reconciles the surface
+          // with mWidth/mHeight, so the rebuild happens once, at the next frame.
           mHost->platformResized(width, height);
+          XFlush(mDisplay);
         }
         break;
       }
@@ -1229,6 +1291,8 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   WindowHost* mHost = nullptr;
   int mWidth = 0;
   int mHeight = 0;
+  bool mResizePending = false;
+  std::chrono::steady_clock::time_point mLastConfigure{};
   Point mLastPointer{};
   float mDpiScale = 1.0f;
   std::string mDiagnostics;
@@ -1242,8 +1306,3 @@ std::unique_ptr<WindowPlatform> createX11Platform(const Window::Options& options
 }
 
 } // namespace coral::ui::detail
-
-
-
-
-

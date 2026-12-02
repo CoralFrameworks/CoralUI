@@ -188,6 +188,13 @@ int main() {
     XCreateSimpleWindow(sourceDisplay, sourceRoot, 300, 300, 8, 8, 0, 0, 0);
   const ::Window targetWindow =
     XCreateSimpleWindow(targetDisplay, targetRoot, 0, 0, 200, 200, 0, 0, 0);
+  // The fake target is addressed by root coordinates below. A window manager that reparents and
+  // moves it would break that assumption, so both windows are override-redirect: this test is about
+  // the XDND protocol, not about how a particular desktop places a toplevel.
+  XSetWindowAttributes attributes{};
+  attributes.override_redirect = True;
+  XChangeWindowAttributes(sourceDisplay, sourceWindow, CWOverrideRedirect, &attributes);
+  XChangeWindowAttributes(targetDisplay, targetWindow, CWOverrideRedirect, &attributes);
   XMapWindow(sourceDisplay, sourceWindow);
 
   TargetState target;

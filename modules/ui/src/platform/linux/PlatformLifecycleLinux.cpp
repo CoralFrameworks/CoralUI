@@ -15,15 +15,20 @@
  */
 
 #include "../../PlatformLifecycle.h"
+
+#if defined(CORAL_UI_WAYLAND)
 namespace coral::ui::detail {
 void shutdownPlatformDisplay();
 }
+#endif
 
 
 namespace coral::ui::detail {
 
 void shutdownPlatform() {
+#if defined(CORAL_UI_WAYLAND)
   shutdownPlatformDisplay();
+#endif
 }
 
 } // namespace coral::ui::detail

@@ -445,14 +445,50 @@ else ()
 endif ()
 
 if (UNIX AND NOT APPLE)
+  # D-Bus backs the session services (single instance, notifications and the Wayland tray), the
+  # logind power events and the AT-SPI accessibility tree. Discover it before choosing those sources:
+  # a minimal image without libdbus still builds a working X11/headless window and uses the portable
+  # no-op fallbacks.
+  find_package(PkgConfig QUIET)
+  set(CORAL_DBUS_AVAILABLE FALSE)
+  if (PkgConfig_FOUND)
+    pkg_check_modules(CORAL_DBUS QUIET IMPORTED_TARGET dbus-1)
+    if (CORAL_DBUS_FOUND AND TARGET PkgConfig::CORAL_DBUS)
+      set(CORAL_DBUS_AVAILABLE TRUE)
+    endif ()
+  endif ()
   target_sources(${TARGET} PRIVATE src/platform/linux/LinuxWindowExtension.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/x11/WindowCaptureX11.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WindowCaptureWayland.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/SingleInstanceLinux.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/NotificationLinux.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/TrayIconLinux.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/x11/TrayIconX11.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/linux/wayland/TrayIconWayland.cpp)
+  if (CORAL_DBUS_AVAILABLE)
+    target_sources(${TARGET} PRIVATE
+        src/platform/linux/SingleInstanceLinux.cpp
+        src/platform/linux/NotificationLinux.cpp
+        src/platform/linux/TrayIconLinux.cpp
+        src/platform/linux/x11/TrayIconX11.cpp
+        src/platform/linux/wayland/TrayIconWayland.cpp)
+    target_link_libraries(${TARGET} PRIVATE $<BUILD_INTERFACE:PkgConfig::CORAL_DBUS>)
+    target_compile_definitions(${TARGET} PRIVATE CORAL_UI_HAS_DBUS=1)
+  else ()
+    target_sources(${TARGET} PRIVATE
+        src/SingleInstanceFallback.cpp
+        src/platform/NotificationFallback.cpp
+        src/TrayIconFallback.cpp)
+  endif ()
+  # Portable desktop services that have a Linux implementation instead of the generic fallback.
+  target_sources(${TARGET} PRIVATE
+      src/platform/linux/RecentDocumentsLinux.cpp
+      src/platform/linux/SystemSettingsLinux.cpp
+      src/platform/linux/SystemFontsLinux.cpp
+      src/platform/linux/SystemFontsPathsLinux.cpp
+      src/platform/linux/SpellCheckLinux.cpp
+      src/platform/linux/ColorDialogLinux.cpp
+      src/platform/linux/ScreenCaptureLinux.cpp
+      src/platform/linux/InputSourceLinux.cpp
+      src/platform/linux/wayland/WindowCaptureWayland.cpp)
+  if (CORAL_DBUS_AVAILABLE)
+    target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WaylandScreenCast.cpp)
+  else ()
+    target_sources(${TARGET} PRIVATE src/platform/linux/wayland/WaylandScreenCastStub.cpp)
+  endif ()
 elseif (NOT WIN32 AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/SingleInstanceFallback.cpp)
 endif ()
@@ -471,10 +507,14 @@ if (NOT WIN32)
 endif ()
 if (NOT WIN32 AND NOT APPLE)
   target_sources(${TARGET} PRIVATE src/platform/SystemLocaleFallback.cpp)
-  target_sources(${TARGET} PRIVATE src/ColorDialogFallback.cpp)
+  if (NOT UNIX)
+    target_sources(${TARGET} PRIVATE src/ColorDialogFallback.cpp)
+  endif ()
 endif ()
 if (WIN32)
   target_sources(${TARGET} PRIVATE src/platform/RecentDocumentsWin32.cpp)
+elseif (UNIX AND NOT APPLE)
+  # RecentDocumentsLinux.cpp is part of the Linux source list above.
 elseif (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_sources(${TARGET} PRIVATE src/platform/RecentDocumentsFallback.cpp)
 endif ()
@@ -497,20 +537,28 @@ if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_sources(${TARGET} PRIVATE src/platform/NativeAlertFallback.cpp)
   endif ()
   if (NOT WIN32)
-    target_sources(${TARGET} PRIVATE src/platform/SpellCheckFallback.cpp)
+    if (NOT (UNIX AND NOT APPLE))
+      target_sources(${TARGET} PRIVATE src/platform/SpellCheckFallback.cpp)
+    endif ()
   endif ()
   target_sources(${TARGET} PRIVATE src/platform/SecurityScopedBookmarkFallback.cpp)
   if (NOT WIN32)
-    target_sources(${TARGET} PRIVATE src/platform/InputSourceFallback.cpp)
-    target_sources(${TARGET} PRIVATE src/platform/SystemSettingsFallback.cpp)
+    if (NOT (UNIX AND NOT APPLE))
+      target_sources(${TARGET} PRIVATE src/platform/InputSourceFallback.cpp)
+      target_sources(${TARGET} PRIVATE src/platform/SystemSettingsFallback.cpp)
+    endif ()
   endif ()
   if (NOT WIN32)
-    target_sources(${TARGET} PRIVATE src/platform/SystemFontsFallback.cpp)
+    if (NOT (UNIX AND NOT APPLE))
+      target_sources(${TARGET} PRIVATE src/platform/SystemFontsFallback.cpp)
+    endif ()
     target_sources(${TARGET} PRIVATE src/platform/FontPanelFallback.cpp)
     target_sources(${TARGET} PRIVATE src/platform/ColorPanelFallback.cpp)
   endif ()
   if (NOT WIN32)
-    target_sources(${TARGET} PRIVATE src/platform/ScreenCaptureFallback.cpp)
+    if (NOT (UNIX AND NOT APPLE))
+      target_sources(${TARGET} PRIVATE src/platform/ScreenCaptureFallback.cpp)
+    endif ()
     if (NOT UNIX OR APPLE)
       target_sources(${TARGET} PRIVATE src/platform/NotificationFallback.cpp)
     endif()
@@ -601,17 +649,11 @@ if (UNIX AND NOT APPLE)
         target_link_libraries(${TARGET} PRIVATE $<BUILD_INTERFACE:X11::Xfixes>)
         target_compile_definitions(${TARGET} PRIVATE CORAL_UI_HAS_XFIXES=1)
       endif ()
-      find_package(PkgConfig QUIET)
-      pkg_check_modules(CORAL_DBUS QUIET IMPORTED_TARGET dbus-1)
-      if (CORAL_DBUS_FOUND)
-        target_sources(${TARGET} PRIVATE src/platform/linux/AtspiBridge.cpp)
-        target_link_libraries(${TARGET} PRIVATE $<BUILD_INTERFACE:PkgConfig::CORAL_DBUS>)
-        target_compile_definitions(${TARGET} PRIVATE CORAL_UI_HAS_ATSPI=1)
-      endif ()
       target_sources(${TARGET} PRIVATE src/platform/linux/WindowX11.cpp
           src/platform/linux/ImeBackendXim.cpp
           src/platform/linux/ClipboardX11.cpp
-          src/platform/linux/XdndSource.cpp)
+          src/platform/linux/XdndSource.cpp
+          src/platform/linux/x11/WindowCaptureX11.cpp)
       find_package(PkgConfig QUIET)
       if (PkgConfig_FOUND)
         pkg_check_modules(IBUS QUIET IMPORTED_TARGET ibus-1.0)
@@ -852,6 +894,17 @@ if (UNIX AND NOT APPLE)
       endif ()
     endif ()
   endif ()
+
+  # The AT-SPI tree is the one D-Bus consumer that is independent of the window system; its source is
+  # selected here so a headless build with libdbus still publishes accessibility for a window.
+  if (CORAL_DBUS_AVAILABLE)
+    target_sources(${TARGET} PRIVATE src/platform/linux/AtspiBridge.cpp)
+    target_compile_definitions(${TARGET} PRIVATE CORAL_UI_HAS_ATSPI=1)
+  else ()
+    # WindowX11/WindowWayland always call createAtspiBridge; without libdbus it has to answer null.
+    target_sources(${TARGET} PRIVATE src/platform/linux/AtspiBridgeStub.cpp)
+  endif ()
+  target_link_libraries(${TARGET} PRIVATE ${CMAKE_DL_LIBS})
 endif ()
 
 target_sources(${TARGET} PRIVATE ${CLIPBOARD_PLATFORM_SOURCE} ${FILEDIALOG_PLATFORM_SOURCE})
@@ -938,6 +991,3 @@ if (CORAL_BUILD_TESTS)
   # framework root adds them only for a standalone configure. An application that embeds this module
   # builds its own products instead.
 endif ()
-
-
-

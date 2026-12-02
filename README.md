@@ -170,7 +170,10 @@ CoralCore and CoralGraphics, so it reuses those sibling modules and the applicat
 targets instead of initializing another copy. GoogleTest is needed only when the tests are built:
 
 ```sh
-git submodule update --init --recursive
+# Any platform: clone/update every repository declared in .gitmodules. A standalone checkout has no
+# gitlinks in its tree, so this script is also what materializes the nested Minilog/zlib/GoogleTest
+# and the CoralGraphics vendored tree.
+./scripts/bootstrap.sh
 
 # Windows: one command. The script finds CMake in the Visual Studio installation, picks the newest
 # installed Visual Studio generator, resolves the shared libz/libyuv/libgtest tree and runs the
@@ -178,11 +181,23 @@ git submodule update --init --recursive
 # scripts).
 scripts\build-windows.cmd -Tests
 
+# Linux: one command. It bootstraps missing dependencies, configures with Ninja when available,
+# builds the framework suites/examples, runs the headless tests and can stage the demos. Add
+# --native on a desktop (or under Xvfb) to include the native window/selection smokes.
+./scripts/build-linux.sh
+./scripts/build-linux.sh --package
+
 # macOS (Command Line Tools; Ninja is optional)
 cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 ctest --test-dir build --output-on-failure
 ```
+
+The Linux native backends need the X11 and Wayland development packages (see the package list
+printed by `scripts/build-linux.sh`). On a minimal Debian/Ubuntu image without root,
+`scripts/linux-deps.sh --sysroot .deps/linux-sysroot` downloads and extracts them into a local
+sysroot; `build-linux.sh` picks `.deps/linux-sysroot` up automatically, or accepts
+`CORAL_LINUX_SYSROOT=<dir>`.
 
 For a manual Windows configure, run this from a Visual Studio Developer PowerShell. Use the
 generator that matches the installed toolset (`Visual Studio 18 2026` or `Visual Studio 17 2022`),

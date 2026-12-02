@@ -56,8 +56,9 @@ add_executable(test_ui
 )
 
 target_link_libraries(test_ui PRIVATE ui mvvm gtest)
-if (CORAL_DBUS_FOUND)
+if (CORAL_DBUS_FOUND AND TARGET PkgConfig::CORAL_DBUS)
   target_link_libraries(test_ui PRIVATE PkgConfig::CORAL_DBUS)
+  target_compile_definitions(test_ui PRIVATE CORAL_UI_HAS_DBUS=1)
 endif()
 if (NOT CORAL_ASSETS_DIR)
   set(CORAL_ASSETS_DIR "${CORAL_TEST_DATA_DIR}")

@@ -946,6 +946,9 @@ TEST(UiRetained, FrameworkStringsComeFromTheTranslator) {
   }
   const auto font = graphics::Font::create(typeface, 14.0f);
   auto field = std::make_shared<TextInput>("abc", font);
+  // This assertion is about the translated context-menu labels. A real spell checker adds its
+  // suggestions before those labels, so the test pins the menu to the translation path.
+  field->setSpellCheckEnabled(false);
   root->addChild(field);
   field->setBounds(Rect::MakeWH(60.0f, 20.0f));
   PointerEvent right;

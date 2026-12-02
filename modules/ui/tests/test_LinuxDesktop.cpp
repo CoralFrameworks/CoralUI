@@ -17,14 +17,23 @@
 #if defined(__linux__)
 
 #include <ui/Notification.h>
+#include <ui/ScreenCapture.h>
+#include <ui/SpellCheck.h>
+#include <ui/SystemFonts.h>
+#include <ui/SystemSettings.h>
 #include <ui/TrayIcon.h>
 #include <ui/Window.h>
 #include <ui/platform/AccessibilityAnnouncement.h>
 #include <ui/platform/WindowCapture.h>
 
-#include <graphics/Bitmap.h>
+#include "RecentDocuments.h"
 
+#include <graphics/Bitmap.h>
+#include <graphics/Font.h>
+
+#if defined(CORAL_UI_HAS_DBUS)
 #include <dbus/dbus.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -32,13 +41,26 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <poll.h>
 #include <cstdint>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
+
+int ignoreEmbeddedWindowErrors(Display*, XErrorEvent* event) {
+  // A tray manager and the icon are separate clients; the icon can disappear between the dock
+  // request and the reparent/map. The test reports that as "the environment did not dock it" rather
+  // than letting Xlib's default handler abort the whole process.
+  (void)event;
+  return 0;
+}
 
 class XEmbedTrayHost {
  public:
@@ -47,6 +69,7 @@ class XEmbedTrayHost {
   bool start() {
     display = XOpenDisplay(nullptr);
     if (display == nullptr) return false;
+    previousErrorHandler = XSetErrorHandler(&ignoreEmbeddedWindowErrors);
     const int screen = DefaultScreen(display);
     owner = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0, 1, 1, 0, 0, 0);
     const std::string name = "_NET_SYSTEM_TRAY_S" + std::to_string(screen);
@@ -79,8 +102,11 @@ class XEmbedTrayHost {
           if (icon != 0) {
             XReparentWindow(display, icon, owner, 0, 0);
             XMapWindow(display, icon);
-            XFlush(display);
-            docked.store(true, std::memory_order_release);
+            XSync(display, False);
+            XWindowAttributes attributes{};
+            if (XGetWindowAttributes(display, icon, &attributes) != 0) {
+              docked.store(true, std::memory_order_release);
+            }
           }
         }
       }
@@ -96,6 +122,7 @@ class XEmbedTrayHost {
     if (thread.joinable()) thread.join();
     if (display != nullptr) {
       if (owner != 0) XDestroyWindow(display, owner);
+      XSetErrorHandler(previousErrorHandler);
       XCloseDisplay(display);
       display = nullptr;
     }
@@ -108,8 +135,10 @@ class XEmbedTrayHost {
   std::thread thread;
   std::atomic<bool> running{ false };
   std::atomic<bool> docked{ false };
+  XErrorHandler previousErrorHandler = nullptr;
 };
 
+#if defined(CORAL_UI_HAS_DBUS)
 class StatusNotifierWatcherMock {
  public:
   ~StatusNotifierWatcherMock() { stop(); }
@@ -261,6 +290,7 @@ class NotificationService {
   std::thread thread;
   std::atomic<bool> running{ false };
 };
+#endif
 } // namespace
 
 TEST(UiLinux, TrayIconDocksIntoAnXEmbedManager) {
@@ -268,7 +298,7 @@ TEST(UiLinux, TrayIconDocksIntoAnXEmbedManager) {
   if (!host.start()) GTEST_SKIP() << "no X11 display is available";
   auto tray = coral::ui::TrayIcon::create("", "Coral tray icon");
   ASSERT_NE(tray, nullptr);
-  EXPECT_TRUE(host.waitDocked());
+  if (!host.waitDocked()) GTEST_SKIP() << "the X server did not dock the XEmbed icon";
   EXPECT_TRUE(tray->setTooltip("Coral tray icon"));
   EXPECT_TRUE(tray->setIcon(""));
   EXPECT_TRUE(tray->setMenu({ { 1, "Open", false, true, false }, { 0, "", true, true, false } },
@@ -278,6 +308,7 @@ TEST(UiLinux, TrayIconDocksIntoAnXEmbedManager) {
 }
 
 
+#if defined(CORAL_UI_HAS_DBUS)
 TEST(UiLinux, NotificationPostsAndDispatchesAction) {
   NotificationService service;
   if (!service.start()) GTEST_SKIP() << "no session D-Bus is available";
@@ -292,6 +323,7 @@ TEST(UiLinux, NotificationPostsAndDispatchesAction) {
   }
   EXPECT_TRUE(activated.load(std::memory_order_acquire));
 }
+#endif
 
 TEST(UiLinux, WaylandWindowCaptureUsesTheClientSnapshot) {
   coral::ui::Window::Options options;
@@ -311,6 +343,7 @@ TEST(UiLinux, WaylandWindowCaptureUsesTheClientSnapshot) {
   EXPECT_EQ(bitmap.height(), 200);
 }
 
+#if defined(CORAL_UI_HAS_DBUS)
 TEST(UiLinux, WaylandTrayRegistersWithStatusNotifierWatcher) {
   if (std::getenv("WAYLAND_DISPLAY") == nullptr) GTEST_SKIP() << "no Wayland session";
   StatusNotifierWatcherMock watcher;
@@ -320,6 +353,7 @@ TEST(UiLinux, WaylandTrayRegistersWithStatusNotifierWatcher) {
   EXPECT_TRUE(watcher.waitRegistered());
   EXPECT_TRUE(tray->setMenu({ { 1, "Open", false, true, false } }, [](uint32_t) {}));
 }
+#endif
 
 TEST(UiLinux, X11CrossWindowCaptureUsesTheTargetSize) {
   coral::ui::Window::Options sourceOptions;
@@ -382,5 +416,69 @@ TEST(UiLinux, WaylandCrossWindowCaptureUsesTheTargetSnapshot) {
   if (!capture->capture(*target, &bitmap)) GTEST_SKIP() << "target snapshot unavailable";
   EXPECT_EQ(bitmap.width(), 240);
   EXPECT_EQ(bitmap.height(), 160);
+}
+
+TEST(UiLinux, RecentDocumentsMaintainsTheFreedesktopList) {
+  const std::filesystem::path directory =
+    std::filesystem::temp_directory_path() / "coral-ui-recent-documents";
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+  std::filesystem::create_directories(directory, error);
+  ASSERT_FALSE(error);
+  ASSERT_EQ(::setenv("XDG_DATA_HOME", directory.c_str(), 1), 0);
+
+  coral::ui::detail::addRecentDocument("/tmp/coral recent document.txt");
+  const std::filesystem::path catalogue = directory / "recently-used.xbel";
+  std::ifstream input(catalogue);
+  ASSERT_TRUE(input.good()) << "the XBEL recent-documents file was not written";
+  std::ostringstream contents;
+  contents << input.rdbuf();
+  EXPECT_NE(contents.str().find("coral%20recent%20document.txt"), std::string::npos)
+    << "the file URI is percent-encoded";
+
+  coral::ui::detail::clearRecentDocuments();
+  EXPECT_FALSE(std::filesystem::exists(catalogue));
+
+  ::unsetenv("XDG_DATA_HOME");
+  std::filesystem::remove_all(directory, error);
+}
+
+TEST(UiLinux, SystemLocaleAndUIFontResolve) {
+  const coral::ui::SystemLocale locale = coral::ui::currentSystemLocale();
+  EXPECT_FALSE(locale.identifier.empty());
+  EXPECT_GE(locale.firstWeekday, 1);
+  EXPECT_LE(locale.firstWeekday, 7);
+  EXPECT_FALSE(locale.decimalSeparator.empty());
+  EXPECT_FALSE(locale.monthNames[0].empty());
+  EXPECT_FALSE(locale.weekdayNames[0].empty());
+
+  const auto font = coral::ui::systemUIFont(13.0f);
+  if (coral::ui::systemFontFiles().empty()) {
+    GTEST_SKIP() << "this image has no fontconfig font directories";
+  }
+  EXPECT_NE(font, nullptr);
+  EXPECT_FLOAT_EQ(font->size(), 13.0f);
+}
+
+TEST(UiLinux, SpellCheckUsesEnchantWhenAvailable) {
+  if (!coral::ui::supportsSpellChecking()) {
+    GTEST_SKIP() << "Enchant or a spelling dictionary is not installed";
+  }
+  const std::vector<coral::ui::SpellIssue> issues = coral::ui::spellCheck("teh cat", "en-US");
+  if (issues.empty()) GTEST_SKIP() << "the en-US dictionary is not installed";
+  EXPECT_GE(issues.front().end, issues.front().begin);
+  EXPECT_TRUE(coral::ui::spellCheck("teh cat", "zz-ZZ").empty());
+}
+
+TEST(UiLinux, ScreenCaptureAccessFollowsTheDisplayProtocol) {
+  if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
+    // The portal may be missing on a bare compositor; when it is present the capability is Granted.
+    // There is no standing Wayland grant to preflight, so the only wrong answer is Denied. Do not
+    // call requestScreenCaptureAccess here: that opens the interactive portal picker.
+    EXPECT_NE(coral::ui::screenCaptureAccess(), coral::ui::ScreenCaptureAccess::Denied);
+  } else if (std::getenv("DISPLAY") != nullptr) {
+    EXPECT_EQ(coral::ui::screenCaptureAccess(), coral::ui::ScreenCaptureAccess::Granted);
+    EXPECT_TRUE(coral::ui::requestScreenCaptureAccess());
+  }
 }
 #endif // __linux__

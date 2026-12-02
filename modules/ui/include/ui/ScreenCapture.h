@@ -27,10 +27,16 @@ enum class ScreenCaptureAccess : uint8_t {
   Granted,
 };
 
-/** @return the current screen-recording permission state (CGPreflightScreenCaptureAccess). */
+/**
+ * @return the current screen-recording permission state.
+ *
+ * macOS preflights the system grant. Windows answers Granted. Linux reports X11 availability or,
+ * under Wayland, whether xdg-desktop-portal advertises a ScreenCast source; Wayland still prompts
+ * for each capture session.
+ */
 [[nodiscard]] ScreenCaptureAccess screenCaptureAccess() noexcept;
 
-/** Requests screen-recording permission; may show the system prompt. */
+/** Requests screen-recording permission; may show the system prompt (or the Wayland portal picker). */
 bool requestScreenCaptureAccess();
 
 } // namespace coral::ui
