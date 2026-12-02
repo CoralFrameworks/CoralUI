@@ -399,6 +399,22 @@ class GalleryApp {
       }
     }
   }
+
+  /**
+   * Moves the content scroll by @p delta points **without** pumping a frame.
+   *
+   * `scrollContent` pumps, which is right for a one-shot jump and wrong from inside a frame callback: the
+   * callback runs after a present, and pumping there would re-enter the loop the frame just came out of.
+   * This is the per-frame driver a scrolling measurement needs -- the frame loop requests the next frame
+   * itself, so the page keeps repainting and the numbers describe scrolling rather than an idle page.
+   */
+  void advanceScroll(const float delta) {
+    if (const auto layer = mContentScrollRef->layer()) {
+      if (const auto scroll = std::dynamic_pointer_cast<ScrollView>(layer)) {
+        scroll->setScrollOffset(0.0f, scroll->scrollY() + delta);
+      }
+    }
+  }
 private:
   static bool fail(const char* message) {
     std::fprintf(stderr, "DSL gallery self-check failed: %s\n", message);
@@ -1510,6 +1526,8 @@ int main(int argc, char** argv) {
   bool headless = false;
   bool selfCheck = false;
   bool dumpTree = false;
+  bool statistics = false;
+  bool framePlan = true;
   bool toast = false;
   float uiScale = 0.0f;
   int frames = -1;
@@ -1517,6 +1535,7 @@ int main(int argc, char** argv) {
   int height = 780;
   int section = 0;
   float scroll = -1.0f;
+  float scrollStep = 0.0f;
   std::string output;
   std::string themeName = "dark";
 
@@ -1537,6 +1556,8 @@ int main(int argc, char** argv) {
       section = std::max(0, std::atoi(next().c_str()));
     } else if (argument == "--scroll") {
       scroll = static_cast<float>(std::atof(next().c_str()));
+    } else if (argument == "--scroll-step") {
+      scrollStep = static_cast<float>(std::atof(next().c_str()));
     } else if (argument == "--theme") {
       themeName = next();
     } else if (argument == "--self-check") {
@@ -1547,9 +1568,14 @@ int main(int argc, char** argv) {
       uiScale = static_cast<float>(std::atof(next().c_str()));
     } else if (argument == "--dump-tree") {
       dumpTree = true;
+    } else if (argument == "--stats") {
+      statistics = true;
+    } else if (argument == "--no-frame-plan") {
+      framePlan = false;
     } else if (argument == "--help") {
       std::printf("usage: ui_dsl_gallery [--headless] [--frames N] [--out FILE] "
-        "[--section N] [--theme dark|light] [--width W] [--height H] [--self-check] [--dump-tree]\n");
+        "[--section N] [--theme dark|light] [--width W] [--height H] [--scroll Y] "
+        "[--scroll-step PX] [--self-check] [--dump-tree] [--stats] [--no-frame-plan]\n");
       return 0;
     } else {
       std::fprintf(stderr, "unknown argument: %s\n", argument.c_str());
@@ -1590,11 +1616,66 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  // One list per frame is what makes the renderer's stage numbers describe the whole page: with the frame
+  // plan on, a page is several lists and the statistics describe whichever one was submitted last.
+  Window::setFramePlanEnabled(framePlan);
+
   GalleryApp app(*window, fonts, makeStarIcon());
   app.configure(section, themeName != "light");
   app.mount();
   if (toast) app.showToast();
   if (scroll >= 0.0f) app.scrollContent(scroll);
+  // The per-frame accumulator `--stats` reports from: a single `frameStatistics()` read after the loop
+  // describes whatever the *last* frame was, and a frame that presented a retained target is a blit
+  // rather than the interface -- which is why the numbers have to be collected while the page paints.
+  struct FrameAccumulator {
+    uint64_t frames = 0;
+    double fields = 0.0;
+    double placeImages = 0.0;
+    double precompile = 0.0;
+    double targets = 0.0;
+    double arena = 0.0;
+    double record = 0.0;
+    double execute = 0.0;
+    double total = 0.0;
+    double present = 0.0;
+    double uiTotal = 0.0;
+    uint32_t drawCalls = 0;
+    uint32_t layers = 0;
+  } accumulator;
+  if (statistics) {
+    window->addFrameCallback([&window, &accumulator]() {
+      const FrameStatistics frame = window->frameStatistics();
+      // Every frame is counted. `--scroll-step` is what makes them painting frames: it moves the page on
+      // each present, so the run loop never settles into replaying a retained target. A run without it
+      // averages a handful of painting frames against however many idle presents followed them, which is
+      // why the two are meant to be used together.
+      ++accumulator.frames;
+      accumulator.fields += frame.renderStages.fields;
+      accumulator.placeImages += frame.renderStages.placeImages;
+      accumulator.precompile += frame.renderStages.precompile;
+      accumulator.targets += frame.renderStages.targets;
+      accumulator.arena += frame.renderStages.arena;
+      accumulator.record += frame.renderStages.record;
+      accumulator.execute += frame.renderStages.execute;
+      accumulator.total += frame.renderStages.total;
+      accumulator.present += frame.lastPresentMilliseconds;
+      accumulator.uiTotal += frame.lastTotalMilliseconds;
+      accumulator.drawCalls += frame.drawCalls;
+      accumulator.layers += frame.layers;
+    });
+  }
+  if (scrollStep != 0.0f) {
+    // ## A page that keeps scrolling, so the frame that gets measured is a scrolling one
+    //
+    // The gallery sets its scroll once and then goes idle: after the first paint the window replays the
+    // retained target and the renderer's stages describe a blit, not an interface. Moving the content on
+    // every present keeps the page repainting, which is the frame a scrolling measurement is about.
+    window->setFrameCallback([&app, &window, step = scrollStep]() {
+      app.advanceScroll(step);
+      window->requestFrame();
+    });
+  }
 
   if (selfCheck) {
     if (!app.selfCheck()) return 1;
@@ -1602,6 +1683,35 @@ int main(int argc, char** argv) {
 
   const int rendered = window->run();
   if (dumpTree) app.dumpTree();
+  if (statistics) {
+    // ## The numbers a renderer's cost is judged by, averaged over the frames that painted
+    //
+    // `renderStages` is the renderer's own accounting of one frame and `lastTotalMilliseconds` is the UI
+    // thread's -- together they say whether a frame is bound by the CPU stages, by the driver wait, or by
+    // something on the UI thread the renderer never sees. They are averaged over every frame of the run,
+    // so `--scroll-step` is what makes the average describe the page. The A/B switch
+    // `CORAL_DISABLE_SIZED_LAYERS` is what makes two runs comparable: same binary, one variable apart.
+    const FrameStatistics stats = window->frameStatistics();
+    graphics::Bitmap snapshot;
+    if (window->snapshot(&snapshot)) {
+      std::printf("surface: %dx%d device pixels (%.0f pt at scale %.1f)\n",
+        snapshot.width(), snapshot.height(),
+        static_cast<double>(width), static_cast<double>(snapshot.width()) / std::max(1, width));
+    }
+    const double frames = accumulator.frames > 0 ? static_cast<double>(accumulator.frames) : 1.0;
+    std::printf("stats: frames=%llu layers=%u drawCalls=%u resident=%lluKB\n",
+      static_cast<unsigned long long>(accumulator.frames),
+      accumulator.frames > 0 ? accumulator.layers / accumulator.frames : stats.layers,
+      accumulator.frames > 0 ? accumulator.drawCalls / accumulator.frames : stats.drawCalls,
+      static_cast<unsigned long long>(stats.residentBytes / 1024));
+    std::printf("stages: fields=%.2f placeImages=%.2f precompile=%.2f targets=%.2f arena=%.2f "
+      "record=%.2f execute=%.2f total=%.2f\n",
+      accumulator.fields / frames, accumulator.placeImages / frames,
+      accumulator.precompile / frames, accumulator.targets / frames, accumulator.arena / frames,
+      accumulator.record / frames, accumulator.execute / frames, accumulator.total / frames);
+    std::printf("frame: total=%.2f present=%.2f\n",
+      accumulator.uiTotal / frames, accumulator.present / frames);
+  }
   if (rendered == 0) {
     std::fprintf(stderr, "the UI window never rendered: %s\n", window->diagnostics().c_str());
     return 1;
