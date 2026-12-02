@@ -60,6 +60,8 @@ PACKAGES=(
   # X11 core, XFixes and their protocol headers.
   libx11-6 libx11-dev x11proto-dev libxau6 libxau-dev libxdmcp6 libxdmcp-dev xtrans-dev
   libxcb1 libxcb1-dev libxfixes3 libxfixes-dev
+  # Xrandr supplies the refresh rate used when X11 PresentNotifyMSC is unavailable.
+  libxext6 libxext-dev libxrender1 libxrender-dev libxrandr2 libxrandr-dev
   # Wayland client, EGL frontend, protocol compiler and protocol XML.
   libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 libwayland-dev
   libwayland-bin wayland-protocols
