@@ -1534,6 +1534,7 @@ int main(int argc, char** argv) {
   int width = 1180;
   int height = 780;
   int section = 0;
+  int statsSkip = 0;
   float scroll = -1.0f;
   float scrollStep = 0.0f;
   std::string output;
@@ -1570,12 +1571,15 @@ int main(int argc, char** argv) {
       dumpTree = true;
     } else if (argument == "--stats") {
       statistics = true;
+    } else if (argument == "--stats-skip") {
+      statsSkip = std::max(0, std::atoi(next().c_str()));
     } else if (argument == "--no-frame-plan") {
       framePlan = false;
     } else if (argument == "--help") {
       std::printf("usage: ui_dsl_gallery [--headless] [--frames N] [--out FILE] "
         "[--section N] [--theme dark|light] [--width W] [--height H] [--scroll Y] "
-        "[--scroll-step PX] [--self-check] [--dump-tree] [--stats] [--no-frame-plan]\n");
+        "[--scroll-step PX] [--self-check] [--dump-tree] [--stats] [--stats-skip N] "
+        "[--no-frame-plan]\n");
       return 0;
     } else {
       std::fprintf(stderr, "unknown argument: %s\n", argument.c_str());
@@ -1630,6 +1634,7 @@ int main(int argc, char** argv) {
   // rather than the interface -- which is why the numbers have to be collected while the page paints.
   struct FrameAccumulator {
     uint64_t frames = 0;
+    uint64_t seen = 0;
     double fields = 0.0;
     double placeImages = 0.0;
     double precompile = 0.0;
@@ -1644,12 +1649,15 @@ int main(int argc, char** argv) {
     uint32_t layers = 0;
   } accumulator;
   if (statistics) {
-    window->addFrameCallback([&window, &accumulator]() {
+    window->addFrameCallback([&window, &accumulator, statsSkip]() {
       const FrameStatistics frame = window->frameStatistics();
-      // Every frame is counted. `--scroll-step` is what makes them painting frames: it moves the page on
-      // each present, so the run loop never settles into replaying a retained target. A run without it
-      // averages a handful of painting frames against however many idle presents followed them, which is
-      // why the two are meant to be used together.
+      // Every frame is counted, except the first `--stats-skip` of them. `--scroll-step` is what makes the
+      // run paint: it moves the page on each present, so the loop never settles into replaying a retained
+      // target. The skip is for the cold frames -- the first paint compiles pipelines and rasterises every
+      // coverage field the page owns, and averaging those into a steady-state number is how a 60 fps page
+      // reports 19 ms.
+      ++accumulator.seen;
+      if (accumulator.seen <= static_cast<uint64_t>(statsSkip)) return;
       ++accumulator.frames;
       accumulator.fields += frame.renderStages.fields;
       accumulator.placeImages += frame.renderStages.placeImages;
