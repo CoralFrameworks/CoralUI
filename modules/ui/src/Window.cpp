@@ -47,6 +47,7 @@
 #include <map>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <iterator>
 #include <mutex>
 #include <utility>
@@ -1898,6 +1899,14 @@ struct WindowImpl final : detail::WindowHost {
     if (canvas == nullptr) {
       diagnostics = platform->diagnostics();
       if (diagnostics.empty()) diagnostics = "the platform did not begin a frame";
+      // A live resize invalidates the swapchain repeatedly. Ending the run loop here closed the
+      // application on a size change; retry once the window manager has delivered another Configure,
+      // and let the normal error path take over if the failure outlives the resize.
+      if (platform->isInteractivelyResizing()) {
+        markFrameNeeded();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return true;
+      }
       running = false;
       return false;
     }
@@ -2071,6 +2080,11 @@ struct WindowImpl final : detail::WindowHost {
       if (diagnostics.empty()) {
         diagnostics = damaged ? "the platform did not present the damage frame"
                               : "the platform did not present the frame";
+      }
+      if (platform->isInteractivelyResizing()) {
+        markFrameNeeded();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return true;
       }
       running = false;
       return false;
@@ -3749,4 +3763,3 @@ const Theme& Window::theme() const noexcept {
 }
 
 } // namespace coral::ui
-

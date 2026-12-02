@@ -204,6 +204,14 @@ class WindowPlatform {
   [[nodiscard]] virtual int width() const = 0;
   [[nodiscard]] virtual int height() const = 0;
   [[nodiscard]] virtual float dpiScale() const = 0;
+  /**
+   * True while the window manager is delivering live-resize updates.
+   *
+   * A resize can leave the swapchain out of date for more than one frame. Platforms that can tell
+   * the difference let a transient `beginFrame` failure be retried instead of ending the run loop;
+   * the default is "not resizing", which preserves the strict behaviour everywhere else.
+   */
+  [[nodiscard]] virtual bool isInteractivelyResizing() const { return false; }
 
   virtual bool pump(WindowHost& host) = 0;
   [[nodiscard]] virtual graphics::Canvas* beginFrame() = 0;
@@ -635,4 +643,3 @@ class WindowPlatform {
 } // namespace coral::ui::detail
 
 #endif // CORAL_UI_WINDOWPLATFORM_H
-

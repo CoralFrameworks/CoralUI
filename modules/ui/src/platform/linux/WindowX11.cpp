@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -390,18 +391,29 @@ class X11Platform final : public WindowPlatform, public ImeHost {
         return nullptr;
       }
     }
-    return mSurface->beginFrame();
+    graphics::Canvas* canvas = mSurface->beginFrame();
+    if (canvas == nullptr) {
+      mDiagnostics = mSurface->diagnostics();
+      if (mDiagnostics.empty()) mDiagnostics = "the window surface did not begin a frame";
+    }
+    return canvas;
   }
   bool present() override {
-    return mSurface != nullptr && mSurface->present();
+    if (mSurface == nullptr || !mSurface->present()) return false;
+    mResizePending = false;
+    return true;
   }
   [[nodiscard]] bool supportsRetainedFrames() const override { return true; }
   bool presentRetained() override {
-    return mSurface != nullptr && mSurface->presentRetained();
+    if (mSurface == nullptr || !mSurface->presentRetained()) return false;
+    mResizePending = false;
+    return true;
   }
   [[nodiscard]] bool supportsDamageRects() const override { return true; }
   bool presentDamage(const Rect& damage) override {
-    return mSurface != nullptr && mSurface->presentDamage(damage);
+    if (mSurface == nullptr || !mSurface->presentDamage(damage)) return false;
+    mResizePending = false;
+    return true;
   }
   /** Multi-list window frames, behind the same opt-in as the Win32 window path. */
   [[nodiscard]] bool supportsBoundarySubmission() const override {
@@ -420,7 +432,9 @@ class X11Platform final : public WindowPlatform, public ImeHost {
       windowItem.opacity = item.opacity;
       windowItems.push_back(std::move(windowItem));
     }
-    return mSurface->presentListItems(windowItems);
+    if (!mSurface->presentListItems(windowItems)) return false;
+    mResizePending = false;
+    return true;
   }
   [[nodiscard]] uint32_t lastFrameCommandBuffers() const override {
     return mSurface != nullptr ? mSurface->lastFrameSubmitCount() : 0;
@@ -471,6 +485,9 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     mWidth = static_cast<int>(width);
     mHeight = static_cast<int>(height);
     return true;
+  }
+  [[nodiscard]] bool isInteractivelyResizing() const override {
+    return mResizePending;
   }
   bool recreate() override {
     if (mOptions.renderHost == RenderHostKind::RenderThread) return true;
@@ -1056,11 +1073,12 @@ class X11Platform final : public WindowPlatform, public ImeHost {
         if (width > 0 && height > 0 && (width != mWidth || height != mHeight)) {
           mWidth = width;
           mHeight = height;
-          if (mSurface != nullptr) {
-            if (!mSurface->resize(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) {
-              mDiagnostics = mSurface->diagnostics();
-            }
-          }
+          mResizePending = true;
+          // Do not rebuild the swapchain here. A live resize delivers a ConfigureNotify for every
+          // pointer motion, and rebuilding the window targets in the event handler destroys the
+          // frame the compositor is about to use: the window stays black until the drag ends, and a
+          // driver can fail the next target allocation. `beginFrame` already reconciles the surface
+          // with mWidth/mHeight, so the rebuild happens once, at the next frame.
           mHost->platformResized(width, height);
         }
         break;
@@ -1247,6 +1265,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   WindowHost* mHost = nullptr;
   int mWidth = 0;
   int mHeight = 0;
+  bool mResizePending = false;
   Point mLastPointer{};
   float mDpiScale = 1.0f;
   std::string mDiagnostics;
@@ -1260,6 +1279,3 @@ std::unique_ptr<WindowPlatform> createX11Platform(const Window::Options& options
 }
 
 } // namespace coral::ui::detail
-
-
-
