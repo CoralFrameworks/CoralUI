@@ -261,9 +261,18 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     mWake.open();
     mDpiScale = queryDpiScale(mDisplay);
     const int screen = DefaultScreen(mDisplay);
-    mWindow = XCreateSimpleWindow(mDisplay, RootWindow(mDisplay, screen), 0, 0,
+    // A simple window carries an opaque background pixel, and X paints newly exposed pixels with it
+    // before the GPU frame arrives -- the black band seen while a resize drag exposes more area. No
+    // background and no server-side backing store leave the compositor holding the previous contents
+    // until the swapchain presents the next frame.
+    XSetWindowAttributes attributes{};
+    attributes.background_pixmap = None;
+    attributes.bit_gravity = NorthWestGravity;
+    attributes.backing_store = NotUseful;
+    mWindow = XCreateWindow(mDisplay, RootWindow(mDisplay, screen), 0, 0,
       static_cast<unsigned int>(mWidth), static_cast<unsigned int>(mHeight), 0,
-      BlackPixel(mDisplay, screen), BlackPixel(mDisplay, screen));
+      CopyFromParent, InputOutput, CopyFromParent,
+      CWBackPixmap | CWBitGravity | CWBackingStore, &attributes);
     XStoreName(mDisplay, mWindow, mOptions.title.c_str());
     XClassHint classHint{};
     classHint.res_name = const_cast<char*>(mOptions.appId.c_str());
@@ -401,18 +410,21 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   bool present() override {
     if (mSurface == nullptr || !mSurface->present()) return false;
     mResizePending = false;
+    XFlush(mDisplay);
     return true;
   }
   [[nodiscard]] bool supportsRetainedFrames() const override { return true; }
   bool presentRetained() override {
     if (mSurface == nullptr || !mSurface->presentRetained()) return false;
     mResizePending = false;
+    XFlush(mDisplay);
     return true;
   }
   [[nodiscard]] bool supportsDamageRects() const override { return true; }
   bool presentDamage(const Rect& damage) override {
     if (mSurface == nullptr || !mSurface->presentDamage(damage)) return false;
     mResizePending = false;
+    XFlush(mDisplay);
     return true;
   }
   /** Multi-list window frames, behind the same opt-in as the Win32 window path. */
@@ -434,6 +446,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     }
     if (!mSurface->presentListItems(windowItems)) return false;
     mResizePending = false;
+    XFlush(mDisplay);
     return true;
   }
   [[nodiscard]] uint32_t lastFrameCommandBuffers() const override {
@@ -1069,6 +1082,15 @@ class X11Platform final : public WindowPlatform, public ImeHost {
         if (event.xproperty.atom == mNetWmState) readWindowState();
         break;
       }
+      case Expose: {
+        // With no background pixmap X may expose undefined pixels after an occlusion or a resize
+        // whose ConfigureNotify was coalesced. Repaint the full client area on the final expose.
+        if (event.xexpose.count == 0) {
+          mHost->platformResized(mWidth, mHeight);
+          XFlush(mDisplay);
+        }
+        break;
+      }
       case ConfigureNotify: {
         const int width = event.xconfigure.width;
         const int height = event.xconfigure.height;
@@ -1083,6 +1105,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
           // driver can fail the next target allocation. `beginFrame` already reconciles the surface
           // with mWidth/mHeight, so the rebuild happens once, at the next frame.
           mHost->platformResized(width, height);
+          XFlush(mDisplay);
         }
         break;
       }
