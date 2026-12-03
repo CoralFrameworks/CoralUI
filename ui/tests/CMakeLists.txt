@@ -55,7 +55,7 @@ add_executable(test_ui
     unicode/test_LineBreakProperties.cpp
 )
 
-target_link_libraries(test_ui PRIVATE ui mvvm gtest)
+target_link_libraries(test_ui PRIVATE coral-ui coral-mvvm gtest)
 if (CORAL_DBUS_FOUND AND TARGET PkgConfig::CORAL_DBUS)
   target_link_libraries(test_ui PRIVATE PkgConfig::CORAL_DBUS)
   target_compile_definitions(test_ui PRIVATE CORAL_UI_HAS_DBUS=1)
@@ -94,7 +94,7 @@ set_tests_properties(unicode_perf_gate PROPERTIES LABELS unicode)
 # skip (77) instead of a silently passing test. CI runs this separately so a platform regression is
 # visible rather than hidden behind "no desktop on the runner".
 add_executable(ui_native_smoke ui_native_smoke.cpp)
-target_link_libraries(ui_native_smoke PRIVATE ui)
+target_link_libraries(ui_native_smoke PRIVATE coral-ui)
 add_test(NAME ui_native_smoke COMMAND ui_native_smoke)
 set_tests_properties(ui_native_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 
@@ -102,7 +102,7 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # The AppKit-only surface: NSAccessibility tree/actions and NSTextInputClient composition. Both
   # are Objective-C++ and cannot live in the cross-platform test_ui binary.
   add_executable(ui_native_ax_smoke ui_native_ax_smoke.mm)
-  target_link_libraries(ui_native_ax_smoke PRIVATE ui)
+  target_link_libraries(ui_native_ax_smoke PRIVATE coral-ui)
   add_test(NAME ui_native_ax_smoke COMMAND ui_native_ax_smoke)
   set_tests_properties(ui_native_ax_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 endif ()
@@ -111,7 +111,7 @@ endif ()
 # enumerates the outputs the compositor reports and checks the window's scale against them. Both
 # report 77 when the session cannot run it, so a headless runner skips instead of failing.
 add_executable(ui_multimonitor_smoke ui_multimonitor_smoke.cpp)
-target_link_libraries(ui_multimonitor_smoke PRIVATE ui)
+target_link_libraries(ui_multimonitor_smoke PRIVATE coral-ui)
 add_test(NAME ui_multimonitor_smoke COMMAND ui_multimonitor_smoke)
 set_tests_properties(ui_multimonitor_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 if (WAYLAND_CLIENT_FOUND)
@@ -126,7 +126,7 @@ if(WIN32)
   # The unhandled-exception filter only does its job when a process actually dies: the smoke spawns a
   # child that raises an access violation and checks the minidump and text report it leaves behind.
   add_executable(crash_windows_smoke crash_windows_smoke.cpp)
-  target_link_libraries(crash_windows_smoke PRIVATE ui)
+  target_link_libraries(crash_windows_smoke PRIVATE coral-ui)
   add_test(NAME crash_windows_smoke COMMAND crash_windows_smoke
     "${CMAKE_CURRENT_BINARY_DIR}/crash-windows-smoke")
   set_tests_properties(crash_windows_smoke PROPERTIES LABELS crash SKIP_RETURN_CODE 77)
@@ -139,7 +139,7 @@ if (UNIX AND NOT APPLE)
   find_package(X11 QUIET)
   if (X11_FOUND)
     add_executable(x11_clipboard_smoke x11_clipboard_smoke.cpp)
-    target_link_libraries(x11_clipboard_smoke PRIVATE ui)
+    target_link_libraries(x11_clipboard_smoke PRIVATE coral-ui)
     target_include_directories(x11_clipboard_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
     if (TARGET X11::Xfixes)
       # The test asserts push notification only when the backend was built with XFixes; otherwise it
@@ -152,7 +152,7 @@ if (UNIX AND NOT APPLE)
     # XDND drag-out: the source blocks on a pointer grab, so it needs a second X client as the drop
     # target. Same skip rule as the clipboard smoke; CI runs both under one `xvfb-run`.
     add_executable(x11_drag_smoke x11_drag_smoke.cpp)
-    target_link_libraries(x11_drag_smoke PRIVATE ui)
+    target_link_libraries(x11_drag_smoke PRIVATE coral-ui)
     target_include_directories(x11_drag_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
     add_test(NAME x11_drag_smoke COMMAND x11_drag_smoke)
     set_tests_properties(x11_drag_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
@@ -214,7 +214,7 @@ endif ()
 # harness reports 77 when fork is unavailable, so it stays a skip rather than a failure.
 if (UNIX AND NOT APPLE)
   add_executable(crash_posix_smoke crash_posix_smoke.cpp)
-  target_link_libraries(crash_posix_smoke PRIVATE ui)
+  target_link_libraries(crash_posix_smoke PRIVATE coral-ui)
   add_test(NAME crash_posix_smoke COMMAND crash_posix_smoke)
   set_tests_properties(crash_posix_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 endif ()

@@ -1,14 +1,14 @@
 # ==================================================================================================
 # Coral's cross-cutting build settings
 # ==================================================================================================
-# Every framework repository includes this file and calls `coral_apply_global_build_settings()`
+# Every framework repository includes this file and calls `coral_ui_global_build_settings()`
 # before adding targets. The application root does the same; keeping the settings here means a
 # standalone framework build does not need the application's CMakeLists.txt just to get a usable
 # C++ standard, export policy or warning baseline.
 #
 # Keep this file free of paths and third-party discovery: those are per-repository concerns.
 
-function(coral_apply_global_build_settings)
+function(coral_ui_global_build_settings)
   option(USE_STATIC_CRT "Link against the static runtime libraries." ON)
 
   if (MSVC)

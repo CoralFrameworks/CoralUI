@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 # One library for the whole framework: the window, the layer tree, the controls, the DSL and the UI-side
 # MVVM adapters are compiled into coral-ui (or libcoral-ui.so when CORAL_BUILD_LIBRARY_SHARED is on).
-# ui stays an in-tree alias for the tests, tools and examples written against the old target name.
 set(TARGET coral-ui)
 set(PUBLIC_HDR_DIR include)
 
@@ -21,7 +20,6 @@ set(PUBLIC_HDRS
     include/coral/ui/DateRangeField.h
     include/coral/ui/DatePickerPanel.h
     include/coral/ui/NativeViewLayer.h
-
 
     include/coral/ui/Binding.h
     include/coral/ui/Button.h
@@ -90,7 +88,7 @@ set(PUBLIC_HDRS
     include/coral/ui/MenuBar.h
     include/coral/ui/NumberField.h
     include/coral/ui/Overlay.h
-include/coral/ui/OverlayHost.h
+    include/coral/ui/OverlayHost.h
     include/coral/ui/Pagination.h
     include/coral/ui/PasswordField.h
     include/coral/ui/Popup.h
@@ -113,7 +111,7 @@ include/coral/ui/OverlayHost.h
     include/coral/ui/WindowBackend.h
     include/coral/ui/RichText.h
     include/coral/ui/RichTextLayer.h
-include/coral/ui/StyledText.h
+    include/coral/ui/StyledText.h
     include/coral/ui/ScrollView.h
     include/coral/ui/SearchField.h
     include/coral/ui/SegmentedControl.h
@@ -390,7 +388,6 @@ include_directories(${PUBLIC_HDR_DIR})
 include_directories(src)
 
 add_library(${TARGET} ${CORAL_UI_LIBRARY_TYPE} ${PUBLIC_HDRS} ${SRCS})
-add_library(ui ALIAS ${TARGET})
 set(_coral_public_include "${PUBLIC_HDR_DIR}")
 if (NOT IS_ABSOLUTE "${_coral_public_include}")
   set(_coral_public_include "${CMAKE_CURRENT_SOURCE_DIR}/${_coral_public_include}")
@@ -407,9 +404,7 @@ if (WIN32)
   target_link_libraries(${TARGET} PRIVATE user32 imm32 ole32 shell32 comdlg32 advapi32 psapi dbghelp
       uiautomationcore comctl32 dwmapi winspool windowsapp wtsapi32 shlwapi d3d11)
   target_sources(${TARGET} PRIVATE src/platform/win32/WindowWin32.cpp
-      src/platform/win32/WgcCapture.cpp
-      src/platform/win32/Win32DragOut.cpp)
-  target_sources(${TARGET} PRIVATE src/platform/win32/DropTargetWin32.cpp
+      src/platform/win32/DropTargetWin32.cpp
       src/platform/win32/UiaProvider.cpp
       src/platform/win32/NativeAlertWin32.cpp
       src/platform/win32/JumpListWin32.cpp
@@ -431,7 +426,10 @@ if (WIN32)
       src/platform/win32/ShellIntegrationWin32.cpp
       src/platform/win32/ScreenCaptureWin32.cpp
       src/platform/win32/ColorPanelWin32.cpp
-      src/platform/win32/FontPanelWin32.cpp)
+      src/platform/win32/FontPanelWin32.cpp
+      src/platform/win32/WgcCapture.cpp
+      src/platform/win32/Win32DragOut.cpp
+  )
   set(CLIPBOARD_PLATFORM_SOURCE src/platform/win32/ClipboardWin32.cpp)
   set(FILEDIALOG_PLATFORM_SOURCE src/platform/win32/FileDialogWin32.cpp)
 endif ()
@@ -565,7 +563,7 @@ if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     endif ()
     if (NOT UNIX OR APPLE)
       target_sources(${TARGET} PRIVATE src/platform/NotificationFallback.cpp)
-    endif()
+    endif ()
   endif ()
   target_sources(${TARGET} PRIVATE src/platform/DatePickerPanelFallback.cpp)
 endif ()
