@@ -38,7 +38,7 @@ get_filename_component(CORALUI_REPO_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 # resolved here but added after GoogleTest, so that this repository's bundled gtest wins over
 # CoralCore's copy (CoralCore's CMakeLists is guarded by `NOT TARGET gtest` too).
 set(_coral_ui_core_dir "")
-if (NOT TARGET utils)
+if (NOT TARGET coral-core AND NOT TARGET utils)
   if (DEFINED CORAL_CORE_DIR AND EXISTS "${CORAL_CORE_DIR}/CMakeLists.txt")
     set(_coral_ui_core_dir "${CORAL_CORE_DIR}")
   elseif (EXISTS "${CORALUI_REPO_DIR}/external/CoralCore/CMakeLists.txt")
@@ -59,7 +59,7 @@ endif ()
 # Same resolution as CoralCore. CoralUI does not use CoralGraphics' optional effect module, so a
 # configure that adds the framework leaves it off unless the caller chose otherwise.
 set(_coral_ui_graphics_dir "")
-if (NOT TARGET graphics)
+if (NOT TARGET coral-graphics AND NOT TARGET graphics)
   if (DEFINED CORAL_GRAPHICS_DIR AND EXISTS "${CORAL_GRAPHICS_DIR}/CMakeLists.txt")
     set(_coral_ui_graphics_dir "${CORAL_GRAPHICS_DIR}")
   elseif (EXISTS "${CORALUI_REPO_DIR}/external/CoralGraphics/CMakeLists.txt")
@@ -120,10 +120,10 @@ endif ()
 # ==================================================================================================
 # Adding the frameworks
 # ==================================================================================================
-if (NOT TARGET utils)
+if (NOT TARGET coral-core AND NOT TARGET utils)
   add_subdirectory("${_coral_ui_core_dir}" "${CMAKE_BINARY_DIR}/coral-core")
 endif ()
 
-if (NOT TARGET graphics)
+if (NOT TARGET coral-graphics AND NOT TARGET graphics)
   add_subdirectory("${_coral_ui_graphics_dir}" "${CMAKE_BINARY_DIR}/coral-graphics")
 endif ()

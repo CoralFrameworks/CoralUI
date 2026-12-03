@@ -23,6 +23,57 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(cmake/CoralBuild.cmake)
+
+# ==================================================================================================
+# Library type
+#
+# `CORAL_BUILD_LIBRARY_SHARED=ON` builds the framework as one shared object, `libcoral-ui.so` /
+# `coral-ui.dll` / `libcoral-ui.dylib`, instead of one archive, so several programs can share a copy.
+# The option has the same name, default and meaning in every Coral framework, and a top-level project
+# sets it once.
+# ==================================================================================================
+option(CORAL_BUILD_LIBRARY_SHARED
+    "Build the CoralUI library as a shared library (libcoral-ui.so / coral-ui.dll)" OFF)
+
+if (CORAL_BUILD_LIBRARY_SHARED AND MSVC)
+  # A shared library needs *one* heap: with the static CRT every module gets its own, and a string built
+  # in the library and destroyed in the program trips the debug heap (`__acrt_first_block == header`).
+  set(USE_STATIC_CRT OFF CACHE BOOL "Link against the static runtime libraries." FORCE)
+  message(STATUS "CoralUI: shared build; using the dynamic CRT (USE_STATIC_CRT forced OFF)")
+endif ()
+
+set(CORAL_UI_LIBRARY_TYPE STATIC)
+if (CORAL_BUILD_LIBRARY_SHARED)
+  set(CORAL_UI_LIBRARY_TYPE SHARED)
+  # Everything inside a shared object has to be position independent, including the static archives
+  # merged into it.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  # The library lands in `lib` and the programs that link it in `bin`, which is the layout the app
+  # installs: bin/CoralPlayer.exe beside lib/coral-*.dll. A Windows test run finds the DLLs through the
+  # PATH the test environment adds, or through the copy in bin during a build.
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+endif ()
+
+# Installs the framework library, versioned when the surrounding project carries a version. Every
+# library artifact goes to `lib`, including the Windows DLL: the installed layout is one `bin` for
+# programs and one `lib` for everything they load.
+function(coral_ui_install target)
+  if (CORAL_BUILD_LIBRARY_SHARED)
+    if (DEFINED CORAL_VERSION AND NOT CORAL_VERSION STREQUAL "")
+      string(REGEX MATCH "^[0-9]+" major "${CORAL_VERSION}")
+      if (NOT major STREQUAL "")
+        set_target_properties(${target} PROPERTIES VERSION "${CORAL_VERSION}" SOVERSION "${major}")
+      endif ()
+    endif ()
+  endif ()
+  install(TARGETS ${target} ${ARGN}
+      RUNTIME DESTINATION lib
+      LIBRARY DESTINATION lib
+      ARCHIVE DESTINATION lib)
+endfunction()
+
 coral_apply_global_build_settings()
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -91,12 +142,12 @@ endif ()
 # The application root adds its own targets first, so this include is a no-op there.
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/CoralUIDependencies.cmake")
 
-if (NOT TARGET graphics)
+if (NOT TARGET coral-graphics AND NOT TARGET graphics)
   message(FATAL_ERROR "CoralUI needs CoralGraphics; add it before CoralUI.")
 endif ()
 
-add_subdirectory(modules/mvvm)
-add_subdirectory(modules/ui)
+add_subdirectory(mvvm)
+add_subdirectory(ui)
 
 # ==================================================================================================
 # Examples
