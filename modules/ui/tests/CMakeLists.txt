@@ -107,11 +107,21 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   set_tests_properties(ui_native_ax_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 endif ()
 
+# Native multi-monitor probe: moves a real window across the monitors on Windows, and on Wayland
+# enumerates the outputs the compositor reports and checks the window's scale against them. Both
+# report 77 when the session cannot run it, so a headless runner skips instead of failing.
+add_executable(ui_multimonitor_smoke ui_multimonitor_smoke.cpp)
+target_link_libraries(ui_multimonitor_smoke PRIVATE ui)
+add_test(NAME ui_multimonitor_smoke COMMAND ui_multimonitor_smoke)
+set_tests_properties(ui_multimonitor_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
+if (WAYLAND_CLIENT_FOUND)
+  # The Wayland half talks to the compositor directly: it enumerates `wl_output`s, which the backend
+  # does internally and does not expose.
+  target_link_libraries(ui_multimonitor_smoke PRIVATE PkgConfig::WAYLAND_CLIENT)
+  target_compile_definitions(ui_multimonitor_smoke PRIVATE CORAL_SMOKE_WAYLAND=1)
+endif ()
+
 if(WIN32)
-  add_executable(ui_multimonitor_smoke ui_multimonitor_smoke.cpp)
-  target_link_libraries(ui_multimonitor_smoke PRIVATE ui)
-  add_test(NAME ui_multimonitor_smoke COMMAND ui_multimonitor_smoke)
-  set_tests_properties(ui_multimonitor_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 
   # The unhandled-exception filter only does its job when a process actually dies: the smoke spawns a
   # child that raises an access violation and checks the minidump and text report it leaves behind.
