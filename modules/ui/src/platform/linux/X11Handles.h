@@ -18,6 +18,7 @@
 #define CORAL_UI_PLATFORM_LINUX_X11HANDLES_H
 
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 
 #include <utility>
 
@@ -96,6 +97,93 @@ class UniqueX11Window {
  private:
   Display* mDisplay = nullptr;
   Window mValue = None;
+};
+
+/**
+ * Owns an XImage. `XDestroyImage` also frees the pixel buffer the image points at, which is why
+ * `XCreateImage` with a null data pointer is only safe when the image is destroyed exactly once.
+ */
+class UniqueX11Image {
+ public:
+  UniqueX11Image() = default;
+  explicit UniqueX11Image(XImage* image) noexcept : mValue(image) {}
+  ~UniqueX11Image() {
+    reset();
+  }
+  UniqueX11Image(const UniqueX11Image&) = delete;
+  UniqueX11Image& operator=(const UniqueX11Image&) = delete;
+
+  [[nodiscard]] XImage* get() const noexcept {
+    return mValue;
+  }
+  explicit operator bool() const noexcept {
+    return mValue != nullptr;
+  }
+
+  void reset(XImage* image = nullptr) noexcept {
+    if (mValue != nullptr && mValue != image) XDestroyImage(mValue);
+    mValue = image;
+  }
+
+ private:
+  XImage* mValue = nullptr;
+};
+
+/** Owns an X11 pixmap; releasing it needs the Display it was created on, like `UniqueX11Window`. */
+class UniqueX11Pixmap {
+ public:
+  UniqueX11Pixmap() = default;
+  UniqueX11Pixmap(Display* display, const Pixmap value) noexcept
+      : mDisplay(display), mValue(value) {}
+  ~UniqueX11Pixmap() {
+    reset();
+  }
+  UniqueX11Pixmap(const UniqueX11Pixmap&) = delete;
+  UniqueX11Pixmap& operator=(const UniqueX11Pixmap&) = delete;
+
+  [[nodiscard]] Pixmap get() const noexcept {
+    return mValue;
+  }
+  explicit operator bool() const noexcept {
+    return mValue != None;
+  }
+
+  void reset(const Pixmap value = None) noexcept {
+    if (mValue != None && mValue != value && mDisplay != nullptr) XFreePixmap(mDisplay, mValue);
+    mValue = value;
+  }
+
+ private:
+  Display* mDisplay = nullptr;
+  Pixmap mValue = None;
+};
+
+/** Owns an X11 graphics context; releasing it needs the Display it was created on. */
+class UniqueX11Gc {
+ public:
+  UniqueX11Gc() = default;
+  UniqueX11Gc(Display* display, const GC value) noexcept : mDisplay(display), mValue(value) {}
+  ~UniqueX11Gc() {
+    reset();
+  }
+  UniqueX11Gc(const UniqueX11Gc&) = delete;
+  UniqueX11Gc& operator=(const UniqueX11Gc&) = delete;
+
+  [[nodiscard]] GC get() const noexcept {
+    return mValue;
+  }
+  explicit operator bool() const noexcept {
+    return mValue != nullptr;
+  }
+
+  void reset(GC value = nullptr) noexcept {
+    if (mValue != nullptr && mValue != value && mDisplay != nullptr) XFreeGC(mDisplay, mValue);
+    mValue = value;
+  }
+
+ private:
+  Display* mDisplay = nullptr;
+  GC mValue = nullptr;
 };
 
 } // namespace coral::ui::linuxdetail
