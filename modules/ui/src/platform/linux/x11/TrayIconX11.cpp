@@ -68,37 +68,34 @@ struct X11TrayIconState {
     if (thread.joinable()) thread.join();
     // The window belongs to the display: release it first, then the connection.
     window.reset();
-    if (display != nullptr) {
-      XCloseDisplay(display);
-      display = nullptr;
-    }
+    display.reset();
   }
 
   bool initialize() {
-    display = XOpenDisplay(nullptr);
-    if (display == nullptr) return false;
-    const int screen = DefaultScreen(display);
-    root = RootWindow(display, screen);
+    display.reset(XOpenDisplay(nullptr));
+    if (!display) return false;
+    const int screen = DefaultScreen(display.get());
+    root = RootWindow(display.get(), screen);
     const std::string selectionName = "_NET_SYSTEM_TRAY_S" + std::to_string(screen);
-    systemTrayAtom = XInternAtom(display, selectionName.c_str(), False);
-    opcodeAtom = XInternAtom(display, "_NET_SYSTEM_TRAY_OPCODE", False);
-    xEmbedInfoAtom = XInternAtom(display, "_XEMBED_INFO", False);
-    trayOwner = XGetSelectionOwner(display, systemTrayAtom);
+    systemTrayAtom = XInternAtom(display.get(), selectionName.c_str(), False);
+    opcodeAtom = XInternAtom(display.get(), "_NET_SYSTEM_TRAY_OPCODE", False);
+    xEmbedInfoAtom = XInternAtom(display.get(), "_XEMBED_INFO", False);
+    trayOwner = XGetSelectionOwner(display.get(), systemTrayAtom);
     if (trayOwner == None) return false;
 
     XSetWindowAttributes attributes{};
     attributes.override_redirect = True;
     attributes.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
       StructureNotifyMask | EnterWindowMask;
-    window.reset(XCreateWindow(display, root, 0, 0, kIconSize, kIconSize, 0,
+    window.reset(XCreateWindow(display.get(), root, 0, 0, kIconSize, kIconSize, 0,
       CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect | CWEventMask, &attributes));
     if (!window) return false;
-    XStoreName(display, window.get(), tooltip.c_str());
+    XStoreName(display.get(), window.get(), tooltip.c_str());
     const unsigned long embedInfo[2] = { 0, 1 };
-    XChangeProperty(display, window.get(), xEmbedInfoAtom, XA_CARDINAL, 32, PropModeReplace,
+    XChangeProperty(display.get(), window.get(), xEmbedInfoAtom, XA_CARDINAL, 32, PropModeReplace,
       reinterpret_cast<const unsigned char*>(embedInfo), 2);
     sendDock();
-    XMapWindow(display, window.get());
+    XMapWindow(display.get(), window.get());
     iconDirty = true;
     running.store(true, std::memory_order_release);
     thread = std::thread([this] { run(); });
@@ -114,20 +111,20 @@ struct X11TrayIconState {
     event.xclient.data.l[0] = CurrentTime;
     event.xclient.data.l[1] = 0; // SYSTEM_TRAY_REQUEST_DOCK
     event.xclient.data.l[2] = static_cast<long>(window.get());
-    XSendEvent(display, trayOwner, False, NoEventMask, &event);
-    XFlush(display);
+    XSendEvent(display.get(), trayOwner, False, NoEventMask, &event);
+    XFlush(display.get());
   }
 
   void run() {
     while (running.load(std::memory_order_acquire)) {
-      while (XPending(display) > 0) {
+      while (XPending(display.get()) > 0) {
         XEvent event{};
-        XNextEvent(display, &event);
+        XNextEvent(display.get(), &event);
         handle(event);
       }
       applyPending();
       struct pollfd descriptor{};
-      descriptor.fd = ConnectionNumber(display);
+      descriptor.fd = ConnectionNumber(display.get());
       descriptor.events = POLLIN;
       ::poll(&descriptor, 1, 50);
     }
@@ -154,10 +151,10 @@ struct X11TrayIconState {
         visibleNow = visible;
       }
     }
-    if (!title.empty()) XStoreName(display, window.get(), title.c_str());
+    if (!title.empty()) XStoreName(display.get(), window.get(), title.c_str());
     if (mapChanged) {
-      if (visibleNow) XMapWindow(display, window.get());
-      else XUnmapWindow(display, window.get());
+      if (visibleNow) XMapWindow(display.get(), window.get());
+      else XUnmapWindow(display.get(), window.get());
     }
     if (redraw) drawIcon();
   }
@@ -170,15 +167,15 @@ struct X11TrayIconState {
     }
     const graphics::Image image = loadImage(path);
     if (image.isEmpty()) {
-      XSetWindowBackground(display, window.get(), 0x003A6EA5);
-      XClearWindow(display, window.get());
+      XSetWindowBackground(display.get(), window.get(), 0x003A6EA5);
+      XClearWindow(display.get(), window.get());
       return;
     }
     const int width = kIconSize;
     const int height = kIconSize;
-    linuxdetail::UniqueX11Image ximage(XCreateImage(display,
-      DefaultVisual(display, DefaultScreen(display)),
-      DefaultDepth(display, DefaultScreen(display)), ZPixmap, 0, nullptr, width, height, 32, 0));
+    linuxdetail::UniqueX11Image ximage(XCreateImage(display.get(),
+      DefaultVisual(display.get(), DefaultScreen(display.get())),
+      DefaultDepth(display.get(), DefaultScreen(display.get())), ZPixmap, 0, nullptr, width, height, 32, 0));
     if (!ximage) return;
     const graphics::Pixmap source = image.makePixmap();
     for (int y = 0; y < height; ++y) {
@@ -192,15 +189,15 @@ struct X11TrayIconState {
       }
     }
     // A failed pixmap or GC used to be used anyway; both are checked now that they own themselves.
-    linuxdetail::UniqueX11Pixmap pixmap(display, XCreatePixmap(display, window.get(), width, height,
-      DefaultDepth(display, DefaultScreen(display))));
+    linuxdetail::UniqueX11Pixmap pixmap(display.get(), XCreatePixmap(display.get(), window.get(), width, height,
+      DefaultDepth(display.get(), DefaultScreen(display.get()))));
     if (!pixmap) return;
-    linuxdetail::UniqueX11Gc gc(display, XCreateGC(display, pixmap.get(), 0, nullptr));
+    linuxdetail::UniqueX11Gc gc(display.get(), XCreateGC(display.get(), pixmap.get(), 0, nullptr));
     if (!gc) return;
-    XPutImage(display, pixmap.get(), gc.get(), ximage.get(), 0, 0, 0, 0, width, height);
-    XSetWindowBackgroundPixmap(display, window.get(), pixmap.get());
-    XClearWindow(display, window.get());
-    XFlush(display);
+    XPutImage(display.get(), pixmap.get(), gc.get(), ximage.get(), 0, 0, 0, 0, width, height);
+    XSetWindowBackgroundPixmap(display.get(), window.get(), pixmap.get());
+    XClearWindow(display.get(), window.get());
+    XFlush(display.get());
   }
 
   void handle(const XEvent& event) {
@@ -236,14 +233,14 @@ struct X11TrayIconState {
       height += item.separator ? kMenuSeparatorHeight : kMenuRowHeight;
     }
     XWindowAttributes rootAttributes{};
-    XGetWindowAttributes(display, root, &rootAttributes);
+    XGetWindowAttributes(display.get(), root, &rootAttributes);
     int rootX = 0;
     int rootY = 0;
     ::Window child = 0;
     int windowX = 0;
     int windowY = 0;
     unsigned int mask = 0;
-    XQueryPointer(display, root, &root, &child, &rootX, &rootY, &windowX, &windowY, &mask);
+    XQueryPointer(display.get(), root, &root, &child, &rootX, &rootY, &windowX, &windowY, &mask);
     const int x = std::min(rootX, rootAttributes.width - kMenuWidth);
     const int y = std::min(rootY, rootAttributes.height - height);
 
@@ -251,36 +248,36 @@ struct X11TrayIconState {
     attributes.override_redirect = True;
     attributes.background_pixel = 0x00202020;
     attributes.event_mask = ExposureMask | ButtonReleaseMask | ButtonPressMask;
-    linuxdetail::UniqueX11Window popup(display, XCreateWindow(display, root, std::max(0, x),
+    linuxdetail::UniqueX11Window popup(display.get(), XCreateWindow(display.get(), root, std::max(0, x),
       std::max(0, y), kMenuWidth, height, 1, CopyFromParent, InputOutput, CopyFromParent,
       CWOverrideRedirect | CWBackPixel | CWEventMask, &attributes));
     if (!popup) return;
-    XStoreName(display, popup.get(), "Coral tray menu");
-    XGrabPointer(display, popup.get(), True, ButtonReleaseMask | ButtonPressMask, GrabModeAsync,
+    XStoreName(display.get(), popup.get(), "Coral tray menu");
+    XGrabPointer(display.get(), popup.get(), True, ButtonReleaseMask | ButtonPressMask, GrabModeAsync,
       GrabModeAsync, None, None, CurrentTime);
-    XMapRaised(display, popup.get());
-    XFlush(display);
+    XMapRaised(display.get(), popup.get());
+    XFlush(display.get());
 
     bool open = true;
     while (open && running.load(std::memory_order_acquire)) {
-      while (XPending(display) > 0) {
+      while (XPending(display.get()) > 0) {
         XEvent event{};
-        XNextEvent(display, &event);
+        XNextEvent(display.get(), &event);
         if (event.type == Expose) {
-          linuxdetail::UniqueX11Gc gc(display, XCreateGC(display, popup.get(), 0, nullptr));
+          linuxdetail::UniqueX11Gc gc(display.get(), XCreateGC(display.get(), popup.get(), 0, nullptr));
           if (!gc) continue;
-          XSetForeground(display, gc.get(), 0x00E0E0E0);
+          XSetForeground(display.get(), gc.get(), 0x00E0E0E0);
           int row = 0;
           for (const TrayMenuItem& item: entries) {
             const int rowHeight = item.separator ? kMenuSeparatorHeight : kMenuRowHeight;
             if (item.separator) {
-              XSetForeground(display, gc.get(), 0x00606060);
-              XDrawLine(display, popup.get(), gc.get(), 8, row + rowHeight / 2, kMenuWidth - 8,
+              XSetForeground(display.get(), gc.get(), 0x00606060);
+              XDrawLine(display.get(), popup.get(), gc.get(), 8, row + rowHeight / 2, kMenuWidth - 8,
                 row + rowHeight / 2);
-              XSetForeground(display, gc.get(), 0x00E0E0E0);
+              XSetForeground(display.get(), gc.get(), 0x00E0E0E0);
             } else {
               const std::string label = item.checked ? "* " + item.label : item.label;
-              XDrawString(display, popup.get(), gc.get(), 22, row + 16, label.c_str(),
+              XDrawString(display.get(), popup.get(), gc.get(), 22, row + 16, label.c_str(),
                 static_cast<int>(label.size()));
             }
             row += rowHeight;
@@ -304,16 +301,16 @@ struct X11TrayIconState {
       }
       if (!open) break;
       struct pollfd descriptor{};
-      descriptor.fd = ConnectionNumber(display);
+      descriptor.fd = ConnectionNumber(display.get());
       descriptor.events = POLLIN;
       ::poll(&descriptor, 1, 50);
     }
-    XUngrabPointer(display, CurrentTime);
+    XUngrabPointer(display.get(), CurrentTime);
     popup.reset();
-    XFlush(display);
+    XFlush(display.get());
   }
 
-  Display* display = nullptr;
+    linuxdetail::UniqueX11Display display;
   ::Window root = 0;
   linuxdetail::UniqueX11Window window;
   ::Window trayOwner = 0;

@@ -588,8 +588,8 @@ class WaylandClipboard final : public Clipboard {
       const std::lock_guard lock(clipboard->mMutex);
       payload = clipboard->mPayload.get(wanted);
     }
-    writeAll(fd, payload);
-    close(fd);
+    linuxdetail::UniqueFileDescriptor output(fd);
+    writeAll(output.get(), payload);
   }
 
   static void sourceCancelled(void* data, wl_data_source* source) {
@@ -651,8 +651,8 @@ class WaylandClipboard final : public Clipboard {
       const std::lock_guard lock(clipboard->mMutex);
       payload = clipboard->mPrimaryPayload.get(wanted);
     }
-    writeAll(fd, payload);
-    close(fd);
+    linuxdetail::UniqueFileDescriptor output(fd);
+    writeAll(output.get(), payload);
   }
 
   static void primarySourceCancelled(void* data, zwp_primary_selection_source_v1* source) {

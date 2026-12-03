@@ -326,13 +326,14 @@ void dragSourceSend(void* data, wl_data_source*, const char* mime, const int32_t
   const std::string bytes =
     state != nullptr && state->payload != nullptr ? waylandDragData(*state->payload, mime)
                                                   : std::string{};
+  // The compositor hands the descriptor over; closing it is what tells the reader the data ended.
+  linuxdetail::UniqueFileDescriptor output(fd);
   size_t written = 0;
   while (written < bytes.size()) {
-    const ssize_t count = ::write(fd, bytes.data() + written, bytes.size() - written);
+    const ssize_t count = ::write(output.get(), bytes.data() + written, bytes.size() - written);
     if (count <= 0) break;
     written += static_cast<size_t>(count);
   }
-  ::close(fd);
 }
 
 void dragSourceCancelled(void* data, wl_data_source*) {
@@ -1847,14 +1848,12 @@ void WaylandPlatform::onDragMotion(wl_fixed_t x, wl_fixed_t y) {
 const wl_keyboard_listener WaylandPlatform::kKeyboardListener = {
   [](void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
     auto* platform = static_cast<WaylandPlatform*>(data);
-    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || fd < 0 || size == 0) {
-      if (fd >= 0) close(fd);
-      return;
-    }
-    // The compositor hands the keymap over as a descriptor; the mapping has to outlive the parse.
+    // The compositor hands the keymap over as a descriptor that is ours from here, whatever happens.
     linuxdetail::UniqueFileDescriptor keymapFd(fd);
-    linuxdetail::MappedRegion keymap(mmap(nullptr, size, PROT_READ, MAP_PRIVATE, keymapFd.get(), 0),
-      size);
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !keymapFd || size == 0) return;
+    // The mapping has to outlive the parse, so it is mapped and unmapped by its own guard.
+    linuxdetail::MappedRegion keymap(
+      mmap(nullptr, size, PROT_READ, MAP_PRIVATE, keymapFd.get(), 0), size);
     keymapFd.reset();
     if (!keymap) return;
     if (platform->mXkbContext == nullptr) {
