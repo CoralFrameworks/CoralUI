@@ -75,13 +75,12 @@ void setPlatformCrashContext(std::string_view) {
 
 bool writePlatformMiniDump(const std::string& path) {
   if (path.empty()) return false;
-  const HANDLE file = ::CreateFileW(std::filesystem::u8path(path).wstring().c_str(),
-    GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) return false;
-  const BOOL written = ::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), file,
-    MiniDumpNormal, nullptr, nullptr, nullptr);
-  ::CloseHandle(file);
-  return written != FALSE;
+  const win32detail::UniqueKernelHandle file(::CreateFileW(
+    std::filesystem::u8path(path).wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (!file) return false;
+  return ::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), file.get(),
+           MiniDumpNormal, nullptr, nullptr, nullptr) != FALSE;
 }
 
 unsigned long platformProcessId() {

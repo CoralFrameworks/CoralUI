@@ -16,6 +16,8 @@
 
 #include <ui/ColorDialog.h>
 
+#include "Win32Handles.h"
+
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -42,7 +44,7 @@ Color fromColorRef(const COLORREF value, const float alpha) {
     static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f)));
 }
 
-} // namespace
+} // namespace anonymous
 
 ColorDialogResult showColorDialog(const Color initial, const ColorDialogOptions& options) {
   ColorDialogResult result;
@@ -68,22 +70,22 @@ bool pickScreenColor(Color& out, std::string* error) {
     if (error != nullptr) *error = "GetCursorPos failed";
     return false;
   }
-  HDC screen = GetDC(nullptr);
-  if (screen == nullptr) {
+  // One release for every way out of the sampling loop: the escape key, a failed read and the click
+  // that returns the colour all used to repeat `ReleaseDC` by hand.
+  win32detail::UniqueScreenDc screen;
+  if (!screen) {
     if (error != nullptr) *error = "GetDC failed";
     return false;
   }
   bool wasDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
   for (;;) {
     if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
-      ReleaseDC(nullptr, screen);
       if (error != nullptr) *error = "cancelled";
       return false;
     }
     const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     if (GetCursorPos(&point) && down && !wasDown) {
-      const COLORREF pixel = GetPixel(screen, point.x, point.y);
-      ReleaseDC(nullptr, screen);
+      const COLORREF pixel = GetPixel(screen.get(), point.x, point.y);
       if (pixel == CLR_INVALID) {
         if (error != nullptr) *error = "GetPixel failed";
         return false;
