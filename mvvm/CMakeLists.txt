@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 set(TARGET coral-mvvm)
 
-# In-tree alias: the examples and tests link `mvvm`, the installed name is `Coral::coral-mvvm`.
 set(PUBLIC_HDR_DIR include)
 
 # ==================================================================================================
@@ -33,7 +32,6 @@ target_include_directories(${TARGET} INTERFACE
 target_link_libraries(${TARGET} INTERFACE observer)
 target_compile_features(${TARGET} INTERFACE cxx_std_20)
 
-add_library(mvvm ALIAS ${TARGET})
 set_target_properties(${TARGET} PROPERTIES FOLDER Libs)
 
 # ==================================================================================================

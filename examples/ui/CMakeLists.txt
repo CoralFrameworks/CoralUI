@@ -17,32 +17,32 @@
 set(CORALUI_EXAMPLE_ASSETS "${CMAKE_CURRENT_LIST_DIR}/..")
 
 add_executable(ui_demo ui_demo.cpp gallery_sections.cpp)
-target_link_libraries(ui_demo PRIVATE ui mvvm minilog)
+target_link_libraries(ui_demo PRIVATE coral-ui coral-mvvm minilog)
 target_compile_definitions(ui_demo PRIVATE CORAL_ASSETS_DIR="${CORALUI_EXAMPLE_ASSETS}")
 
 add_executable(ui_mvvm_demo ui_mvvm_demo.cpp)
-target_link_libraries(ui_mvvm_demo PRIVATE ui mvvm minilog)
+target_link_libraries(ui_mvvm_demo PRIVATE coral-ui coral-mvvm minilog)
 target_compile_definitions(ui_mvvm_demo PRIVATE CORAL_ASSETS_DIR="${CORALUI_EXAMPLE_ASSETS}")
 
 # The declarative gallery is the counterpart of `ui_demo`: the same kind of sectioned catalogue, but
 # every page is an immutable Element tree reconciled into the layer tree, and no page class derives
 # from Layer. `--self-check` drives every page and asserts the footer layer identity survives.
 add_executable(ui_declarative_gallery ui_declarative_gallery.cpp)
-target_link_libraries(ui_declarative_gallery PRIVATE ui minilog)
+target_link_libraries(ui_declarative_gallery PRIVATE coral-ui minilog)
 target_compile_definitions(ui_declarative_gallery PRIVATE CORAL_ASSETS_DIR="${CORALUI_EXAMPLE_ASSETS}")
 
 # The DSL gallery is the full declarative catalogue ported to the variadic/theme façade over the
 # same Element/Reconciler pipeline. It adds Waveform and DSL pages after the Escape hatch, including
 # a retained custom control hosted through `dsl::Canvas`.
 add_executable(ui_dsl_gallery ui_dsl_gallery.cpp)
-target_link_libraries(ui_dsl_gallery PRIVATE ui minilog)
+target_link_libraries(ui_dsl_gallery PRIVATE coral-ui minilog)
 target_compile_definitions(ui_dsl_gallery PRIVATE CORAL_ASSETS_DIR="${CORALUI_EXAMPLE_ASSETS}")
 
 # The DSL benchmark is a baseline, not a timing gate: it reports the cost of a rebuild/layout/paint
 # cycle and an Element-content popup. The CTest invocation keeps the path exercised in CI without
 # turning a shared-runner scheduling hiccup into a failure.
 add_executable(ui_dsl_bench ui_dsl_bench.cpp)
-target_link_libraries(ui_dsl_bench PRIVATE ui minilog)
+target_link_libraries(ui_dsl_bench PRIVATE coral-ui minilog)
 
 # On macOS the interactive demo is a real application bundle: Finder launch, Dock identity, a bundle
 # id and version. The headless checks still invoke the executable inside the bundle, so `ctest` needs

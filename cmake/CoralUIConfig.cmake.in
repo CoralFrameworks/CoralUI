@@ -22,9 +22,6 @@
 include("${CMAKE_CURRENT_LIST_DIR}/../CoralCore/CoralCoreTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/CoralUITargets.cmake")
 
-# Where `ui::loadCatalogDirectory()` finds the shipped translation catalogues (see
-# docs/UI_API_GUIDE.md). A consumer that ships its own catalogues can ignore it.
-set(CoralUI_I18N_DIR "${PACKAGE_PREFIX_DIR}/share/coral/i18n")
 
 set(_coral_ui_include "${PACKAGE_PREFIX_DIR}/include")
 set(_coral_ui_libdirs "${PACKAGE_PREFIX_DIR}/lib/@CORAL_UI_LIB_SUBDIR@" "${PACKAGE_PREFIX_DIR}/lib")
@@ -101,8 +98,8 @@ _coral_ui_optional(freetype freetype.lib)
 _coral_ui_optional(freetype freetyped.lib)
 _coral_ui_optional(libwebp libwebp.lib)
 
-# `graphics` was built against these archives; the export cannot name the build-tree targets, so the
-# link interface is completed here.
+# `Coral::coral-graphics` comes from the CoralGraphics package; the archives it was built against are
+# added here because an exported target cannot name build-tree targets.
 set(_coral_ui_graphics_deps "Coral::coral-core")
 foreach (_dep minilog harfbuzz jpeg-static freetype png zlib libwebp SPIRV-Cross shaderc shaderc_util glslang SPIRV SPIRV-Tools-opt SPIRV-Tools)
   if (TARGET Coral::${_dep})
@@ -110,17 +107,9 @@ foreach (_dep minilog harfbuzz jpeg-static freetype png zlib libwebp SPIRV-Cross
   endif ()
 endforeach ()
 
-if (TARGET Coral::graphics)
-  set_property(TARGET Coral::graphics APPEND PROPERTY INTERFACE_LINK_LIBRARIES
+if (TARGET Coral::coral-graphics)
+  set_property(TARGET Coral::coral-graphics APPEND PROPERTY INTERFACE_LINK_LIBRARIES
     "${_coral_ui_graphics_deps}")
-endif ()
-if (TARGET Coral::backend)
-  set_property(TARGET Coral::backend APPEND PROPERTY INTERFACE_LINK_LIBRARIES
-    "${_coral_ui_platform_libs}")
-endif ()
-if (TARGET Coral::utils)
-  set_property(TARGET Coral::utils APPEND PROPERTY INTERFACE_LINK_LIBRARIES
-    "${_coral_ui_platform_libs}")
 endif ()
 if (TARGET Coral::coral-ui)
   set_property(TARGET Coral::coral-ui APPEND PROPERTY INTERFACE_LINK_LIBRARIES
@@ -129,7 +118,7 @@ endif ()
 
 # The exported targets carry the compile feature, but an INTERFACE target that only consumes the
 # package should not have to restate it.
-foreach (_coral_ui_target utils event geometry backend graphics ui observer)
+foreach (_coral_ui_target coral-core coral-ui coral-mvvm coral-graphics observer)
   if (TARGET Coral::${_coral_ui_target})
     set_property(TARGET Coral::${_coral_ui_target} APPEND PROPERTY INTERFACE_COMPILE_FEATURES cxx_std_20)
   endif ()

@@ -1,7 +1,7 @@
 # ==================================================================================================
 # CoralUI dependencies
 # ==================================================================================================
-# Resolves every target `modules/mvvm` and `modules/ui` name in their link lines, so this repository can
+# Resolves every target `mvvm/` and `ui/` name in their link lines, so this repository can
 # be configured on its own:
 #
 #   cmake -S . -B build                  # the framework: libraries + tests
@@ -18,8 +18,8 @@
 #
 # What comes from where:
 #
-#   external/CoralCore    (or ../CoralCore)      utils, minilog, and the foundation framework
-#   external/CoralGraphics(or ../CoralGraphics)  graphics and its third-party graph
+#   external/CoralCore    (or ../CoralCore)      coral-core, minilog, and the foundation framework
+#   external/CoralGraphics(or ../CoralGraphics)  coral-graphics and its third-party graph
 #   third_party/ in this repository              the shared libz, libyuv and libgtest submodules
 #
 # A standalone clone initializes the submodules once:
@@ -38,7 +38,7 @@ get_filename_component(CORALUI_REPO_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 # resolved here but added after GoogleTest, so that this repository's bundled gtest wins over
 # CoralCore's copy (CoralCore's CMakeLists is guarded by `NOT TARGET gtest` too).
 set(_coral_ui_core_dir "")
-if (NOT TARGET coral-core AND NOT TARGET utils)
+if (NOT TARGET coral-core)
   if (DEFINED CORAL_CORE_DIR AND EXISTS "${CORAL_CORE_DIR}/CMakeLists.txt")
     set(_coral_ui_core_dir "${CORAL_CORE_DIR}")
   elseif (EXISTS "${CORALUI_REPO_DIR}/external/CoralCore/CMakeLists.txt")
@@ -47,7 +47,7 @@ if (NOT TARGET coral-core AND NOT TARGET utils)
     set(_coral_ui_core_dir "${CORALUI_REPO_DIR}/../CoralCore")
   else ()
     message(FATAL_ERROR
-        "CoralUI needs CoralCore for its `utils` and `minilog` targets. Initialize the submodule with "
+        "CoralUI needs CoralCore for `coral-core` and `minilog`. Initialize the submodule with "
         "'git submodule update --init --recursive external/CoralCore', keep a sibling ../CoralCore "
         "checkout, pass -DCORAL_CORE_DIR=<path>, or add the CoralCore targets before CoralUI.")
   endif ()
@@ -59,7 +59,7 @@ endif ()
 # Same resolution as CoralCore. CoralUI does not use CoralGraphics' optional effect module, so a
 # configure that adds the framework leaves it off unless the caller chose otherwise.
 set(_coral_ui_graphics_dir "")
-if (NOT TARGET coral-graphics AND NOT TARGET graphics)
+if (NOT TARGET coral-graphics)
   if (DEFINED CORAL_GRAPHICS_DIR AND EXISTS "${CORAL_GRAPHICS_DIR}/CMakeLists.txt")
     set(_coral_ui_graphics_dir "${CORAL_GRAPHICS_DIR}")
   elseif (EXISTS "${CORALUI_REPO_DIR}/external/CoralGraphics/CMakeLists.txt")
@@ -120,10 +120,10 @@ endif ()
 # ==================================================================================================
 # Adding the frameworks
 # ==================================================================================================
-if (NOT TARGET coral-core AND NOT TARGET utils)
+if (NOT TARGET coral-core)
   add_subdirectory("${_coral_ui_core_dir}" "${CMAKE_BINARY_DIR}/coral-core")
 endif ()
 
-if (NOT TARGET coral-graphics AND NOT TARGET graphics)
+if (NOT TARGET coral-graphics)
   add_subdirectory("${_coral_ui_graphics_dir}" "${CMAKE_BINARY_DIR}/coral-graphics")
 endif ()

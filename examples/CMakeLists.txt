@@ -32,7 +32,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
   include("${CORALUI_ROOT}/cmake/CoralBuild.cmake")
-  coral_apply_global_build_settings()
+  coral_ui_global_build_settings()
 
   set(IS_HOST_PLATFORM TRUE)
 
