@@ -21,6 +21,7 @@
 #endif
 
 #include "ClipboardLinuxBackends.h"
+#include "LinuxHandles.h"
 #include "WakePipe.h"
 #include "LinuxAppearance.h"
 #include "Utf8Cursor.h"
@@ -1041,23 +1042,26 @@ class WaylandPlatform final : public WindowPlatform {
       clearDropOffer();
       return;
     }
-    int fds[2] = { -1, -1 };
-    if (pipe(fds) != 0) {
+    // The compositor writes into the pipe; closing our write end is what makes read() see EOF.
+    int pipeFds[2] = { -1, -1 };
+    if (pipe(pipeFds) != 0) {
       clearDropOffer();
       return;
     }
+    linuxdetail::UniqueFileDescriptor input(pipeFds[0]);
+    linuxdetail::UniqueFileDescriptor output(pipeFds[1]);
     const std::string mime = mDropMime.empty() ? "text/uri-list" : mDropMime;
-    wl_data_offer_receive(mDropOffer, mime.c_str(), fds[1]);
-    close(fds[1]);
+    wl_data_offer_receive(mDropOffer, mime.c_str(), output.get());
+    output.reset();
     wl_display_flush(mDisplay);
     std::string text;
     char buffer[4096];
     for (;;) {
-      const ssize_t count = read(fds[0], buffer, sizeof(buffer));
+      const ssize_t count = read(input.get(), buffer, sizeof(buffer));
       if (count <= 0) break;
       text.append(buffer, static_cast<size_t>(count));
     }
-    close(fds[0]);
+    input.reset();
     const std::vector<std::string> paths = parseUriList(text);
     clearDropOffer();
     if (!paths.empty()) {

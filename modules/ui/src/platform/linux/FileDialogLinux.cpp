@@ -16,6 +16,8 @@
 
 #include "../../FileDialogPlatform.h"
 
+#include "LinuxHandles.h"
+
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -77,20 +79,18 @@ std::string buildFilter(const FileDialogFilter& filter, const bool zenity) {
 
 FileDialogResult run(const std::vector<std::string>& args) {
   FileDialogResult result;
-  int output[2] = { -1, -1 };
-  if (pipe(output) != 0) return result;
+  int pipeFds[2] = { -1, -1 };
+  if (pipe(pipeFds) != 0) return result;
+  linuxdetail::UniqueFileDescriptor input(pipeFds[0]);
+  linuxdetail::UniqueFileDescriptor output(pipeFds[1]);
   const pid_t child = fork();
-  if (child < 0) {
-    close(output[0]);
-    close(output[1]);
-    return result;
-  }
+  if (child < 0) return result;
   if (child == 0) {
-    dup2(output[1], STDOUT_FILENO);
-    const int null = open("/dev/null", O_WRONLY);
-    if (null >= 0) dup2(null, STDERR_FILENO);
-    close(output[0]);
-    close(output[1]);
+    dup2(output.get(), STDOUT_FILENO);
+    linuxdetail::UniqueFileDescriptor null(open("/dev/null", O_WRONLY));
+    if (null) dup2(null.get(), STDERR_FILENO);
+    output.reset();
+    input.reset();
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
     for (const std::string& argument: args) {
@@ -100,15 +100,15 @@ FileDialogResult run(const std::vector<std::string>& args) {
     execvp(argv[0], argv.data());
     _exit(127);
   }
-  close(output[1]);
+  output.reset();
   std::string stdoutText;
   char buffer[4096];
   for (;;) {
-    const ssize_t count = read(output[0], buffer, sizeof(buffer));
+    const ssize_t count = read(input.get(), buffer, sizeof(buffer));
     if (count <= 0) break;
     stdoutText.append(buffer, static_cast<size_t>(count));
   }
-  close(output[0]);
+  input.reset();
   int status = 0;
   waitpid(child, &status, 0);
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return result;

@@ -67,11 +67,8 @@ bool runProcess(const std::vector<std::string>& arguments, std::string* output, 
   if (child < 0) return false;
   if (child == 0) {
     ::dup2(writeEnd.get(), STDOUT_FILENO);
-    const int nullDescriptor = ::open("/dev/null", O_WRONLY);
-    if (nullDescriptor >= 0) {
-      ::dup2(nullDescriptor, STDERR_FILENO);
-      ::close(nullDescriptor);
-    }
+    linuxdetail::UniqueFileDescriptor nullDescriptor(::open("/dev/null", O_WRONLY));
+    if (nullDescriptor) ::dup2(nullDescriptor.get(), STDERR_FILENO);
     writeEnd.reset();
     readEnd.reset();
     std::vector<char*> argv;
