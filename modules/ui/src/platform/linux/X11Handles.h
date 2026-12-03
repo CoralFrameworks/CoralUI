@@ -94,6 +94,15 @@ class UniqueX11Window {
     mValue = window;
   }
 
+  /** Rebinds the wrapper to @p display, for a window created from a display it did not know about. */
+  void reset(Display* display, const Window window = None) noexcept {
+    if (mValue != None && mValue != window && mDisplay != nullptr) {
+      XDestroyWindow(mDisplay, mValue);
+    }
+    mDisplay = display;
+    mValue = window;
+  }
+
  private:
   Display* mDisplay = nullptr;
   Window mValue = None;
@@ -186,6 +195,70 @@ class UniqueX11Gc {
   GC mValue = nullptr;
 };
 
+/**
+ * Owns an X input method (`XOpenIM`); `XCloseIM` on destruction.
+ *
+ * An input context is created from it and must be destroyed first, which the member order of the
+ * owner has to express: declare the method before the context.
+ */
+class UniqueX11InputMethod {
+ public:
+  UniqueX11InputMethod() = default;
+  explicit UniqueX11InputMethod(XIM value) noexcept : mValue(value) {}
+  ~UniqueX11InputMethod() {
+    reset();
+  }
+  UniqueX11InputMethod(const UniqueX11InputMethod&) = delete;
+  UniqueX11InputMethod& operator=(const UniqueX11InputMethod&) = delete;
+
+  [[nodiscard]] XIM get() const noexcept {
+    return mValue;
+  }
+  explicit operator bool() const noexcept {
+    return mValue != nullptr;
+  }
+
+  void reset(XIM value = nullptr) noexcept {
+    if (mValue != nullptr && mValue != value) XCloseIM(mValue);
+    mValue = value;
+  }
+
+  [[nodiscard]] XIM release() noexcept {
+    XIM value = mValue;
+    mValue = nullptr;
+    return value;
+  }
+
+ private:
+  XIM mValue = nullptr;
+};
+
+/** Owns an X input context (`XCreateIC`); `XDestroyIC` on destruction. */
+class UniqueX11InputContext {
+ public:
+  UniqueX11InputContext() = default;
+  explicit UniqueX11InputContext(XIC value) noexcept : mValue(value) {}
+  ~UniqueX11InputContext() {
+    reset();
+  }
+  UniqueX11InputContext(const UniqueX11InputContext&) = delete;
+  UniqueX11InputContext& operator=(const UniqueX11InputContext&) = delete;
+
+  [[nodiscard]] XIC get() const noexcept {
+    return mValue;
+  }
+  explicit operator bool() const noexcept {
+    return mValue != nullptr;
+  }
+
+  void reset(XIC value = nullptr) noexcept {
+    if (mValue != nullptr && mValue != value) XDestroyIC(mValue);
+    mValue = value;
+  }
+
+ private:
+  XIC mValue = nullptr;
+};
 } // namespace coral::ui::linuxdetail
 
 #endif // CORAL_UI_PLATFORM_LINUX_X11HANDLES_H

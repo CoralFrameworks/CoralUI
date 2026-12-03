@@ -1851,22 +1851,25 @@ const wl_keyboard_listener WaylandPlatform::kKeyboardListener = {
       if (fd >= 0) close(fd);
       return;
     }
-    void* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (map == MAP_FAILED) return;
+    // The compositor hands the keymap over as a descriptor; the mapping has to outlive the parse.
+    linuxdetail::UniqueFileDescriptor keymapFd(fd);
+    linuxdetail::MappedRegion keymap(mmap(nullptr, size, PROT_READ, MAP_PRIVATE, keymapFd.get(), 0),
+      size);
+    keymapFd.reset();
+    if (!keymap) return;
     if (platform->mXkbContext == nullptr) {
       platform->mXkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     }
     if (platform->mXkbContext != nullptr) {
       if (platform->mXkbKeymap != nullptr) xkb_keymap_unref(platform->mXkbKeymap);
       platform->mXkbKeymap = xkb_keymap_new_from_string(platform->mXkbContext,
-        static_cast<const char*>(map), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+        static_cast<const char*>(keymap.get()), XKB_KEYMAP_FORMAT_TEXT_V1,
+        XKB_KEYMAP_COMPILE_NO_FLAGS);
       if (platform->mXkbKeymap != nullptr) {
         if (platform->mXkbState != nullptr) xkb_state_unref(platform->mXkbState);
         platform->mXkbState = xkb_state_new(platform->mXkbKeymap);
       }
     }
-    munmap(map, size);
   },
   [](void* data, wl_keyboard*, uint32_t serial, wl_surface*, wl_array*) {
     auto* platform = static_cast<WaylandPlatform*>(data);

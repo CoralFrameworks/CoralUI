@@ -16,6 +16,8 @@
 
 #include <ui/Notification.h>
 
+#include "DBusHandles.h"
+
 #include <dbus/dbus.h>
 
 #include <atomic>
@@ -40,11 +42,8 @@ class Notifier final {
   ~Notifier() {
     running.store(false, std::memory_order_release);
     if (thread.joinable()) thread.join();
-    if (connection != nullptr) {
-      dbus_connection_close(connection);
-      dbus_connection_unref(connection);
-      connection = nullptr;
-    }
+    // The dispatch thread is joined above; the wrapper closes and unrefs the private connection.
+    connection.reset();
   }
 
   Notifier(const Notifier&) = delete;
@@ -88,7 +87,7 @@ class Notifier final {
 
     DBusError error;
     dbus_error_init(&error);
-    DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection, message, 1000,
+    DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection.get(), message, 1000,
       &error);
     dbus_message_unref(message);
     if (reply == nullptr) {
@@ -115,7 +114,7 @@ class Notifier final {
     if (message == nullptr) return false;
     const char* service = kService;
     dbus_message_append_args(message, DBUS_TYPE_STRING, &service, DBUS_TYPE_INVALID);
-    DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection, message, 500,
+    DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection.get(), message, 500,
       nullptr);
     dbus_message_unref(message);
     if (reply == nullptr) return false;
@@ -164,31 +163,31 @@ class Notifier final {
 
   bool ensureConnection() {
     std::lock_guard lock(mutex);
-    if (connection != nullptr) return true;
+    if (connection) return true;
     DBusError error;
     dbus_error_init(&error);
-    connection = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
-    if (connection == nullptr) {
+    connection.reset(dbus_bus_get_private(DBUS_BUS_SESSION, &error));
+    if (!connection) {
       if (dbus_error_is_set(&error)) dbus_error_free(&error);
       return false;
     }
-    dbus_connection_set_exit_on_disconnect(connection, FALSE);
-    dbus_connection_add_filter(connection, &Notifier::filter, this, nullptr);
-    dbus_bus_add_match(connection,
+    dbus_connection_set_exit_on_disconnect(connection.get(), FALSE);
+    dbus_connection_add_filter(connection.get(), &Notifier::filter, this, nullptr);
+    dbus_bus_add_match(connection.get(),
       "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'", nullptr);
-    dbus_bus_add_match(connection,
+    dbus_bus_add_match(connection.get(),
       "type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'",
       nullptr);
     running.store(true, std::memory_order_release);
     thread = std::thread([this] {
       while (running.load(std::memory_order_acquire)) {
-        dbus_connection_read_write_dispatch(connection, 200);
+        dbus_connection_read_write_dispatch(connection.get(), 200);
       }
     });
     return true;
   }
 
-  DBusConnection* connection = nullptr;
+  linuxdetail::UniqueDBusConnection connection;
   std::thread thread;
   std::atomic<bool> running{ false };
   std::mutex mutex;
