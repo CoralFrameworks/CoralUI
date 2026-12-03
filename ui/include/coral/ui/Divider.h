@@ -28,6 +28,8 @@ struct Theme;
 /** A 1px horizontal or vertical divider that follows the theme border colour. */
 class Divider final : public Layer {
  public:
+  [[nodiscard]] bool passive() const override { return true; }
+ public:
   enum class Orientation {
     Horizontal,
     Vertical,

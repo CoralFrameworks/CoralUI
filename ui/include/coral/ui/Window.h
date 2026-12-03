@@ -359,6 +359,21 @@ public:
     HUDWindow,
   };
 
+  /**
+   * Whether the OS (system) or the framework (client) draws the title bar and border.
+   *
+   * `Client` is the mode a player or an editor uses for a custom header. The window keeps its system
+   * frame styles -- snap, double-click-to-maximize, edge resize and the system menu keep working --
+   * but the framework stops painting the non-client area, answers the platform's hit test from
+   * `hitTestWindowChrome()` and lets the application draw the whole title bar. A press on a passive
+   * layer (the bar's background, the title text) drags the window; a press on a control belongs to the
+   * control.
+   *
+   * The macOS backend keeps the native frame: `Client` is accepted but maps to `System`, because the
+   * window server owns drag, edge resize and zoom there. Use `fullSizeContentView` with
+   * `titlebarVisible(false)` and `windowButtonsVisible(true)` for the macOS equivalent.
+   */
+  enum class Decorations : uint8_t { System, Client };
   struct Options {
     /**
      * Initial client size.
@@ -505,6 +520,18 @@ public:
     /** macOS only: show the close/minimize/zoom buttons. */
     bool windowButtonsVisible = true;
 
+    /**
+     * Whether the OS or the framework draws the title bar and border.
+     *
+     * Set at creation so the first visible frame already has the requested frame. Calling
+     * `setDecorations()` after creation works too, but the window has to recompute its non-client area
+     * and can flash the native frame.
+     */
+    Decorations decorations = Decorations::System;
+
+    /** Chrome geometry for client-side decorations; ignored in system-decoration mode. */
+    WindowChromeMetrics chromeMetrics;
+
     /** macOS only: AppKit state-restoration identifier; empty disables restoration. */
     std::string restorationIdentifier;
   };
@@ -615,13 +642,6 @@ public:
   void setCursor(Cursor cursor);
   [[nodiscard]] Cursor cursor() const noexcept;
 
-  /**
-   * Whether the OS (system) or the framework (client) draws the title bar and border.
-   *
-   * The macOS backend always keeps the system frame: `Client` is accepted for API compatibility but
-   * maps to `System`, because the window server owns drag, edge resize and zoom there.
-   */
-  enum class Decorations : uint8_t { System, Client };
 
   /** macOS only: use native NSMenu for attached Menu/ContextMenu layers by default. */
   void setNativeMenusEnabled(bool enabled);
@@ -749,8 +769,12 @@ public:
   /**
    * Hit-tests a window-local logical point in client-decoration mode.
    *
-   * A system-decorated window answers `Client` (the OS owns the frame). A platform maps the result to
-   * its native hit-test constants; the framework itself only needs it for the client-drawn buttons.
+   * A system-decorated window answers `Client` (the OS owns the frame). In client-decoration mode the
+   * layer tree answers first: a point over a layer that handles input is `Client`, and only a point
+   * over a passive layer (or no layer at all) is resolved into the caption band, the resize border or
+   * one of the three native button zones. A fullscreen window has no chrome and answers `Client`
+   * everywhere inside. A platform maps the result to its native hit-test constants; the framework
+   * itself only needs it for the client-drawn buttons.
    */
   [[nodiscard]] WindowHit hitTest(Point point) const;
 

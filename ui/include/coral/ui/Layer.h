@@ -572,6 +572,17 @@ public:
   }
 
   /**
+   * Whether this layer only paints and never handles pointer input.
+   *
+   * A client-side title bar uses this to tell its empty area from a control: a press that lands on a
+   * passive layer (background container, title text, icon) drags the window like the native caption,
+   * while a press on anything else belongs to the application.
+   */
+  [[nodiscard]] virtual bool passive() const {
+    return false;
+  }
+
+  /**
    * Makes this subtree a focus scope: while it is visible, Tab and click focus stay inside it.
    *
    * Dialogs and modal panels use this. It is a modal constraint, not just an ordering hint: the

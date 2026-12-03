@@ -84,6 +84,55 @@ preflight (`WindowPlatform::canClose`) is synchronous. New code should use
 `setRepresentedFile` / `setDocumentEdited` remain the low-level API. `documentPath()` and
 `markDocumentEdited()` aliases were removed.
 
+### 2.1a Client-side decorations (custom title bar)
+
+A player or an editor draws its own header and asks the framework to stop painting the non-client
+area: `Window::Options::decorations = Decorations::Client` (or `Window::setDecorations()`), with
+`WindowChromeMetrics` describing the bar (`titleBarHeight`, `resizeBorder`, `buttonWidth`) and a
+`TitleBar` widget or the application's own header placed at y = 0. Setting it in `Options` applies the
+frame before the window is first shown, so the native frame never flashes.
+
+| Behaviour | Windows | macOS | Linux X11 | Linux Wayland |
+|---|---|---|---|---|
+| Frameless window that keeps the system frame styles | `WM_NCCALCSIZE` returns 0, snap and double-click maximization keep working | `Decorations::Client` maps to `System` (see the gaps below) | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
+| Dragging from the caption band | `HTCAPTION` | native titlebar drag | `_NET_WM_MOVERESIZE` | `xdg_toplevel_move` |
+| Eight-direction edge resize | `HTLEFT` … `HTBOTTOMRIGHT` | native | `_NET_WM_MOVERESIZE` directions 0-7 | `xdg_toplevel_resize` edges |
+| Controls inside the band | layer-first hit test | native titlebar owns the band | layer-first hit test | layer-first hit test |
+| Native button zones (minimize / maximize / close) | `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE`; Windows 11 Snap Layouts | native traffic lights | application-drawn | application-drawn |
+| Maximized client rect | compensated by `SM_CXSIZEFRAME` + `SM_CXPADDEDBORDER` | n/a | n/a | n/a |
+| Fullscreen | chrome hit test is skipped | native | chrome hit test is skipped | chrome hit test is skipped |
+
+The hit test asks the layer tree first: a press on a layer that handles input belongs to the
+application, even inside the caption band; a press on a *passive* layer (the bar's background, its
+title text, an icon) falls through to the geometric caption/border test. `Layer::passive()` defaults
+to `false` -- every widget that handles pointer input is therefore actionable by default -- and
+`Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider` and `Icon` override it to `true`.
+
+#### Remaining gaps
+
+Windows:
+
+- caption hover: `WM_NCMOUSEMOVE` is not forwarded to the layer tree, so the three native button zones
+  have no hover/press feedback (the zones themselves work, including Windows 11 Snap Layouts);
+- `WM_NCRBUTTONUP` does not open the window's system menu;
+- no window state change notification (`maximized` / `restored` / `fullscreen`): `isMaximized()` is a
+  query only, so a custom maximize button cannot swap its glyph.
+
+macOS (deferred until a macOS environment is available):
+
+- `Decorations::Client` is accepted but maps to `System`; there is no `NSWindowStyleMask` path that
+  removes the frame while keeping the traffic lights;
+- no left inset for the traffic lights: `safeAreaInsets()` reports the top only, so an application has
+  to hard-code the ~78 px the three buttons occupy;
+- `TitleBar` is Windows-shaped: on macOS it would draw its own minimize/maximize/close buttons instead
+  of leaving that space to the native ones;
+- an in-window menu at the far left is wrong on macOS by design: the menu belongs to the screen-wide
+  menu bar (`setNativeMenusEnabled(true)`).
+
+Linux:
+
+- no window state change notification (same as Windows).
+
 ### 2.2 Recent documents
 
 `Application::addRecentDocument` / `clearRecentDocuments` are the portable API.

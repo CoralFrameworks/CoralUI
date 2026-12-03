@@ -34,6 +34,8 @@ struct Theme;
 /** A square, optionally tinted image. */
 class Icon final : public Layer {
  public:
+  [[nodiscard]] bool passive() const override { return true; }
+ public:
   explicit Icon(std::shared_ptr<const graphics::Image> image = {},
     float size = 20.0f);
 

@@ -535,6 +535,9 @@ public:
 
   bool initialize(std::string* diagnostics) {
     enableDpiAwareness();
+    // Read before the window exists: the first WM_NCCALCSIZE arrives during creation, and a window
+    // that starts system-decorated would paint a native frame for a frame before the app's header.
+    mClientDecorations = mOptions.decorations == Window::Decorations::Client;
     // UI Automation answers WM_GETOBJECT through the COM-hosted UIA service, so the UI thread has to
     // be in an apartment before UiaReturnRawElementProvider is called; a platform that never initialised
     // COM makes the client wait for a response that can never arrive. S_FALSE means this thread was
@@ -2070,7 +2073,21 @@ private:
         Clipboard::notifySystemChanged();
         return 0;
       case WM_NCCALCSIZE:
-        if (platform->mClientDecorations && wParam != FALSE) return 0;
+        if (platform->mClientDecorations && wParam != FALSE) {
+          // A maximized window is inflated by the resize border on every side, so a client area that
+          // covers the whole window loses those pixels off-screen. Inflate the client rect back by
+          // the border, which is what every custom-chrome application does.
+          if (IsZoomed(platform->mHwnd)) {
+            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+            const int borderX = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            const int borderY = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            params->rgrc[0].left += borderX;
+            params->rgrc[0].right -= borderX;
+            params->rgrc[0].top += borderY;
+            params->rgrc[0].bottom -= borderY;
+          }
+          return 0;
+        }
         break;
       case WM_NCHITTEST: {
         if (!platform->mClientDecorations) break;

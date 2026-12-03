@@ -85,6 +85,26 @@ Layer* topmostPopup(Layer* layer) {
 
 } // namespace anonymous
 
+struct WindowImpl;
+
+namespace {
+
+/**
+ * The chrome hit test shared by `Window::hitTest()` and the platform boundary.
+ *
+ * The layer tree answers first: a press on anything that handles input belongs to the application,
+ * even inside the caption band (an editor's header with a menu, a search field and an export button is
+ * the normal case). Only a press on a passive layer -- the bar's background, its title text, an icon
+ * -- falls through to the geometric caption/border test, which is what keeps dragging, snapping and
+ * edge resizing behaving like a native frame.
+ *
+ * `logical` is already divided by `uiScale`. A fullscreen window has no chrome, so everything inside
+ * it belongs to the application.
+ */
+WindowHit resolveChromeHit(const WindowImpl& impl, Point logical);
+
+} // namespace
+
 struct WindowImpl final : detail::WindowHost {
   ~WindowImpl() override {
     if (sheet != nullptr && sheet->mImpl != nullptr) {
@@ -1432,16 +1452,7 @@ struct WindowImpl final : detail::WindowHost {
     // backend then agrees with the metric-free geometry here. The chrome metrics are scaled with
     // `uiScale`, so the hit test runs in logical space and converts the point back.
     const float ui = uiScale > 0.0f ? uiScale : 1.0f;
-    const float logicalWidth = static_cast<float>(width) / ui;
-    const float logicalHeight = static_cast<float>(height) / ui;
-    const Point logical{ point.x / ui, point.y / ui };
-    if (decorations == Window::Decorations::System) {
-      return logical.x >= 0.0f && logical.y >= 0.0f && logical.x < logicalWidth &&
-             logical.y < logicalHeight
-               ? WindowHit::Client
-               : WindowHit::None;
-    }
-    return hitTestWindowChrome(Size{ logicalWidth, logicalHeight }, logical, chromeMetrics);
+    return resolveChromeHit(*this, Point{ point.x / ui, point.y / ui });
   }
 
   bool surroundingText(std::string* text, size_t* cursor, size_t* anchor) override {
@@ -2278,6 +2289,10 @@ std::unique_ptr<Window> Window::create(const Options& options) {
 
   auto impl = std::make_unique<WindowImpl>(options);
   impl->policy = options.framePolicy;
+  // Applied before `createWindowPlatform()` so the first visible frame already has the requested
+  // frame; the platform reads the same options when it creates its native window.
+  impl->decorations = options.decorations;
+  impl->chromeMetrics = options.chromeMetrics;
   // The renderer's CPU stages are parallel across independent work and the whole window is one
   // application of that: a first paint rasterises every coverage field the page owns. A caller that did
   // not bring a pool gets one, because the alternative default is a 50 ms frame spent on one thread.
@@ -2888,18 +2903,34 @@ const WindowChromeMetrics& Window::chromeMetrics() const noexcept {
   return mImpl != nullptr ? mImpl->chromeMetrics : defaults;
 }
 
+namespace {
+
+WindowHit resolveChromeHit(const WindowImpl& impl, const Point logical) {
+  const float ui = impl.uiScale > 0.0f ? impl.uiScale : 1.0f;
+  const float logicalWidth = static_cast<float>(impl.width) / ui;
+  const float logicalHeight = static_cast<float>(impl.height) / ui;
+  if (logical.x < 0.0f || logical.y < 0.0f || logical.x >= logicalWidth ||
+      logical.y >= logicalHeight) {
+    return WindowHit::None;
+  }
+  if (impl.decorations != Window::Decorations::Client) return WindowHit::Client;
+  if (impl.fullscreen) return WindowHit::Client;
+
+  // A control inside the caption band owns the press; anything passive is part of the drag band.
+  if (impl.root != nullptr) {
+    for (Layer* layer = impl.root->hitTest(logical); layer != nullptr; layer = layer->parent()) {
+      if (layer == impl.root.get()) break;
+      if (!layer->passive()) return WindowHit::Client;
+    }
+  }
+  return hitTestWindowChrome(Size{ logicalWidth, logicalHeight }, logical, impl.chromeMetrics);
+}
+
+} // namespace
+
 WindowHit Window::hitTest(const Point point) const {
   if (mImpl == nullptr) return WindowHit::None;
-  const float scale = mImpl->uiScale > 0.0f ? mImpl->uiScale : 1.0f;
-  const float logicalWidth = static_cast<float>(mImpl->width) / scale;
-  const float logicalHeight = static_cast<float>(mImpl->height) / scale;
-  if (mImpl->decorations == Decorations::System) {
-    return point.x >= 0.0f && point.y >= 0.0f && point.x < logicalWidth &&
-           point.y < logicalHeight
-             ? WindowHit::Client
-             : WindowHit::None;
-  }
-  return hitTestWindowChrome(Size{ logicalWidth, logicalHeight }, point, mImpl->chromeMetrics);
+  return resolveChromeHit(*mImpl, point);
 }
 
 void Window::setCursor(const Cursor cursor) {

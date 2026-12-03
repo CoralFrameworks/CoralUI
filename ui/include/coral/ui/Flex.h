@@ -55,6 +55,8 @@ enum class Justify : uint8_t {
  */
 class Flex final : public Layer {
  public:
+  [[nodiscard]] bool passive() const override { return true; }
+ public:
   explicit Flex(Axis axis = Axis::Row);
 
   void setAxis(Axis axis);

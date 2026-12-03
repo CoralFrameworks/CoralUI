@@ -33,6 +33,8 @@ namespace coral::ui {
  */
 class Grid final : public Layer {
  public:
+  [[nodiscard]] bool passive() const override { return true; }
+ public:
   /** How many grid cells a child occupies. */
   struct Span {
     int columns = 1;
