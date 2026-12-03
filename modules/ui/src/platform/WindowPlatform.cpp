@@ -23,7 +23,7 @@
 namespace coral::ui::detail {
 
 std::unique_ptr<WindowPlatform> createWindowPlatform(const Window::Options& options,
-    backend::Device* sharedDevice, std::string* diagnostics) {
+  backend::Device* sharedDevice, std::string* diagnostics) {
   if (options.rendererBackend == RendererBackend::Raster) {
     return createRasterPlatform(options, sharedDevice, diagnostics);
   }
@@ -38,7 +38,8 @@ std::unique_ptr<WindowPlatform> createWindowPlatform(const Window::Options& opti
     if (auto raster = createRasterPlatform(options, sharedDevice, diagnostics)) {
       if (diagnostics != nullptr) {
         *diagnostics = headlessDiagnostics.empty()
-          ? "using the raster fallback for a headless window" : headlessDiagnostics + "; using raster";
+                         ? "using the raster fallback for a headless window"
+                         : headlessDiagnostics + "; using raster";
       }
       return raster;
     }
@@ -54,7 +55,8 @@ std::unique_ptr<WindowPlatform> createWindowPlatform(const Window::Options& opti
   std::string waylandError;
 #if defined(CORAL_UI_WAYLAND)
   const bool waylandRequested = options.platform == Window::NativePlatform::Wayland ||
-    (options.platform == Window::NativePlatform::Auto && std::getenv("WAYLAND_DISPLAY") != nullptr);
+                                (options.platform == Window::NativePlatform::Auto && std::getenv("WAYLAND_DISPLAY") !=
+                                 nullptr);
   if (waylandRequested) {
     if (auto wayland = createWaylandPlatform(options, sharedDevice, &waylandError)) {
       return wayland;
@@ -79,8 +81,10 @@ std::unique_ptr<WindowPlatform> createWindowPlatform(const Window::Options& opti
     return nullptr;
   }
 #else
-  if (diagnostics != nullptr) *diagnostics = waylandError.empty()
-    ? "Wayland is not available" : waylandError;
+  if (diagnostics != nullptr)
+    *diagnostics = waylandError.empty()
+                     ? "Wayland is not available"
+                     : waylandError;
 #endif
   return nullptr;
 #else

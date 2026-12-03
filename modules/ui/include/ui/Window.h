@@ -31,7 +31,6 @@
 #include <ui/Undo.h>
 #include <ui/WindowChrome.h>
 
-
 #include <functional>
 #include <memory>
 #include <optional>
@@ -213,6 +212,7 @@ struct FrameStatistics {
     double field = 0.0;
     double composite = 0.0;
   } renderStages;
+
   /**
    * Bytes of recorded lists copied into the frame.
    *
@@ -242,6 +242,7 @@ struct FrameStatistics {
 namespace win32 {
 class Win32WindowExtension;
 }
+
 namespace linux_platform {
 class LinuxWindowExtension;
 }
@@ -253,7 +254,8 @@ class CocoaWindowExtension;
 class Window final : public Renderer {
   friend class Application;
   friend struct WindowImpl;
- public:
+
+public:
   enum class NativePlatform {
     Auto,
     Win32,
@@ -340,6 +342,7 @@ class Window final : public Renderer {
     SessionUnlock,
     DisplayChange,
   };
+
   using PowerEventHandler = std::function<void(PowerEvent)>;
   /**
    * Cross-platform window backdrop. Windows implements Mica/Acrylic; the macOS backend maps the
@@ -355,6 +358,7 @@ class Window final : public Renderer {
     ContentBackground,
     HUDWindow,
   };
+
   struct Options {
     /**
      * Initial client size.
@@ -505,7 +509,7 @@ class Window final : public Renderer {
     std::string restorationIdentifier;
   };
 
-  ~Window();
+  ~Window() override;
   Window(const Window&) = delete;
   Window& operator=(const Window&) = delete;
 
@@ -607,6 +611,7 @@ class Window final : public Renderer {
     NotAllowed,
     Wait,
   };
+
   void setCursor(Cursor cursor);
   [[nodiscard]] Cursor cursor() const noexcept;
 
@@ -617,6 +622,7 @@ class Window final : public Renderer {
    * maps to `System`, because the window server owns drag, edge resize and zoom there.
    */
   enum class Decorations : uint8_t { System, Client };
+
   /** macOS only: use native NSMenu for attached Menu/ContextMenu layers by default. */
   void setNativeMenusEnabled(bool enabled);
   [[nodiscard]] bool nativeMenusEnabled() const noexcept;
@@ -679,6 +685,7 @@ class Window final : public Renderer {
 
   /** Sets the Dock tile badge (macOS only); empty clears it. */
   void setDockBadge(std::string_view text);
+
   /** Windows taskbar progress presentation for a long-running operation. */
   enum class TaskbarProgressState : uint8_t {
     None,
@@ -993,15 +1000,17 @@ class Window final : public Renderer {
 
   /** Returns this backend's implementation of @p T, or null when the capability is unavailable. */
   /** True when this backend implements capability @p T. */
-  template <class T>
+  template<class T>
   [[nodiscard]] bool supports() const noexcept {
     return extension<T>() != nullptr;
   }
-  template <class T>
+
+  template<class T>
   [[nodiscard]] T* extension() noexcept {
     return dynamic_cast<T*>(platformExtension());
   }
-  template <class T>
+
+  template<class T>
   [[nodiscard]] const T* extension() const noexcept {
     return dynamic_cast<const T*>(platformExtension());
   }
@@ -1178,6 +1187,7 @@ class Window final : public Renderer {
     /** Follow the operating system's light/dark preference. */
     System,
   };
+
   void setTheme(Theme theme);
   /** Applies the built-in light or dark theme and remembers the mode. */
   void setThemeMode(ThemeMode mode);
@@ -1223,15 +1233,16 @@ class Window final : public Renderer {
    * compare.
    */
   class FramePlanScope {
-   public:
+  public:
     explicit FramePlanScope(bool enabled) noexcept;
     ~FramePlanScope();
     FramePlanScope(const FramePlanScope&) = delete;
     FramePlanScope& operator=(const FramePlanScope&) = delete;
 
-   private:
+  private:
     int mPrevious = -1;
   };
+
   /** The raw override: -1 follows the environment, 0 forces off, 1 forces on. Used by `FramePlanScope`. */
   static int framePlanOverride() noexcept;
   static void setFramePlanOverride(int value) noexcept;
@@ -1239,7 +1250,7 @@ class Window final : public Renderer {
 
   [[nodiscard]] const Theme& theme() const noexcept;
 
- private:
+private:
   explicit Window(std::unique_ptr<WindowImpl> impl);
 
   /**
@@ -1284,4 +1295,3 @@ class Window final : public Renderer {
 } // namespace coral::ui
 
 #endif // CORAL_UI_WINDOW_H
-

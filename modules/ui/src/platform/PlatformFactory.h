@@ -28,20 +28,26 @@ namespace coral::ui::detail {
 
 class WindowPlatform;
 
-[[nodiscard]] std::unique_ptr<WindowPlatform> createWindowPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-[[nodiscard]] std::unique_ptr<WindowPlatform> createHeadlessPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-[[nodiscard]] std::unique_ptr<WindowPlatform> createRasterPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-[[nodiscard]] std::unique_ptr<WindowPlatform> createWin32Platform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-[[nodiscard]] std::unique_ptr<WindowPlatform> createCocoaPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-[[nodiscard]] std::unique_ptr<WindowPlatform> createX11Platform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
-[[nodiscard]] std::unique_ptr<WindowPlatform> createWaylandPlatform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics);
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createWindowPlatform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
+
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createHeadlessPlatform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
+
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createRasterPlatform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
+
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createWin32Platform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
+
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createCocoaPlatform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
+
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createX11Platform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
+
+[[nodiscard]] std::unique_ptr<WindowPlatform>
+createWaylandPlatform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics);
 
 } // namespace coral::ui::detail
 
