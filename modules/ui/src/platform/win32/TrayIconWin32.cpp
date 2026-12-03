@@ -65,14 +65,13 @@ struct TrayIcon::Impl {
   win32detail::UniqueIcon ownedIcon;
   HICON sharedIcon = nullptr;
   bool visible = false;
-  HMENU menu = nullptr;
+  win32detail::UniqueMenu menu;
   std::unordered_map<UINT, uint32_t> menuIds;
   std::function<void(uint32_t)> menuHandler;
   std::function<void()> clickHandler;
 
   ~Impl() {
     if (visible && window != nullptr) Shell_NotifyIconW(NIM_DELETE, &data);
-    if (menu != nullptr) DestroyMenu(menu);
     // `ownedIcon` releases itself after this body; the shared icon was never ours.
     if (window != nullptr) DestroyWindow(window);
   }
@@ -99,11 +98,11 @@ struct TrayIcon::Impl {
   }
 
   void showMenu() {
-    if (menu == nullptr) return;
+    if (!menu) return;
     POINT point{};
     GetCursorPos(&point);
     SetForegroundWindow(window);
-    const UINT command = TrackPopupMenuEx(menu,
+    const UINT command = TrackPopupMenuEx(menu.get(),
       TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
       point.x, point.y, window, nullptr);
     PostMessageW(window, WM_NULL, 0, 0);
@@ -203,19 +202,16 @@ bool TrayIcon::setTooltip(const std::string_view tooltip) {
 bool TrayIcon::setMenu(std::vector<TrayMenuItem> items,
     std::function<void(uint32_t)> handler) {
   if (mImpl == nullptr) return false;
-  if (mImpl->menu != nullptr) {
-    DestroyMenu(mImpl->menu);
-    mImpl->menu = nullptr;
-  }
+  mImpl->menu.reset();
   mImpl->menuIds.clear();
   mImpl->menuHandler = std::move(handler);
   if (items.empty()) return true;
-  mImpl->menu = CreatePopupMenu();
-  if (mImpl->menu == nullptr) return false;
+  mImpl->menu.reset(CreatePopupMenu());
+  if (!mImpl->menu) return false;
   UINT nextId = 30000;
   for (const TrayMenuItem& item: items) {
     if (item.separator) {
-      AppendMenuW(mImpl->menu, MF_SEPARATOR, 0, nullptr);
+      AppendMenuW(mImpl->menu.get(), MF_SEPARATOR, 0, nullptr);
       continue;
     }
     if (item.label.empty()) continue;
@@ -224,7 +220,7 @@ bool TrayIcon::setMenu(std::vector<TrayMenuItem> items,
     UINT flags = MF_STRING;
     if (!item.enabled) flags |= MF_GRAYED;
     if (item.checked) flags |= MF_CHECKED;
-    AppendMenuW(mImpl->menu, flags, id, utf16(item.label).c_str());
+    AppendMenuW(mImpl->menu.get(), flags, id, utf16(item.label).c_str());
   }
   return true;
 }
