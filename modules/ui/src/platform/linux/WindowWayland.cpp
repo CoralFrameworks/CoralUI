@@ -75,37 +75,84 @@
 
 namespace coral::ui::detail {
 
+class WaylandPlatform;
+
 namespace {
 
 /**
- * One Wayland connection per process, shared by every window.
+ * One Wayland connection per process, shared by every window -- and it owns everything bound from
+ * its registry.
  *
- * EGL contexts are only shareable within one `EGLDisplay`, and a Wayland `EGLDisplay` is bound to
- * its `wl_display`. Opening a second connection for the second window gave it a different EGLDisplay,
- * so `Application`'s shared device could not create that window's surface (and the failure then fell
- * back to X11 with a Wayland device). The compositor's objects are cheap to bind again per window;
- * the connection is the part that has to be shared.
+ * EGL contexts are only shareable within one `EGLDisplay`, and a Wayland `EGLDisplay` is bound to its
+ * `wl_display`, so the connection has to be process-wide. Making the *connection* shared but letting
+ * each window own and destroy its own registry bindings is what broke a second window: the compositor
+ * keeps sending events to a proxy after the client destroys it (a `selection` update addressed to the
+ * data device of a window that just closed), libwayland discards them, and a discarded `data_offer`
+ * -- the only server-created object on this path -- leaves the client's object map behind the
+ * server's id space. The next server-created object is then refused ("not a valid new object id") and
+ * the connection is dead for every window that follows. The fix is ownership: whoever outlives the
+ * proxy owns it, so a registry binding lives exactly as long as the connection.
  */
-std::mutex gDisplayMutex;
-wl_display* gSharedDisplay = nullptr;
-int gDisplayReferences = 0;
+struct WaylandConnection;
 
-wl_display* acquireWaylandDisplay() {
-  std::lock_guard<std::mutex> lock(gDisplayMutex);
-  if (gSharedDisplay == nullptr) gSharedDisplay = wl_display_connect(nullptr);
-  if (gSharedDisplay != nullptr) ++gDisplayReferences;
-  return gSharedDisplay;
-}
+/** A `wl_output` bound by the connection; the integer scale is the compositor's per-output hint. */
+struct WaylandOutput {
+  wl_output* output = nullptr;
+  int32_t scale = 1;
+};
 
-void releaseWaylandDisplay(wl_display* display) {
-  if (display == nullptr) return;
-  std::lock_guard<std::mutex> lock(gDisplayMutex);
-  if (gSharedDisplay == display && gDisplayReferences > 0) --gDisplayReferences;
-  // The connection deliberately outlives the last window. `Application`'s shared device was created
-  // against this `wl_display` and its EGL display owns Wayland proxies; tearing the connection down
-  // before the device made `destroyEglPlatformContext` walk a freed proxy array (SIGSEGV in
-  // libnvidia-egl-wayland). One process-wide connection is the right lifetime for a desktop app.
-}
+struct WaylandConnection {
+  wl_display* display = nullptr;
+  wl_registry* registry = nullptr;
+  wl_compositor* compositor = nullptr;
+  wl_shm* shm = nullptr;
+  xdg_wm_base* wmBase = nullptr;
+  wl_seat* seat = nullptr;
+  uint32_t seatCapabilities = 0;
+  wl_data_device_manager* dataDeviceManager = nullptr;
+  wl_data_device* dataDevice = nullptr;
+  /** The `data_offer` that arrived, before the `enter` or `selection` that names its owner. */
+  wl_data_offer* pendingOffer = nullptr;
+  std::vector<std::string> pendingOfferMimes;
+  std::vector<WaylandOutput> outputs;
+  /** Every live window, so connection-level events can be routed to the one they are about. */
+  std::vector<WaylandPlatform*> platforms;
+  /** The window a drag is currently over, if any. */
+  WaylandPlatform* dropTarget = nullptr;
+  int references = 0;
+#if defined(CORAL_UI_WAYLAND_VIEWPORTER)
+  wp_viewporter* viewporter = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_FRACTIONAL_SCALE)
+  wp_fractional_scale_manager_v1* fractionalScaleManager = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_DECORATION)
+  zxdg_decoration_manager_v1* decorationManager = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
+  wp_cursor_shape_manager_v1* cursorShapeManager = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_ALPHA_MODIFIER)
+  wp_alpha_modifier_v1* alphaModifier = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_FOREIGN)
+  zxdg_exporter_v2* exporter = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
+  zwp_text_input_manager_v1* textInputManager = nullptr;
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
+  zwp_text_input_manager_v3* textInputManagerV3 = nullptr;
+#endif
+};
+
+std::mutex gConnectionMutex;
+
+/** The live connection, if any; gConnectionMutex guards it. */
+WaylandConnection* gConnection = nullptr;
+
+
+
 
 std::string uriToPath(std::string uri) {
   if (uri.rfind("file://", 0) == 0) uri.erase(0, 7);
@@ -306,11 +353,72 @@ const wl_data_source_listener kDragSourceListener = {
 
 } // namespace
 
+/**
+ * Application shutdown: every window and the shared device are gone, so the connection and everything
+ * bound from its registry can go too.
+ *
+ * This is the only place that destroys connection-scoped objects. It runs from `shutdownPlatform()`
+ * after `Application` dropped its device, which is the one moment no EGL display owns a Wayland proxy
+ * any more -- disconnecting earlier crashed inside libnvidia-egl-wayland.
+ */
+/** The process-wide connection, with every registry binding made on first use. */
+WaylandConnection* acquireWaylandConnection();
+void releaseWaylandConnection(WaylandConnection* connection);
 void shutdownPlatformDisplay() {
-  if (gSharedDisplay != nullptr && gDisplayReferences == 0) {
-    wl_display_disconnect(gSharedDisplay);
-    gSharedDisplay = nullptr;
+  std::lock_guard<std::mutex> lock(gConnectionMutex);
+  WaylandConnection* connection = gConnection;
+  if (connection == nullptr || connection->references != 0) return;
+  gConnection = nullptr;
+  wl_display* display = connection->display;
+  if (connection->pendingOffer != nullptr) wl_data_offer_destroy(connection->pendingOffer);
+  if (connection->dataDevice != nullptr) wl_data_device_destroy(connection->dataDevice);
+  if (connection->dataDeviceManager != nullptr) {
+    wl_data_device_manager_destroy(connection->dataDeviceManager);
   }
+  for (WaylandOutput& output: connection->outputs) {
+    if (output.output != nullptr) wl_output_release(output.output);
+  }
+#if defined(CORAL_UI_WAYLAND_VIEWPORTER)
+  if (connection->viewporter != nullptr) wp_viewporter_destroy(connection->viewporter);
+#endif
+#if defined(CORAL_UI_WAYLAND_FRACTIONAL_SCALE)
+  if (connection->fractionalScaleManager != nullptr) {
+    wp_fractional_scale_manager_v1_destroy(connection->fractionalScaleManager);
+  }
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_DECORATION)
+  if (connection->decorationManager != nullptr) {
+    zxdg_decoration_manager_v1_destroy(connection->decorationManager);
+  }
+#endif
+#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
+  if (connection->cursorShapeManager != nullptr) {
+    wp_cursor_shape_manager_v1_destroy(connection->cursorShapeManager);
+  }
+#endif
+#if defined(CORAL_UI_WAYLAND_ALPHA_MODIFIER)
+  if (connection->alphaModifier != nullptr) wp_alpha_modifier_v1_destroy(connection->alphaModifier);
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_FOREIGN)
+  if (connection->exporter != nullptr) zxdg_exporter_v2_destroy(connection->exporter);
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
+  if (connection->textInputManager != nullptr) {
+    zwp_text_input_manager_v1_destroy(connection->textInputManager);
+  }
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
+  if (connection->textInputManagerV3 != nullptr) {
+    zwp_text_input_manager_v3_destroy(connection->textInputManagerV3);
+  }
+#endif
+  if (connection->shm != nullptr) wl_shm_destroy(connection->shm);
+  if (connection->seat != nullptr) wl_seat_release(connection->seat);
+  if (connection->wmBase != nullptr) xdg_wm_base_destroy(connection->wmBase);
+  if (connection->compositor != nullptr) wl_compositor_destroy(connection->compositor);
+  if (connection->registry != nullptr) wl_registry_destroy(connection->registry);
+  delete connection;
+  if (display != nullptr) wl_display_disconnect(display);
 }
 
 class WaylandPlatform final : public WindowPlatform {
@@ -322,67 +430,58 @@ class WaylandPlatform final : public WindowPlatform {
   ~WaylandPlatform() override {
     mSurface.reset();
     mWake.close();
+    if (mConnection != nullptr) {
+      // Leave the routing tables before the proxies go, so a connection event can never reach a
+      // half-destroyed window.
+      if (mConnection->dropTarget == this) mConnection->dropTarget = nullptr;
+      std::vector<WaylandPlatform*>& platforms = mConnection->platforms;
+      platforms.erase(std::remove(platforms.begin(), platforms.end(), this), platforms.end());
+    }
+    // This window owns what it created for itself and nothing else. The compositor, the seat, the
+    // data device, the managers and the outputs are registry bindings owned by the connection: they
+    // outlive the window precisely so the compositor never addresses a proxy we destroyed (a
+    // discarded `data_offer` desynchronised the object ids and killed the connection for every
+    // window after it).
 #if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
     if (mTextInput != nullptr) zwp_text_input_v1_destroy(mTextInput);
-    if (mTextInputManager != nullptr) zwp_text_input_manager_v1_destroy(mTextInputManager);
 #endif
 #if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
     if (mTextInputV3 != nullptr) zwp_text_input_v3_destroy(mTextInputV3);
-    if (mTextInputManagerV3 != nullptr) zwp_text_input_manager_v3_destroy(mTextInputManagerV3);
 #endif
     if (mDropOffer != nullptr) wl_data_offer_destroy(mDropOffer);
-    if (mDataDevice != nullptr) wl_data_device_destroy(mDataDevice);
-    if (mDataDeviceManager != nullptr) wl_data_device_manager_destroy(mDataDeviceManager);
 #if defined(CORAL_UI_WAYLAND_ALPHA_MODIFIER)
     if (mAlphaModifierSurface != nullptr) wp_alpha_modifier_surface_v1_destroy(mAlphaModifierSurface);
-    if (mAlphaModifier != nullptr) wp_alpha_modifier_v1_destroy(mAlphaModifier);
 #endif
 #if defined(CORAL_UI_WAYLAND_XDG_FOREIGN)
     if (mExported != nullptr) zxdg_exported_v2_destroy(mExported);
-    if (mExporter != nullptr) zxdg_exporter_v2_destroy(mExporter);
 #endif
 #if defined(CORAL_UI_WAYLAND_XDG_DECORATION)
     if (mDecoration != nullptr) zxdg_toplevel_decoration_v1_destroy(mDecoration);
-    if (mDecorationManager != nullptr) zxdg_decoration_manager_v1_destroy(mDecorationManager);
 #endif
 #if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
     if (mCursorShapeDevice != nullptr) wp_cursor_shape_device_v1_destroy(mCursorShapeDevice);
-    if (mCursorShapeManager != nullptr) wp_cursor_shape_manager_v1_destroy(mCursorShapeManager);
 #endif
 #if defined(CORAL_UI_WAYLAND_CURSOR_THEME)
     if (mCursorSurface != nullptr) wl_surface_destroy(mCursorSurface);
     if (mCursorTheme != nullptr) wl_cursor_theme_destroy(mCursorTheme);
 #endif
-    if (mShm != nullptr) wl_shm_destroy(mShm);
     if (mPointer != nullptr) wl_pointer_release(mPointer);
     if (mKeyboard != nullptr) wl_keyboard_release(mKeyboard);
-    if (mSeat != nullptr) wl_seat_release(mSeat);
-    for (OutputEntry& output: mOutputs) {
-      if (output.output != nullptr) wl_output_release(output.output);
-    }
 #if defined(CORAL_UI_WAYLAND_FRACTIONAL_SCALE)
     if (mFractionalScale != nullptr) wp_fractional_scale_v1_destroy(mFractionalScale);
-    if (mFractionalScaleManager != nullptr) {
-      wp_fractional_scale_manager_v1_destroy(mFractionalScaleManager);
-    }
 #endif
 #if defined(CORAL_UI_WAYLAND_VIEWPORTER)
     if (mViewport != nullptr) wp_viewport_destroy(mViewport);
-    if (mViewporter != nullptr) wp_viewporter_destroy(mViewporter);
 #endif
     if (mEglWindow != nullptr) wl_egl_window_destroy(mEglWindow);
     if (mToplevel != nullptr) xdg_toplevel_destroy(mToplevel);
     if (mXdgSurface != nullptr) xdg_surface_destroy(mXdgSurface);
     if (mWlSurface != nullptr) wl_surface_destroy(mWlSurface);
-    if (mWmBase != nullptr) xdg_wm_base_destroy(mWmBase);
-    if (mCompositor != nullptr) wl_compositor_destroy(mCompositor);
-    if (mRegistry != nullptr) wl_registry_destroy(mRegistry);
     if (mXkbState != nullptr) xkb_state_unref(mXkbState);
     if (mXkbKeymap != nullptr) xkb_keymap_unref(mXkbKeymap);
     if (mXkbContext != nullptr) xkb_context_unref(mXkbContext);
-    releaseWaylandDisplay(mDisplay);
+    releaseWaylandConnection(mConnection);
   }
-
   bool initialize(std::string* diagnostics) {
     if (mOptions.renderHost == RenderHostKind::RenderThread) {
       // The wl_surface and its proxies belong to the UI thread's default event queue. Handing the
@@ -396,20 +495,53 @@ class WaylandPlatform final : public WindowPlatform {
       }
       return false;
     }
-    mDisplay = acquireWaylandDisplay();
-    if (mDisplay == nullptr) {
+    mConnection = acquireWaylandConnection();
+    if (mConnection == nullptr) {
       if (diagnostics != nullptr) *diagnostics = "the Wayland display could not be opened";
       return false;
     }
+    mDisplay = mConnection->display;
     mWake.open();
-    mRegistry = wl_display_get_registry(mDisplay);
-    wl_registry_add_listener(mRegistry, &kRegistryListener, this);
-    wl_display_roundtrip(mDisplay);
+    // The registry bindings belong to the connection and outlive every window; this window borrows
+    // them and creates only what is its own below.
+    mCompositor = mConnection->compositor;
+    mWmBase = mConnection->wmBase;
+    mShm = mConnection->shm;
+    mSeat = mConnection->seat;
+    mDataDeviceManager = mConnection->dataDeviceManager;
+    mDataDevice = mConnection->dataDevice;
+#if defined(CORAL_UI_WAYLAND_VIEWPORTER)
+    mViewporter = mConnection->viewporter;
+#endif
+#if defined(CORAL_UI_WAYLAND_FRACTIONAL_SCALE)
+    mFractionalScaleManager = mConnection->fractionalScaleManager;
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_DECORATION)
+    mDecorationManager = mConnection->decorationManager;
+#endif
+#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
+    mCursorShapeManager = mConnection->cursorShapeManager;
+#endif
+#if defined(CORAL_UI_WAYLAND_ALPHA_MODIFIER)
+    mAlphaModifier = mConnection->alphaModifier;
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_FOREIGN)
+    mExporter = mConnection->exporter;
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
+    mTextInputManager = mConnection->textInputManager;
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
+    mTextInputManagerV3 = mConnection->textInputManagerV3;
+#endif
     if (mCompositor == nullptr || mWmBase == nullptr) {
       if (diagnostics != nullptr) *diagnostics = "the Wayland compositor or xdg_wm_base is missing";
       return false;
     }
-    xdg_wm_base_add_listener(mWmBase, &kWmListener, this);
+    // Register before the seat capabilities are replayed: creating the pointer/keyboard calls back
+    // into this window, and a connection event dispatched meanwhile has to find it.
+    mConnection->platforms.push_back(this);
+    if (mSeat != nullptr) onSeatCapabilities(mConnection->seatCapabilities);
 #if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
     if (mTextInputManagerV3 != nullptr && mSeat != nullptr) {
       mTextInputV3 = zwp_text_input_manager_v3_get_text_input(mTextInputManagerV3, mSeat);
@@ -424,10 +556,7 @@ class WaylandPlatform final : public WindowPlatform {
       mImeProtocol = ImeProtocol::V1;
     }
 #endif
-    if (mDataDeviceManager != nullptr && mSeat != nullptr) {
-      mDataDevice = wl_data_device_manager_get_data_device(mDataDeviceManager, mSeat);
-      wl_data_device_add_listener(mDataDevice, &kDataDeviceListener, this);
-    }
+
     mWlSurface = wl_compositor_create_surface(mCompositor);
     if (mWlSurface == nullptr) {
       if (diagnostics != nullptr) *diagnostics = "the Wayland surface could not be created";
@@ -1015,15 +1144,10 @@ class WaylandPlatform final : public WindowPlatform {
 #endif
   wl_display* mDisplay = nullptr;
   WakePipe mWake;
-  wl_registry* mRegistry = nullptr;
+  WaylandConnection* mConnection = nullptr;
   wl_compositor* mCompositor = nullptr;
-  struct OutputEntry {
-    wl_output* output = nullptr;
-    int32_t scale = 1;
-  };
-  std::vector<OutputEntry> mOutputs;
+  /** The outputs this window's surface currently covers; their scales come from the connection. */
   std::vector<wl_output*> mEnteredOutputs;
-  wl_output_listener mOutputListener{};
   wl_surface_listener mSurfaceListener{};
   float mScale = 1.0f;
   int mLogicalWidth = 0;
@@ -1068,10 +1192,10 @@ class WaylandPlatform final : public WindowPlatform {
    * the right scale instead of keeping the first output's value forever.
    */
   void applyOutputScale() {
-    if (mFractionalScaleActive) return;
+    if (mFractionalScaleActive || mConnection == nullptr) return;
     int32_t chosen = 1;
     for (wl_output* output: mEnteredOutputs) {
-      for (const OutputEntry& entry: mOutputs) {
+      for (const WaylandOutput& entry: mConnection->outputs) {
         if (entry.output == output) chosen = std::max(chosen, entry.scale);
       }
     }
@@ -1319,7 +1443,9 @@ class WaylandPlatform final : public WindowPlatform {
     mLastSurroundingAnchor = 0;
   }
 
- private:
+  // The connection's listeners route seat, drag and output events into the window that owns the
+  // surface; they are the connection's half of this class and are not part of the platform interface.
+ public:
   /**
    * Pushes the focused field's text/caret to the input method.
    *
@@ -1429,12 +1555,15 @@ class WaylandPlatform final : public WindowPlatform {
   std::unique_ptr<graphics::gpu::WindowSurface> mSurface;
   std::string mDiagnostics;
 
-  static void registryGlobal(void* data, wl_registry* registry, uint32_t name,
-      const char* interface, uint32_t version);
-  static void registryRemove(void*, wl_registry*, uint32_t) {}
-  static const wl_registry_listener kRegistryListener;
-  static void seatCapabilities(void* data, wl_seat* seat, uint32_t capabilities);
-  static const wl_seat_listener kSeatListener;
+  /**
+   * Applies the seat's capabilities to *this* window: each window gets its own pointer, keyboard and
+   * (optionally) cursor-shape device from the one shared seat, because an input event names the
+   * surface it happened on and every window has to be able to answer for its own.
+   */
+  void onSeatCapabilities(uint32_t capabilities);
+  /** The drag entered this window: take the offer, remember what it offers and where the pointer is. */
+  void onDragEnter(wl_data_offer* offer, const std::vector<std::string>& mimes, int32_t x, int32_t y);
+  void onDragMotion(int32_t x, int32_t y);
   static const wl_pointer_listener kPointerListener;
   static const wl_keyboard_listener kKeyboardListener;
   static void wmPing(void*, xdg_wm_base* base, uint32_t serial);
@@ -1451,8 +1580,7 @@ class WaylandPlatform final : public WindowPlatform {
   static void fractionalPreferred(void* data, wp_fractional_scale_v1*, uint32_t scale);
   static const wp_fractional_scale_v1_listener kFractionalScaleListener;
 #endif
-  static const wl_data_device_listener kDataDeviceListener;
-  static const wl_data_offer_listener kDropOfferListener;
+
 #if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
   static const zwp_text_input_v1_listener kTextInputListener;
 #endif
@@ -1461,160 +1589,257 @@ class WaylandPlatform final : public WindowPlatform {
 #endif
 };
 
-const wl_registry_listener WaylandPlatform::kRegistryListener = {
-  [](void* data, wl_registry* registry, uint32_t name, const char* interface, uint32_t version) {
-    WaylandPlatform::registryGlobal(data, registry, name, interface, version);
+// ==================================================================================================
+// The shared connection
+// ==================================================================================================
+
+/** The MIME type the drop should read out of what the offer announced, or empty. */
+std::string preferredDropMime(const std::vector<std::string>& mimes) {
+  for (const char* wanted: { "text/uri-list", "text/plain" }) {
+    if (std::find(mimes.begin(), mimes.end(), wanted) != mimes.end()) return wanted;
+  }
+  return {};
+}
+
+/** The window a drag event is about: the one whose surface the compositor named. */
+WaylandPlatform* platformForSurface(WaylandConnection* connection, wl_surface* surface) {
+  if (surface == nullptr) return nullptr;
+  for (WaylandPlatform* platform: connection->platforms) {
+    if (platform->mWlSurface == surface) return platform;
+  }
+  return nullptr;
+}
+
+const wl_output_listener kOutputListener = {
+  [](void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*,
+      int32_t) {},
+  [](void*, wl_output*, uint32_t, int32_t, int32_t, int32_t) {},
+  [](void*, wl_output*) {},
+  [](void* data, wl_output* output, int32_t factor) {
+    auto* connection = static_cast<WaylandConnection*>(data);
+    for (WaylandOutput& entry: connection->outputs) {
+      if (entry.output == output) entry.scale = std::max(1, factor);
+    }
+    // Only the window knows which outputs its surface covers, so every window re-derives its scale.
+    for (WaylandPlatform* platform: connection->platforms) platform->applyOutputScale();
   },
-  WaylandPlatform::registryRemove,
+  [](void*, wl_output*, const char*) {},
+  [](void*, wl_output*, const char*) {},
 };
 
-void WaylandPlatform::registryGlobal(void* data, wl_registry* registry, uint32_t name,
-    const char* interface, uint32_t version) {
-  auto* platform = static_cast<WaylandPlatform*>(data);
-  if (std::strcmp(interface, wl_compositor_interface.name) == 0) {
-    platform->mCompositor = static_cast<wl_compositor*>(
-      wl_registry_bind(registry, name, &wl_compositor_interface, std::min(version, 4u)));
-  } else if (std::strcmp(interface, xdg_wm_base_interface.name) == 0) {
-    platform->mWmBase = static_cast<xdg_wm_base*>(
-      wl_registry_bind(registry, name, &xdg_wm_base_interface, 1));
-  } else if (std::strcmp(interface, wl_shm_interface.name) == 0) {
-    platform->mShm = static_cast<wl_shm*>(wl_registry_bind(registry, name, &wl_shm_interface, 1));
-  } else if (std::strcmp(interface, wl_seat_interface.name) == 0) {
-    platform->mSeat = static_cast<wl_seat*>(
-      wl_registry_bind(registry, name, &wl_seat_interface, std::min(version, 5u)));
-    wl_seat_add_listener(platform->mSeat, &kSeatListener, platform);
-  } else if (std::strcmp(interface, wl_data_device_manager_interface.name) == 0) {
-    platform->mDataDeviceManager = static_cast<wl_data_device_manager*>(
-      wl_registry_bind(registry, name, &wl_data_device_manager_interface, std::min(version, 3u)));
-#if defined(CORAL_UI_WAYLAND_VIEWPORTER)
-  } else if (std::strcmp(interface, wp_viewporter_interface.name) == 0) {
-    platform->mViewporter = static_cast<wp_viewporter*>(
-      wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
-#endif
-#if defined(CORAL_UI_WAYLAND_ALPHA_MODIFIER)
-  } else if (std::strcmp(interface, wp_alpha_modifier_v1_interface.name) == 0) {
-    platform->mAlphaModifier = static_cast<wp_alpha_modifier_v1*>(
-      wl_registry_bind(registry, name, &wp_alpha_modifier_v1_interface, 1));
-#endif
-#if defined(CORAL_UI_WAYLAND_XDG_FOREIGN)
-  } else if (std::strcmp(interface, zxdg_exporter_v2_interface.name) == 0) {
-    platform->mExporter = static_cast<zxdg_exporter_v2*>(
-      wl_registry_bind(registry, name, &zxdg_exporter_v2_interface, 1));
-#endif
-#if defined(CORAL_UI_WAYLAND_XDG_DECORATION)
-  } else if (std::strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0) {
-    platform->mDecorationManager = static_cast<zxdg_decoration_manager_v1*>(
-      wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1));
-#endif
-#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
-  } else if (std::strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
-    platform->mCursorShapeManager = static_cast<wp_cursor_shape_manager_v1*>(
-      wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1));
-#endif
-#if defined(CORAL_UI_WAYLAND_FRACTIONAL_SCALE)
-  } else if (std::strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
-    platform->mFractionalScaleManager = static_cast<wp_fractional_scale_manager_v1*>(
-      wl_registry_bind(registry, name, &wp_fractional_scale_manager_v1_interface, 1));
-#endif
-  } else if (std::strcmp(interface, wl_output_interface.name) == 0) {
-    auto* output = static_cast<wl_output*>(
-      wl_registry_bind(registry, name, &wl_output_interface, std::min(version, 3u)));
-    platform->mOutputs.push_back(OutputEntry{ output, 1 });
-    platform->mOutputListener.geometry = [](void*, wl_output*, int32_t, int32_t, int32_t,
-        int32_t, int32_t, const char*, const char*, int32_t) {};
-    platform->mOutputListener.mode = [](void*, wl_output*, uint32_t, int32_t, int32_t, int32_t) {};
-    platform->mOutputListener.done = [](void*, wl_output*) {};
-    platform->mOutputListener.scale = [](void* data, wl_output* output, int32_t factor) {
-      auto* platform = static_cast<WaylandPlatform*>(data);
-      for (OutputEntry& entry: platform->mOutputs) {
-        if (entry.output == output) entry.scale = std::max(1, factor);
-      }
-      platform->applyOutputScale();
-    };
-    platform->mOutputListener.name = [](void*, wl_output*, const char*) {};
-    platform->mOutputListener.description = [](void*, wl_output*, const char*) {};
-    wl_output_add_listener(output, &platform->mOutputListener, platform);
-  }
-#if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
-  else if (std::strcmp(interface, zwp_text_input_manager_v1_interface.name) == 0) {
-    platform->mTextInputManager = static_cast<zwp_text_input_manager_v1*>(
-      wl_registry_bind(registry, name, &zwp_text_input_manager_v1_interface, 1));
-  }
-#endif
-#if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
-  else if (std::strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0) {
-    platform->mTextInputManagerV3 = static_cast<zwp_text_input_manager_v3*>(
-      wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1));
-  }
-#endif
-}
-
-void WaylandPlatform::seatCapabilities(void* data, wl_seat* seat, uint32_t capabilities) {
-  auto* platform = static_cast<WaylandPlatform*>(data);
-  if ((capabilities & WL_SEAT_CAPABILITY_POINTER) != 0 && platform->mPointer == nullptr) {
-    platform->mPointer = wl_seat_get_pointer(seat);
-    wl_pointer_add_listener(platform->mPointer, &kPointerListener, platform);
-#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
-    if (platform->mCursorShapeManager != nullptr) {
-      platform->mCursorShapeDevice = wp_cursor_shape_manager_v1_get_pointer(
-        platform->mCursorShapeManager, platform->mPointer);
+const wl_seat_listener kSeatListener = {
+  [](void* data, wl_seat*, uint32_t capabilities) {
+    auto* connection = static_cast<WaylandConnection*>(data);
+    connection->seatCapabilities = capabilities;
+    for (WaylandPlatform* platform: connection->platforms) {
+      platform->onSeatCapabilities(capabilities);
     }
-#endif
-  }
-  if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0 && platform->mKeyboard == nullptr) {
-    platform->mKeyboard = wl_seat_get_keyboard(seat);
-    wl_keyboard_add_listener(platform->mKeyboard, &kKeyboardListener, platform);
-  }
-}
-
-const wl_seat_listener WaylandPlatform::kSeatListener = {
-  WaylandPlatform::seatCapabilities,
+  },
   [](void*, wl_seat*, const char*) {},
 };
 
-const wl_data_offer_listener WaylandPlatform::kDropOfferListener = {
+/**
+ * Records what a `data_offer` announces before its owner is known: the mimes arrive before the
+ * `enter` or `selection` that says which window the offer belongs to.
+ */
+const wl_data_offer_listener kPendingOfferListener = {
   [](void* data, wl_data_offer*, const char* mime) {
-    auto* platform = static_cast<WaylandPlatform*>(data);
-    if (mime != nullptr && (std::strcmp(mime, "text/uri-list") == 0 ||
-        std::strcmp(mime, "text/plain") == 0)) {
-      platform->mDropMime = mime;
-    }
+    auto* connection = static_cast<WaylandConnection*>(data);
+    if (mime != nullptr) connection->pendingOfferMimes.emplace_back(mime);
   },
   [](void*, wl_data_offer*, uint32_t) {},
   [](void*, wl_data_offer*, uint32_t) {},
 };
 
-const wl_data_device_listener WaylandPlatform::kDataDeviceListener = {
+const wl_data_device_listener kDataDeviceListener = {
   [](void* data, wl_data_device*, wl_data_offer* offer) {
-    auto* platform = static_cast<WaylandPlatform*>(data);
-    if (offer != nullptr) wl_data_offer_add_listener(offer, &kDropOfferListener, platform);
+    auto* connection = static_cast<WaylandConnection*>(data);
+    if (connection->pendingOffer != nullptr) wl_data_offer_destroy(connection->pendingOffer);
+    connection->pendingOffer = offer;
+    connection->pendingOfferMimes.clear();
+    if (offer != nullptr) wl_data_offer_add_listener(offer, &kPendingOfferListener, connection);
   },
-  [](void* data, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t x, wl_fixed_t y,
+  [](void* data, wl_data_device*, uint32_t, wl_surface* surface, wl_fixed_t x, wl_fixed_t y,
       wl_data_offer* offer) {
-    auto* platform = static_cast<WaylandPlatform*>(data);
-    if (platform->mDropOffer != nullptr) {
-      wl_data_offer_destroy(platform->mDropOffer);
+    auto* connection = static_cast<WaylandConnection*>(data);
+    WaylandPlatform* platform = platformForSurface(connection, surface);
+    if (platform == nullptr) return;
+    std::vector<std::string> mimes = connection->pendingOfferMimes;
+    connection->pendingOfferMimes.clear();
+    // The offer now belongs to the window that received the drag; the connection must not destroy it
+    // behind the window's back. An offer the drag did not name is one nobody will use.
+    if (connection->pendingOffer != nullptr) {
+      if (connection->pendingOffer == offer) {
+        connection->pendingOffer = nullptr;
+      } else {
+        wl_data_offer_destroy(connection->pendingOffer);
+        connection->pendingOffer = nullptr;
+      }
     }
-    platform->mDropOffer = offer;
-    platform->mDropMime.clear();
-    platform->mDropPosition = { static_cast<float>(wl_fixed_to_double(x)) * platform->mScale,
-      static_cast<float>(wl_fixed_to_double(y)) * platform->mScale };
+    connection->dropTarget = platform;
+    platform->onDragEnter(offer, mimes, x, y);
   },
   [](void* data, wl_data_device*) {
-    auto* platform = static_cast<WaylandPlatform*>(data);
-    platform->clearDropOffer();
+    auto* connection = static_cast<WaylandConnection*>(data);
+    if (connection->dropTarget != nullptr) connection->dropTarget->clearDropOffer();
+    connection->dropTarget = nullptr;
   },
   [](void* data, wl_data_device*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
-    auto* platform = static_cast<WaylandPlatform*>(data);
-    platform->mDropPosition = { static_cast<float>(wl_fixed_to_double(x)) * platform->mScale,
-      static_cast<float>(wl_fixed_to_double(y)) * platform->mScale };
+    auto* connection = static_cast<WaylandConnection*>(data);
+    if (connection->dropTarget != nullptr) connection->dropTarget->onDragMotion(x, y);
   },
   [](void* data, wl_data_device*) {
-    static_cast<WaylandPlatform*>(data)->readDrop();
+    auto* connection = static_cast<WaylandConnection*>(data);
+    if (connection->dropTarget != nullptr) {
+      WaylandPlatform* platform = connection->dropTarget;
+      connection->dropTarget = nullptr;
+      platform->readDrop();
+    }
   },
   [](void*, wl_data_device*, wl_data_offer*) {},
 };
 
+/** Binds every global the backend needs, once, on the connection that will own them. */
+const wl_registry_listener kRegistryListener = {
+  [](void* data, wl_registry* registry, uint32_t name, const char* interface, uint32_t version) {
+    auto* connection = static_cast<WaylandConnection*>(data);
+    if (std::strcmp(interface, wl_compositor_interface.name) == 0) {
+      connection->compositor = static_cast<wl_compositor*>(
+        wl_registry_bind(registry, name, &wl_compositor_interface, std::min(version, 4u)));
+    } else if (std::strcmp(interface, xdg_wm_base_interface.name) == 0) {
+      connection->wmBase = static_cast<xdg_wm_base*>(
+        wl_registry_bind(registry, name, &xdg_wm_base_interface, 1));
+    } else if (std::strcmp(interface, wl_shm_interface.name) == 0) {
+      connection->shm = static_cast<wl_shm*>(
+        wl_registry_bind(registry, name, &wl_shm_interface, 1));
+    } else if (std::strcmp(interface, wl_seat_interface.name) == 0) {
+      connection->seat = static_cast<wl_seat*>(
+        wl_registry_bind(registry, name, &wl_seat_interface, std::min(version, 5u)));
+      wl_seat_add_listener(connection->seat, &kSeatListener, connection);
+    } else if (std::strcmp(interface, wl_data_device_manager_interface.name) == 0) {
+      connection->dataDeviceManager = static_cast<wl_data_device_manager*>(
+        wl_registry_bind(registry, name, &wl_data_device_manager_interface, std::min(version, 3u)));
+#if defined(CORAL_UI_WAYLAND_VIEWPORTER)
+    } else if (std::strcmp(interface, wp_viewporter_interface.name) == 0) {
+      connection->viewporter = static_cast<wp_viewporter*>(
+        wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
+#endif
+#if defined(CORAL_UI_WAYLAND_ALPHA_MODIFIER)
+    } else if (std::strcmp(interface, wp_alpha_modifier_v1_interface.name) == 0) {
+      connection->alphaModifier = static_cast<wp_alpha_modifier_v1*>(
+        wl_registry_bind(registry, name, &wp_alpha_modifier_v1_interface, 1));
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_FOREIGN)
+    } else if (std::strcmp(interface, zxdg_exporter_v2_interface.name) == 0) {
+      connection->exporter = static_cast<zxdg_exporter_v2*>(
+        wl_registry_bind(registry, name, &zxdg_exporter_v2_interface, 1));
+#endif
+#if defined(CORAL_UI_WAYLAND_XDG_DECORATION)
+    } else if (std::strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0) {
+      connection->decorationManager = static_cast<zxdg_decoration_manager_v1*>(
+        wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1));
+#endif
+#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
+    } else if (std::strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+      connection->cursorShapeManager = static_cast<wp_cursor_shape_manager_v1*>(
+        wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1));
+#endif
+#if defined(CORAL_UI_WAYLAND_FRACTIONAL_SCALE)
+    } else if (std::strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+      connection->fractionalScaleManager = static_cast<wp_fractional_scale_manager_v1*>(
+        wl_registry_bind(registry, name, &wp_fractional_scale_manager_v1_interface, 1));
+#endif
+    } else if (std::strcmp(interface, wl_output_interface.name) == 0) {
+      auto* output = static_cast<wl_output*>(
+        wl_registry_bind(registry, name, &wl_output_interface, std::min(version, 3u)));
+      connection->outputs.push_back(WaylandOutput{ output, 1 });
+      wl_output_add_listener(output, &kOutputListener, connection);
+    }
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT)
+    else if (std::strcmp(interface, zwp_text_input_manager_v1_interface.name) == 0) {
+      connection->textInputManager = static_cast<zwp_text_input_manager_v1*>(
+        wl_registry_bind(registry, name, &zwp_text_input_manager_v1_interface, 1));
+    }
+#endif
+#if defined(CORAL_UI_WAYLAND_TEXT_INPUT_V3)
+    else if (std::strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0) {
+      connection->textInputManagerV3 = static_cast<zwp_text_input_manager_v3*>(
+        wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1));
+    }
+#endif
+  },
+  [](void*, wl_registry*, uint32_t) {},
+};
+
+void bindConnectionGlobals(WaylandConnection* connection) {
+  connection->registry = wl_display_get_registry(connection->display);
+  wl_registry_add_listener(connection->registry, &kRegistryListener, connection);
+  wl_display_roundtrip(connection->display);
+  // Ping handling is stateless (answer with the same serial), so the connection listens once instead
+  // of every window adding a handler to the same xdg_wm_base.
+  if (connection->wmBase != nullptr) {
+    xdg_wm_base_add_listener(connection->wmBase, &WaylandPlatform::kWmListener, nullptr);
+  }
+  // One data device for the whole connection: the seat's selection and drag offers are process-wide,
+  // and a device destroyed with a window is what desynchronised the object ids.
+  if (connection->dataDeviceManager != nullptr && connection->seat != nullptr) {
+    connection->dataDevice = wl_data_device_manager_get_data_device(connection->dataDeviceManager,
+      connection->seat);
+    wl_data_device_add_listener(connection->dataDevice, &kDataDeviceListener, connection);
+  }
+}
+
+WaylandConnection* acquireWaylandConnection() {
+  std::lock_guard<std::mutex> lock(gConnectionMutex);
+  if (gConnection == nullptr) {
+    auto connection = std::make_unique<WaylandConnection>();
+    connection->display = wl_display_connect(nullptr);
+    if (connection->display == nullptr) return nullptr;
+    bindConnectionGlobals(connection.get());
+    gConnection = connection.release();
+  }
+  ++gConnection->references;
+  return gConnection;
+}
+
+void releaseWaylandConnection(WaylandConnection* connection) {
+  if (connection == nullptr) return;
+  std::lock_guard<std::mutex> lock(gConnectionMutex);
+  if (gConnection == connection && connection->references > 0) --connection->references;
+  // The connection outlives the last window: `Application`'s shared device was created against this
+  // display and its EGL display owns Wayland proxies. `shutdownPlatformDisplay()` tears it down once
+  // the device is gone.
+}
+
+void WaylandPlatform::onSeatCapabilities(uint32_t capabilities) {
+  if (mSeat == nullptr) return;
+  if ((capabilities & WL_SEAT_CAPABILITY_POINTER) != 0 && mPointer == nullptr) {
+    mPointer = wl_seat_get_pointer(mSeat);
+    wl_pointer_add_listener(mPointer, &kPointerListener, this);
+#if defined(CORAL_UI_WAYLAND_CURSOR_SHAPE)
+    if (mCursorShapeManager != nullptr) {
+      mCursorShapeDevice = wp_cursor_shape_manager_v1_get_pointer(mCursorShapeManager, mPointer);
+    }
+#endif
+  }
+  if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0 && mKeyboard == nullptr) {
+    mKeyboard = wl_seat_get_keyboard(mSeat);
+    wl_keyboard_add_listener(mKeyboard, &kKeyboardListener, this);
+  }
+}
+
+void WaylandPlatform::onDragEnter(wl_data_offer* offer, const std::vector<std::string>& mimes,
+    wl_fixed_t x, wl_fixed_t y) {
+  if (mDropOffer != nullptr) wl_data_offer_destroy(mDropOffer);
+  mDropOffer = offer;
+  mDropMime = preferredDropMime(mimes);
+  onDragMotion(x, y);
+}
+
+void WaylandPlatform::onDragMotion(wl_fixed_t x, wl_fixed_t y) {
+  mDropPosition = { static_cast<float>(wl_fixed_to_double(x)) * mScale,
+    static_cast<float>(wl_fixed_to_double(y)) * mScale };
+}
 const wl_keyboard_listener WaylandPlatform::kKeyboardListener = {
   [](void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
     auto* platform = static_cast<WaylandPlatform*>(data);
