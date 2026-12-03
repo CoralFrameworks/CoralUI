@@ -1626,9 +1626,23 @@ private:
     configuration.presentMode = backend::PresentMode::Mailbox;
     configuration.preferred = toBackend(mOptions.rendererApi);
     configuration.enableValidation = mOptions.enableValidation;
+    // A failure here used to leave only 'no window surface' behind; keep the reason so a dropped
+    // surface (a compositor that will not configure a second window, a backend without support)
+    // reports what actually refused it.
+    std::string reason;
+    // The device's own messages are where the VkResult/EGL error code lands; collect them so a surface
+    // that fails to come back says why instead of only that it is gone.
+    configuration.diagnosticsCallback = [](backend::MessageSeverity severity, const char* message, void* data) {
+      if (severity < backend::MessageSeverity::Error || message == nullptr) return;
+      auto* sink = static_cast<std::string*>(data);
+      if (!sink->empty()) *sink += "; ";
+      *sink += message;
+    };
+    configuration.diagnosticsUserData = &reason;
     mSurface = mSharedDevice != nullptr
-                 ? graphics::gpu::WindowSurface::makeOn(mSharedDevice, configuration)
-                 : graphics::gpu::WindowSurface::make(configuration);
+      ? graphics::gpu::WindowSurface::makeOn(mSharedDevice, configuration, &reason)
+      : graphics::gpu::WindowSurface::make(configuration, &reason);
+    if (mSurface == nullptr) mDiagnostics = reason;
     return mSurface != nullptr;
   }
 
