@@ -16,6 +16,8 @@
 
 #include <ui/TrayIcon.h>
 
+#include "Win32Handles.h"
+
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -59,8 +61,9 @@ HICON loadTrayIcon(const std::string_view path) {
 struct TrayIcon::Impl {
   HWND window = nullptr;
   NOTIFYICONDATAW data{};
-  HICON icon = nullptr;
-  bool ownsIcon = false;
+  /** Owns an icon loaded from a file; the shared system icon below must not be destroyed. */
+  win32detail::UniqueIcon ownedIcon;
+  HICON sharedIcon = nullptr;
   bool visible = false;
   HMENU menu = nullptr;
   std::unordered_map<UINT, uint32_t> menuIds;
@@ -70,7 +73,7 @@ struct TrayIcon::Impl {
   ~Impl() {
     if (visible && window != nullptr) Shell_NotifyIconW(NIM_DELETE, &data);
     if (menu != nullptr) DestroyMenu(menu);
-    if (ownsIcon && icon != nullptr) DestroyIcon(icon);
+    // `ownedIcon` releases itself after this body; the shared icon was never ours.
     if (window != nullptr) DestroyWindow(window);
   }
 
@@ -158,10 +161,15 @@ std::unique_ptr<TrayIcon> TrayIcon::create(const std::string_view iconPath,
     const std::string_view tooltip) {
   auto impl = std::make_unique<Impl>();
   if (!impl->createWindow()) return nullptr;
-  impl->icon = loadTrayIcon(iconPath);
-  if (impl->icon == nullptr) return nullptr;
-  impl->ownsIcon = !iconPath.empty();
-  impl->data.hIcon = impl->icon;
+  const HICON loaded = loadTrayIcon(iconPath);
+  if (loaded == nullptr) return nullptr;
+  // An icon loaded from a file is ours to destroy; the fallback is the process-wide system icon.
+  if (iconPath.empty()) {
+    impl->sharedIcon = loaded;
+  } else {
+    impl->ownedIcon.reset(loaded);
+  }
+  impl->data.hIcon = loaded;
   const std::wstring tip = utf16(tooltip);
   wcsncpy_s(impl->data.szTip, tip.c_str(), _TRUNCATE);
   if (!impl->add()) return nullptr;
@@ -170,12 +178,16 @@ std::unique_ptr<TrayIcon> TrayIcon::create(const std::string_view iconPath,
 
 bool TrayIcon::setIcon(const std::string_view iconPath) {
   if (mImpl == nullptr) return false;
-  HICON icon = loadTrayIcon(iconPath);
-  if (icon == nullptr) return false;
-  if (mImpl->ownsIcon && mImpl->icon != nullptr) DestroyIcon(mImpl->icon);
-  mImpl->icon = icon;
-  mImpl->ownsIcon = !iconPath.empty();
-  mImpl->data.hIcon = icon;
+  const HICON loaded = loadTrayIcon(iconPath);
+  if (loaded == nullptr) return false;
+  if (iconPath.empty()) {
+    mImpl->ownedIcon.reset();
+    mImpl->sharedIcon = loaded;
+  } else {
+    mImpl->sharedIcon = nullptr;
+    mImpl->ownedIcon.reset(loaded);
+  }
+  mImpl->data.hIcon = loaded;
   mImpl->update(NIF_ICON);
   return true;
 }

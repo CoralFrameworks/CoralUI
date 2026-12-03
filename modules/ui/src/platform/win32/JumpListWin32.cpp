@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright (C) 2026 The Coral Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,6 +15,8 @@
  */
 
 #include <ui/platform/win32/JumpList.h>
+
+#include "Win32Handles.h"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -100,8 +102,9 @@ bool registerAppUserModelShortcut(const std::string_view id, const std::string_v
       programs == nullptr) {
     return false;
   }
-  std::wstring shortcutPath(programs);
-  CoTaskMemFree(programs);
+  win32detail::UniqueComMemory programsMemory(programs);
+  std::wstring shortcutPath(programsMemory.get() != nullptr
+    ? static_cast<const wchar_t*>(programsMemory.get()) : L"");
   if (shortcutPath.empty()) return false;
   shortcutPath += L"\\" + name + L".lnk";
 
@@ -122,9 +125,11 @@ bool registerAppUserModelShortcut(const std::string_view id, const std::string_v
   value.vt = VT_LPWSTR;
   const std::wstring appId = utf16(id);
   const size_t bytes = (appId.size() + 1) * sizeof(wchar_t);
-  value.pwszVal = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
-  if (value.pwszVal == nullptr) return false;
-  std::memcpy(value.pwszVal, appId.c_str(), bytes);
+  win32detail::UniqueComMemory appIdMemory(CoTaskMemAlloc(bytes));
+  if (!appIdMemory) return false;
+  std::memcpy(appIdMemory.get(), appId.c_str(), bytes);
+  // `PropVariantClear` releases the string, so the wrapper hands it over here.
+  value.pwszVal = static_cast<LPWSTR>(appIdMemory.release());
   const HRESULT set = properties->SetValue(PKEY_AppUserModel_ID, value);
   PropVariantClear(&value);
   if (FAILED(set) || FAILED(properties->Commit())) return false;
@@ -167,18 +172,20 @@ bool setJumpListTasks(std::vector<JumpListTask> tasks) {
     PROPVARIANT value{};
     value.vt = VT_LPWSTR;
     const size_t bytes = (title.size() + 1) * sizeof(wchar_t);
-    value.pwszVal = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
-    if (value.pwszVal == nullptr) return false;
-    std::memcpy(value.pwszVal, title.c_str(), bytes);
+    win32detail::UniqueComMemory titleMemory(CoTaskMemAlloc(bytes));
+    if (!titleMemory) return false;
+    std::memcpy(titleMemory.get(), title.c_str(), bytes);
+    value.pwszVal = static_cast<LPWSTR>(titleMemory.release());
     const HRESULT set = properties->SetValue(PKEY_Title, value);
     PropVariantClear(&value);
     if (FAILED(set) || FAILED(properties->Commit())) return false;
 
     PIDLIST_ABSOLUTE idlist = nullptr;
     if (FAILED(link->GetIDList(&idlist)) || idlist == nullptr) return false;
+    win32detail::UniqueComMemory idlistMemory(idlist);
     ComPtr<IShellItem> item;
-    const HRESULT created = SHCreateItemFromIDList(idlist, IID_PPV_ARGS(&item));
-    CoTaskMemFree(idlist);
+    const HRESULT created = SHCreateItemFromIDList(
+      static_cast<PCIDLIST_ABSOLUTE>(idlistMemory.get()), IID_PPV_ARGS(&item));
     if (FAILED(created) || item == nullptr || FAILED(collection->AddObject(item.Get()))) {
       return false;
     }
