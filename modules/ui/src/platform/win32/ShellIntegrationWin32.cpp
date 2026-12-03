@@ -19,6 +19,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "Win32Handles.h"
 #include <shlobj.h>
 
 #include <algorithm>
@@ -45,26 +46,29 @@ std::wstring utf16(const std::string_view text) {
 class RegistryKey final {
  public:
   RegistryKey() = default;
-  ~RegistryKey() {
-    if (mKey != nullptr) RegCloseKey(mKey);
-  }
   RegistryKey(const RegistryKey&) = delete;
   RegistryKey& operator=(const RegistryKey&) = delete;
 
   bool create(const std::wstring& path) {
-    if (mKey != nullptr) return true;
-    return RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0,
-      KEY_SET_VALUE | KEY_CREATE_SUB_KEY, nullptr, &mKey, nullptr) == ERROR_SUCCESS;
+    if (mKey) return true;
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0,
+          KEY_SET_VALUE | KEY_CREATE_SUB_KEY, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+      return false;
+    }
+    mKey.reset(key);
+    return true;
   }
 
   bool setString(const wchar_t* name, const std::wstring& value) {
-    if (mKey == nullptr) return false;
-    return RegSetValueExW(mKey, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+    if (!mKey) return false;
+    return RegSetValueExW(mKey.get(), name, 0, REG_SZ,
+      reinterpret_cast<const BYTE*>(value.c_str()),
       static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
   }
 
  private:
-  HKEY mKey = nullptr;
+  win32detail::UniqueRegistryKey mKey;
 };
 
 std::wstring executablePath() {

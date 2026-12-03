@@ -19,6 +19,8 @@
 #if defined(CORAL_UI_X11)
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
+
+#include "X11Handles.h"
 #endif
 
 #include <string>
@@ -27,22 +29,23 @@ namespace coral::ui {
 
 KeyboardInputSource currentKeyboardInputSource() {
 #if defined(CORAL_UI_X11)
-  Display* display = XOpenDisplay(nullptr);
-  if (display == nullptr) return {};
+  // One short-lived connection: the wrapper closes it on every return path, including the error
+  // ones that used to repeat `XCloseDisplay` by hand.
+  linuxdetail::UniqueX11Display display(XOpenDisplay(nullptr));
+  if (!display) return {};
 
   XkbStateRec state{};
-  if (XkbGetState(display, XkbUseCoreKbd, &state) != Success) {
-    XCloseDisplay(display);
+  if (XkbGetState(display.get(), XkbUseCoreKbd, &state) != Success) {
     return {};
   }
 
   std::string groupName;
-  XkbDescPtr description = XkbGetKeyboard(display, XkbGBN_AllComponentsMask, XkbUseCoreKbd);
+  XkbDescPtr description = XkbGetKeyboard(display.get(), XkbGBN_AllComponentsMask, XkbUseCoreKbd);
   if (description != nullptr && description->names != nullptr &&
       state.group < XkbNumKbdGroups) {
     const Atom atom = description->names->groups[state.group];
     if (atom != None) {
-      char* name = XGetAtomName(display, atom);
+      char* name = XGetAtomName(display.get(), atom);
       if (name != nullptr) {
         groupName = name;
         XFree(name);
@@ -55,7 +58,6 @@ KeyboardInputSource currentKeyboardInputSource() {
   source.id = groupName.empty() ? "group-" + std::to_string(state.group)
     : "group-" + std::to_string(state.group) + ":" + groupName;
   source.name = groupName.empty() ? "Layout " + std::to_string(state.group + 1) : groupName;
-  XCloseDisplay(display);
   return source;
 #else
   // A Wayland-only build reads the compositor's layout through the text-input protocol, which is

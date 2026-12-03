@@ -16,6 +16,8 @@
 
 #include <ui/ColorDialog.h>
 
+#include "LinuxHandles.h"
+
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -56,21 +58,22 @@ bool runProcess(const std::vector<std::string>& arguments, std::string* output, 
   int pipeDescriptor[2];
   if (::pipe(pipeDescriptor) != 0) return false;
 
+  // Both ends are owned here; the child hands the write end to stdout and drops its copies, so
+  // neither the error paths nor a failed exec can leak a descriptor.
+  linuxdetail::UniqueFileDescriptor readEnd(pipeDescriptor[0]);
+  linuxdetail::UniqueFileDescriptor writeEnd(pipeDescriptor[1]);
+
   const pid_t child = ::fork();
-  if (child < 0) {
-    ::close(pipeDescriptor[0]);
-    ::close(pipeDescriptor[1]);
-    return false;
-  }
+  if (child < 0) return false;
   if (child == 0) {
-    ::close(pipeDescriptor[0]);
-    ::dup2(pipeDescriptor[1], STDOUT_FILENO);
+    ::dup2(writeEnd.get(), STDOUT_FILENO);
     const int nullDescriptor = ::open("/dev/null", O_WRONLY);
     if (nullDescriptor >= 0) {
       ::dup2(nullDescriptor, STDERR_FILENO);
       ::close(nullDescriptor);
     }
-    ::close(pipeDescriptor[1]);
+    writeEnd.reset();
+    readEnd.reset();
     std::vector<char*> argv;
     argv.reserve(arguments.size() + 1);
     for (const std::string& argument: arguments) {
@@ -81,14 +84,14 @@ bool runProcess(const std::vector<std::string>& arguments, std::string* output, 
     ::_exit(127);
   }
 
-  ::close(pipeDescriptor[1]);
+  writeEnd.reset();
   std::string collected;
   char buffer[256];
   ssize_t count = 0;
-  while ((count = ::read(pipeDescriptor[0], buffer, sizeof(buffer))) > 0) {
+  while ((count = ::read(readEnd.get(), buffer, sizeof(buffer))) > 0) {
     collected.append(buffer, static_cast<std::size_t>(count));
   }
-  ::close(pipeDescriptor[0]);
+  readEnd.reset();
 
   int waitStatus = 0;
   while (::waitpid(child, &waitStatus, 0) < 0 && errno == EINTR) {}

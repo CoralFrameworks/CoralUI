@@ -30,6 +30,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "Win32Handles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -43,22 +44,8 @@ namespace coral::ui {
 
 namespace {
 
-/** RAII for the screen DC borrowed while creating the compatible memory DC. */
-class ScreenDc final {
- public:
-  ScreenDc() : mValue(GetDC(nullptr)) {}
-  ~ScreenDc() {
-    if (mValue != nullptr) ReleaseDC(nullptr, mValue);
-  }
-  ScreenDc(const ScreenDc&) = delete;
-  ScreenDc& operator=(const ScreenDc&) = delete;
-
-  [[nodiscard]] HDC get() const noexcept { return mValue; }
-  explicit operator bool() const noexcept { return mValue != nullptr; }
-
- private:
-  HDC mValue = nullptr;
-};
+/** The screen DC borrowed while creating the compatible memory DC. */
+using ScreenDc = win32detail::UniqueScreenDc;
 /** RAII for a GDI DC. */
 class MemoryDc final {
  public:

@@ -15,15 +15,18 @@
  */
 
 #include "../../WindowPlatform.h"
-#include <ui/platform/win32/Win32DragOut.h>
+
 #include "DropTargetWin32.h"
 #include "TsfInput.h"
 #include "WgcCapture.h"
+#include "Win32Handles.h"
 #include "TsfTextStore.h"
 #include "UiaProvider.h"
 #include "Win32SystemMonitor.h"
 #include "ApplicationLifecycleInternal.h"
+
 #include <ui/Clipboard.h>
+#include <ui/platform/win32/Win32DragOut.h>
 #include <ui/platform/win32/Win32WindowExtension.h>
 #include <ui/TextInput.h>
 
@@ -64,6 +67,10 @@ using Microsoft::WRL::ComPtr;
 namespace coral::ui::detail {
 
 namespace {
+using win32detail::UniqueAccelerator;
+using win32detail::UniqueIcon;
+using win32detail::UniqueMenu;
+using win32detail::UniqueWindowDc;
 
 constexpr const wchar_t* kWindowClass = L"CoralUiWindow";
 
@@ -124,6 +131,7 @@ std::optional<ACCEL> parseShortcut(const std::string& shortcut, const UINT comma
   }
   return std::nullopt;
 }
+
 std::wstring widenUtf8(const std::string& text) {
   if (text.empty()) return {};
   const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
@@ -156,46 +164,55 @@ size_t utf16IndexToUtf8(const std::string& utf8, const LONG index) {
 
 /** A printer DC chosen by PrintDlg or CreateDC; the destructor closes it once. */
 class PrinterDc final {
- public:
-  explicit PrinterDc(HDC dc = nullptr) : mDc(dc) {}
+public:
+  explicit PrinterDc(const HDC dc = nullptr) : mDc(dc) {
+  }
+
   ~PrinterDc() {
     if (mDc != nullptr) DeleteDC(mDc);
   }
+
   PrinterDc(const PrinterDc&) = delete;
   PrinterDc& operator=(const PrinterDc&) = delete;
 
   [[nodiscard]] HDC get() const noexcept { return mDc; }
   explicit operator bool() const noexcept { return mDc != nullptr; }
 
- private:
+private:
   HDC mDc = nullptr;
 };
 
 /** Screen/memory DCs and a top-down DIB used only by window capture. */
 class CaptureScreenDc final {
- public:
-  CaptureScreenDc() : mDc(GetDC(nullptr)) {}
+public:
+  CaptureScreenDc() : mDc(GetDC(nullptr)) {
+  }
+
   ~CaptureScreenDc() { if (mDc != nullptr) ReleaseDC(nullptr, mDc); }
   CaptureScreenDc(const CaptureScreenDc&) = delete;
   CaptureScreenDc& operator=(const CaptureScreenDc&) = delete;
   [[nodiscard]] HDC get() const noexcept { return mDc; }
- private:
+
+private:
   HDC mDc = nullptr;
 };
 
 class CaptureMemoryDc final {
- public:
-  explicit CaptureMemoryDc(HDC reference) : mDc(CreateCompatibleDC(reference)) {}
+public:
+  explicit CaptureMemoryDc(HDC reference) : mDc(CreateCompatibleDC(reference)) {
+  }
+
   ~CaptureMemoryDc() { if (mDc != nullptr) DeleteDC(mDc); }
   CaptureMemoryDc(const CaptureMemoryDc&) = delete;
   CaptureMemoryDc& operator=(const CaptureMemoryDc&) = delete;
   [[nodiscard]] HDC get() const noexcept { return mDc; }
- private:
+
+private:
   HDC mDc = nullptr;
 };
 
 class CaptureDib final {
- public:
+public:
   CaptureDib(HDC dc, const int width, const int height) {
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -208,13 +225,15 @@ class CaptureDib final {
     mBitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
     mPixels = static_cast<uint8_t*>(pixels);
   }
+
   ~CaptureDib() { if (mBitmap != nullptr) DeleteObject(mBitmap); }
   CaptureDib(const CaptureDib&) = delete;
   CaptureDib& operator=(const CaptureDib&) = delete;
   [[nodiscard]] HBITMAP get() const noexcept { return mBitmap; }
   [[nodiscard]] uint8_t* pixels() const noexcept { return mPixels; }
   explicit operator bool() const noexcept { return mBitmap != nullptr && mPixels != nullptr; }
- private:
+
+private:
   HBITMAP mBitmap = nullptr;
   uint8_t* mPixels = nullptr;
 };
@@ -300,8 +319,7 @@ Key keyFromVirtualKey(const WPARAM key, const LPARAM keyData) {
     return static_cast<Key>(static_cast<uint16_t>(Key::Digit0) + static_cast<uint16_t>(key - '0'));
   }
   if (key >= VK_F1 && key <= VK_F12) {
-    return static_cast<Key>(static_cast<uint16_t>(Key::F1) +
-      static_cast<uint16_t>(key - VK_F1));
+    return static_cast<Key>(static_cast<uint16_t>(Key::F1) + static_cast<uint16_t>(key - VK_F1));
   }
   switch (key) {
     case VK_ESCAPE:
@@ -402,8 +420,7 @@ Key keyFromVirtualKey(const WPARAM key, const LPARAM keyData) {
     case VK_NUMPAD7:
     case VK_NUMPAD8:
     case VK_NUMPAD9:
-      return static_cast<Key>(static_cast<uint16_t>(Key::Numpad0) +
-        static_cast<uint16_t>(key - VK_NUMPAD0));
+      return static_cast<Key>(static_cast<uint16_t>(Key::Numpad0) + static_cast<uint16_t>(key - VK_NUMPAD0));
     case VK_MULTIPLY:
       return Key::NumpadMultiply;
     case VK_ADD:
@@ -446,18 +463,36 @@ std::wstring utf8ToUtf16(const std::string& utf8) {
 [[nodiscard]] HCURSOR loadCursor(const Window::Cursor cursor) {
   // Numeric IDs: the IDC_* macros are ANSI unless the build defines UNICODE, while the window layer
   // always calls the W APIs.
-  int id = 32512;  // IDC_ARROW
+  int id = 32512; // IDC_ARROW
   switch (cursor) {
-    case Window::Cursor::IBeam: id = 32513; break;
-    case Window::Cursor::Wait: id = 32514; break;
-    case Window::Cursor::Crosshair: id = 32515; break;
-    case Window::Cursor::ResizeHorizontal: id = 32644; break;
-    case Window::Cursor::ResizeVertical: id = 32645; break;
-    case Window::Cursor::Move: id = 32646; break;
-    case Window::Cursor::NotAllowed: id = 32648; break;
-    case Window::Cursor::Hand: id = 32649; break;
+    case Window::Cursor::IBeam:
+      id = 32513;
+      break;
+    case Window::Cursor::Wait:
+      id = 32514;
+      break;
+    case Window::Cursor::Crosshair:
+      id = 32515;
+      break;
+    case Window::Cursor::ResizeHorizontal:
+      id = 32644;
+      break;
+    case Window::Cursor::ResizeVertical:
+      id = 32645;
+      break;
+    case Window::Cursor::Move:
+      id = 32646;
+      break;
+    case Window::Cursor::NotAllowed:
+      id = 32648;
+      break;
+    case Window::Cursor::Hand:
+      id = 32649;
+      break;
     case Window::Cursor::Arrow:
-    default: id = 32512; break;
+    default:
+      id = 32512;
+      break;
   }
   return LoadCursorW(nullptr, MAKEINTRESOURCEW(id));
 }
@@ -473,42 +508,24 @@ public:
     if (mSessionNotificationRegistered && mHwnd != nullptr) {
       WTSUnRegisterSessionNotification(mHwnd);
     }
+    // COM objects have to be released while the apartment is still initialized. Member destruction
+    // runs *after* this body, so a `ComPtr` left alive here would be released after CoUninitialize --
+    // an access violation inside the COM runtime (a multi-window smoke test hit exactly this).
     mTsf.reset();
+    mTaskbar.Reset();
+    mDropTarget.reset();
     if (mOwnsComApartment) {
       ::CoUninitialize();
     }
-    if (mMenuAccelerators != nullptr) {
-      DestroyAcceleratorTable(mMenuAccelerators);
-      mMenuAccelerators = nullptr;
-    }
-    if (mMenuBar != nullptr) {
-      SetMenu(mHwnd, nullptr);
-      DestroyMenu(mMenuBar);
-      mMenuBar = nullptr;
-    }
-    for (HICON icon: mThumbnailIcons) {
-      if (icon != nullptr) DestroyIcon(icon);
-    }
+    // Handles are owned by their wrappers; the menu has to leave the window before the window goes.
+    if (mHwnd != nullptr) SetMenu(mHwnd, nullptr);
     mThumbnailIcons.clear();
-    if (mOverlayIcon != nullptr) {
-      DestroyIcon(mOverlayIcon);
-      mOverlayIcon = nullptr;
-    }
-    if (mIcon != nullptr) {
-      DestroyIcon(mIcon);
-      mIcon = nullptr;
-    }
     if (mHwnd != nullptr) {
       KillTimer(mHwnd, kResizeTimerId);
       if (mDropTargetReady) RemoveClipboardFormatListener(mHwnd);
     }
-    // Revoke the OLE target before the window disappears; the wrapper owns the OLE lifetime.
-    mDropTarget.reset();
     mSurface.reset();
-    if (mHdc != nullptr) {
-      ReleaseDC(mHwnd, mHdc);
-      mHdc = nullptr;
-    }
+    mHdc.reset();
     if (mHwnd != nullptr) {
       SetWindowLongPtrW(mHwnd, GWLP_USERDATA, 0);
       DestroyWindow(mHwnd);
@@ -522,7 +539,7 @@ public:
     // be in an apartment before UiaReturnRawElementProvider is called; a platform that never initialised
     // COM makes the client wait for a response that can never arrive. S_FALSE means this thread was
     // already in an STA, and RPC_E_CHANGED_MODE means it is in an MTA -- in both cases the apartment is
-    // not ours to uninitialise.
+    // not ours to uninitialized.
     const HRESULT comResult = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     mComInitialized = comResult == S_OK || comResult == S_FALSE;
     mOwnsComApartment = comResult == S_OK;
@@ -601,22 +618,26 @@ public:
 
   /** TSF reads and writes the focused TextInput through this adapter. */
   class TsfTarget final : public win32detail::TsfTextTarget {
-   public:
-    explicit TsfTarget(Win32Platform* owner) : mOwner(owner) {}
+  public:
+    explicit TsfTarget(Win32Platform* owner) : mOwner(owner) {
+    }
 
     [[nodiscard]] std::wstring text() const override {
       const auto* input = focusedInput();
       return input != nullptr ? widenUtf8(input->text()) : std::wstring{};
     }
-    void replaceText(std::wstring text) override {
+
+    void replaceText(const std::wstring text) override {
       if (auto* input = focusedInput()) input->setText(narrowUtf16(text));
     }
-    void setSelection(LONG start, LONG end) override {
+
+    void setSelection(const LONG start, const LONG end) override {
       if (auto* input = focusedInput()) {
         input->setSelection(utf16IndexToUtf8(input->text(), start),
           utf16IndexToUtf8(input->text(), end));
       }
     }
+
     [[nodiscard]] Rect caretRect() const override {
       if (mOwner == nullptr || mOwner->mHost == nullptr || mOwner->mHwnd == nullptr) return {};
       Rect caret = mOwner->mHost->imeCursorRect();
@@ -628,7 +649,7 @@ public:
         origin.y + caret.getBottom() * scale);
     }
 
-   private:
+  private:
     [[nodiscard]] TextInput* focusedInput() const {
       if (mOwner == nullptr || mOwner->mHost == nullptr) return nullptr;
       return dynamic_cast<TextInput*>(mOwner->mHost->focusedLayer());
@@ -636,12 +657,15 @@ public:
 
     Win32Platform* mOwner = nullptr;
   };
-  void setWindowHost(WindowHost& host) override { mHost = &host; }
+
+  void setWindowHost(WindowHost& host) override {
+    mHost = &host;
+  }
 
   bool pump(WindowHost& host) override {
     mHost = &host;
     const bool envTsf = std::getenv("CORAL_UI_TSF") != nullptr &&
-      std::string(std::getenv("CORAL_UI_TSF")) != "0";
+                        std::string(std::getenv("CORAL_UI_TSF")) != "0";
     if (mTsf == nullptr && (mOptions.textServices || envTsf)) {
       auto tsf = std::make_unique<win32detail::TsfInput>();
       if (tsf->initialize(mHwnd, std::make_shared<TsfTarget>(this))) {
@@ -662,8 +686,8 @@ public:
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
       if (message.message == WM_QUIT) return false;
-      if (mMenuAccelerators != nullptr &&
-          TranslateAcceleratorW(mHwnd, mMenuAccelerators, &message) != 0) {
+      if (mMenuAccelerators &&
+          TranslateAcceleratorW(mHwnd, mMenuAccelerators.get(), &message) != 0) {
         continue;
       }
       TranslateMessage(&message);
@@ -708,6 +732,7 @@ public:
     static const bool enabled = std::getenv("CORAL_UI_FRAME_PLAN_WINDOW") != nullptr;
     return enabled && mSurface != nullptr;
   }
+
   bool presentBoundaries(const std::vector<graphics::gpu::Surface::ListItem>& items) override {
     if (mSurface == nullptr) return false;
     // ## The window path honours each item's translation and clip
@@ -730,15 +755,19 @@ public:
     if (presented) showAfterFirstPresent();
     return presented;
   }
+
   [[nodiscard]] uint32_t lastFrameCommandBuffers() const override {
     return mSurface != nullptr ? mSurface->lastFrameSubmitCount() : 0;
   }
+
   [[nodiscard]] graphics::gpu::FrameStages lastFrameStages() const override {
     return mSurface != nullptr ? mSurface->lastFrameStages() : graphics::gpu::FrameStages{};
   }
+
   [[nodiscard]] uint32_t lastFrameDrawCalls() const override {
     return mSurface != nullptr ? mSurface->lastFrameDrawCallCount() : 0;
   }
+
   [[nodiscard]] uint32_t lastFrameBatches() const override {
     return mSurface != nullptr ? mSurface->lastFrameBatchCount() : 0;
   }
@@ -750,16 +779,21 @@ public:
     if (ok) showAfterFirstPresent();
     return ok;
   }
+
   [[nodiscard]] bool supportsRetainedFrames() const override { return true; }
+
   bool presentRetained() override {
     const bool ok = mSurface != nullptr && mSurface->presentRetained();
     if (ok) showAfterFirstPresent();
     return ok;
   }
+
   DragEffect beginDragOut(const DragPayload& payload, const DragEffect allowed) override {
     return runWin32Drag(payload, allowed);
   }
+
   [[nodiscard]] bool supportsDamageRects() const override { return true; }
+
   bool presentDamage(const Rect& damage) override {
     const bool ok = mSurface != nullptr && mSurface->presentDamage(damage);
     if (ok) showAfterFirstPresent();
@@ -851,6 +885,7 @@ public:
     if (mHost != nullptr) mHost->renderFrameNow();
     return snapshot(out);
   }
+
   bool captureWindow(graphics::Bitmap* out) override {
     if (mHwnd == nullptr || out == nullptr) return false;
     if (captureWindowWithGraphicsCapture(mHwnd, out)) return true;
@@ -888,9 +923,9 @@ public:
       for (int x = 0; x < width; ++x) {
         const size_t offset = (static_cast<size_t>(y) * width + x) * 4;
         pixels.setPixelARGB32(x, y, 0xFF000000u |
-          (static_cast<uint32_t>(source[offset + 2]) << 16) |
-          (static_cast<uint32_t>(source[offset + 1]) << 8) |
-          static_cast<uint32_t>(source[offset + 0]));
+                                    (static_cast<uint32_t>(source[offset + 2]) << 16) |
+                                    (static_cast<uint32_t>(source[offset + 1]) << 8) |
+                                    static_cast<uint32_t>(source[offset + 0]));
       }
     }
     *out = std::move(bitmap);
@@ -958,6 +993,20 @@ public:
     return createSurface();
   }
 
+  bool takeStaleFrameRetry() override {
+    if (mSurface == nullptr) return false;
+    if (mSurface->lastPresentResult() != backend::Result::OutOfDate) return false;
+    // The compositor reconfigured the surface between the acquire and the swap. Rebuild the
+    // swapchain for the size the platform currently reports; the window renders the frame again.
+    // When even that is refused, start from a fresh surface rather than ending the run.
+    if (mSurface->resize(static_cast<uint32_t>(std::max(1, mWidth)),
+          static_cast<uint32_t>(std::max(1, mHeight)))) {
+      return true;
+    }
+    mSurface.reset();
+    return createSurface();
+  }
+
   void setTitle(std::string_view title) override {
     if (mHwnd == nullptr) return;
     const std::wstring wide = utf8ToUtf16(std::string(title));
@@ -973,11 +1022,11 @@ public:
         LR_LOADFROMFILE | LR_DEFAULTSIZE));
       if (icon == nullptr) return;
     }
-    if (mIcon != nullptr) DestroyIcon(mIcon);
-    mIcon = icon;
-    SendMessageW(mHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(mIcon));
-    SendMessageW(mHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(mIcon));
+    mIcon.reset(icon);
+    SendMessageW(mHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(mIcon.get()));
+    SendMessageW(mHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(mIcon.get()));
   }
+
   void setPosition(const int x, const int y) override {
     if (mHwnd == nullptr) return;
     SetWindowPos(mHwnd, nullptr, x, y, 0, 0,
@@ -990,16 +1039,12 @@ public:
   }
 
   void setNativeMenuBar(std::vector<Window::NativeMenuItem> items,
-      std::function<void(std::string_view)> handler) override {
+    std::function<void(std::string_view)> handler) override {
     if (mHwnd == nullptr) return;
-    if (mMenuAccelerators != nullptr) {
-      DestroyAcceleratorTable(mMenuAccelerators);
-      mMenuAccelerators = nullptr;
-    }
-    if (mMenuBar != nullptr) {
+    mMenuAccelerators.reset();
+    if (mMenuBar) {
       SetMenu(mHwnd, nullptr);
-      DestroyMenu(mMenuBar);
-      mMenuBar = nullptr;
+      mMenuBar.reset();
     }
     mMenuBarIds.clear();
     mMenuBarHandler = std::move(handler);
@@ -1007,8 +1052,8 @@ public:
       DrawMenuBar(mHwnd);
       return;
     }
-    mMenuBar = CreateMenu();
-    if (mMenuBar == nullptr) return;
+    mMenuBar.reset(CreateMenu());
+    if (!mMenuBar) return;
     std::vector<ACCEL> accelerators;
     UINT nextId = 20000;
     const auto append = [&](auto&& self, HMENU parent, const auto& entries) -> void {
@@ -1047,12 +1092,12 @@ public:
         AppendMenuW(parent, flags, id, display.c_str());
       }
     };
-    append(append, mMenuBar, items);
+    append(append, mMenuBar.get(), items);
     if (!accelerators.empty()) {
-      mMenuAccelerators = CreateAcceleratorTableW(accelerators.data(),
-        static_cast<int>(accelerators.size()));
+      mMenuAccelerators.reset(CreateAcceleratorTableW(accelerators.data(),
+        static_cast<int>(accelerators.size())));
     }
-    SetMenu(mHwnd, mMenuBar);
+    SetMenu(mHwnd, mMenuBar.get());
     DrawMenuBar(mHwnd);
   }
 
@@ -1062,8 +1107,9 @@ public:
     if (mMenuBarHandler) mMenuBarHandler(found->second);
     return true;
   }
+
   void showNativeContextMenu(std::vector<Window::NativeMenuItem> items, const Point position,
-      std::function<void(std::string_view)> handler) override {
+    std::function<void(std::string_view)> handler) override {
     if (mHwnd == nullptr || items.empty()) return;
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) return;
@@ -1102,7 +1148,7 @@ public:
     append(append, menu, items);
 
     POINT point{ static_cast<LONG>(std::lround(position.x * mDpiScale)),
-      static_cast<LONG>(std::lround(position.y * mDpiScale)) };
+                 static_cast<LONG>(std::lround(position.y * mDpiScale)) };
     ClientToScreen(mHwnd, &point);
     SetForegroundWindow(mHwnd);
     const UINT command = TrackPopupMenuEx(menu,
@@ -1116,6 +1162,7 @@ public:
       if (found != ids.end()) handler(found->second);
     }
   }
+
   // ================================================================================================
   // NativeViewLayer host
   // ================================================================================================
@@ -1153,7 +1200,7 @@ public:
     state.epoch = mNativeViewEpoch;
     ::SetWindowPos(child, HWND_TOP, x, y, width, height,
       SWP_NOACTIVATE | SWP_NOOWNERZORDER |
-        (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+      (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
   }
 
   // The layer borrows the HWND; its owner (the `ui/win32` wrapper) destroys it. Win32 only hides and
@@ -1211,13 +1258,14 @@ public:
 
   [[nodiscard]] bool supportsBackdrop(const Window::Backdrop backdrop) const override {
     return backdrop == Window::Backdrop::None || backdrop == Window::Backdrop::Mica ||
-      backdrop == Window::Backdrop::Acrylic;
+           backdrop == Window::Backdrop::Acrylic;
   }
 
   void setBackdrop(Window::Backdrop backdrop) override {
     mBackdrop = backdrop;
     applyDwmAppearance();
   }
+
   void applyDwmAppearance() {
     if (mHwnd == nullptr) return;
     // DWMWA_USE_IMMERSIVE_DARK_MODE is Windows 10 1809+; older systems simply ignore the call.
@@ -1227,10 +1275,12 @@ public:
     const DWORD corner = 2 /*DWMWCP_ROUND*/;
     DwmSetWindowAttribute(mHwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &corner, sizeof(corner));
     // DWMWA_SYSTEMBACKDROP_TYPE is Windows 11 22H2+; a failed call is the documented no-op.
-    const int backdrop = mBackdrop == Window::Backdrop::Mica ? 2
-      : (mBackdrop == Window::Backdrop::Acrylic ? 3 : 1);
+    const int backdrop = mBackdrop == Window::Backdrop::Mica
+                           ? 2
+                           : (mBackdrop == Window::Backdrop::Acrylic ? 3 : 1);
     DwmSetWindowAttribute(mHwnd, 38 /*DWMWA_SYSTEMBACKDROP_TYPE*/, &backdrop, sizeof(backdrop));
   }
+
   [[nodiscard]] static UINT taskbarButtonCreatedMessage() {
     static const UINT message = RegisterWindowMessageW(L"TaskbarButtonCreated");
     return message;
@@ -1241,7 +1291,7 @@ public:
     if (mHwnd == nullptr) return false;
     ComPtr<ITaskbarList3> taskbar;
     if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-          IID_PPV_ARGS(&taskbar))) || taskbar == nullptr) {
+      IID_PPV_ARGS(&taskbar))) || taskbar == nullptr) {
       return false;
     }
     if (FAILED(taskbar->HrInit())) return false;
@@ -1257,7 +1307,7 @@ public:
       THUMBBUTTON button{};
       button.dwMask = THB_ICON | THB_TOOLTIP;
       button.iId = mThumbnailButtons[index].id;
-      button.hIcon = mThumbnailIcons[index];
+      button.hIcon = mThumbnailIcons[index].get();
       const std::wstring tooltip = utf8ToUtf16(mThumbnailButtons[index].tooltip);
       wcsncpy_s(button.szTip, tooltip.c_str(), _TRUNCATE);
       button.dwFlags = THBF_ENABLED;
@@ -1270,23 +1320,34 @@ public:
     }
     if (!mThumbnailAdded) {
       if (SUCCEEDED(mTaskbar->ThumbBarAddButtons(mHwnd, static_cast<UINT>(buttons.size()),
-            buttons.data()))) {
+        buttons.data()))) {
         mThumbnailAdded = true;
       }
       return;
     }
     mTaskbar->ThumbBarUpdateButtons(mHwnd, static_cast<UINT>(buttons.size()), buttons.data());
   }
+
   void applyTaskbarProgress() {
     if (mTaskbar == nullptr || mHwnd == nullptr) return;
     TBPFLAG flag = TBPF_NOPROGRESS;
     switch (mTaskbarState) {
-      case Window::TaskbarProgressState::Normal: flag = TBPF_NORMAL; break;
-      case Window::TaskbarProgressState::Indeterminate: flag = TBPF_INDETERMINATE; break;
-      case Window::TaskbarProgressState::Paused: flag = TBPF_PAUSED; break;
-      case Window::TaskbarProgressState::Error: flag = TBPF_ERROR; break;
+      case Window::TaskbarProgressState::Normal:
+        flag = TBPF_NORMAL;
+        break;
+      case Window::TaskbarProgressState::Indeterminate:
+        flag = TBPF_INDETERMINATE;
+        break;
+      case Window::TaskbarProgressState::Paused:
+        flag = TBPF_PAUSED;
+        break;
+      case Window::TaskbarProgressState::Error:
+        flag = TBPF_ERROR;
+        break;
       case Window::TaskbarProgressState::None:
-      default: flag = TBPF_NOPROGRESS; break;
+      default:
+        flag = TBPF_NOPROGRESS;
+        break;
     }
     if (FAILED(mTaskbar->SetProgressState(mHwnd, flag))) return;
     if (flag == TBPF_NORMAL || flag == TBPF_PAUSED || flag == TBPF_ERROR) {
@@ -1294,13 +1355,14 @@ public:
         1000);
     }
   }
+
   [[nodiscard]] bool prefersDarkAppearance() const override {
     DWORD value = 1;
     DWORD size = sizeof(value);
     DWORD type = 0;
     if (RegGetValueW(HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"AppsUseLightTheme", RRF_RT_REG_DWORD, &type, &value, &size) != ERROR_SUCCESS) {
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+          L"AppsUseLightTheme", RRF_RT_REG_DWORD, &type, &value, &size) != ERROR_SUCCESS) {
       return false;
     }
     return value == 0;
@@ -1326,7 +1388,7 @@ public:
     if (appearance.highContrast) {
       const auto toArgb = [](const COLORREF color) noexcept {
         return 0xFF000000u | (static_cast<uint32_t>(GetRValue(color)) << 16) |
-          (static_cast<uint32_t>(GetGValue(color)) << 8) | static_cast<uint32_t>(GetBValue(color));
+               (static_cast<uint32_t>(GetGValue(color)) << 8) | static_cast<uint32_t>(GetBValue(color));
       };
       SystemColors& colors = appearance.colors;
       colors.valid = true;
@@ -1342,10 +1404,7 @@ public:
   }
 
   void setTaskbarThumbnailButtons(std::vector<Window::TaskbarThumbnailButton> buttons,
-      std::function<void(uint32_t)> handler) override {
-    for (HICON icon: mThumbnailIcons) {
-      if (icon != nullptr) DestroyIcon(icon);
-    }
+    std::function<void(uint32_t)> handler) override {
     mThumbnailIcons.clear();
     mThumbnailButtons.clear();
     mThumbnailHandler = std::move(handler);
@@ -1355,11 +1414,12 @@ public:
       HICON icon = static_cast<HICON>(LoadImageW(nullptr, path.c_str(), IMAGE_ICON, 0, 0,
         LR_LOADFROMFILE | LR_DEFAULTSIZE));
       if (icon == nullptr) continue;
-      mThumbnailIcons.push_back(icon);
+      mThumbnailIcons.emplace_back(icon);
       mThumbnailButtons.push_back(button);
     }
     if (ensureTaskbar()) applyThumbnailButtons();
   }
+
   void setTaskbarOverlayIcon(std::string_view path, std::string_view description) override {
     if (mHwnd == nullptr || !ensureTaskbar()) return;
     HICON icon = nullptr;
@@ -1369,11 +1429,11 @@ public:
         LR_LOADFROMFILE | LR_DEFAULTSIZE));
       if (icon == nullptr) return;
     }
-    if (mOverlayIcon != nullptr) DestroyIcon(mOverlayIcon);
-    mOverlayIcon = icon;
+    mOverlayIcon.reset(icon);
     const std::wstring tip = utf8ToUtf16(std::string(description));
-    mTaskbar->SetOverlayIcon(mHwnd, mOverlayIcon, tip.empty() ? nullptr : tip.c_str());
+    mTaskbar->SetOverlayIcon(mHwnd, mOverlayIcon.get(), tip.empty() ? nullptr : tip.c_str());
   }
+
   void setTaskbarProgress(Window::TaskbarProgressState state, float value) override {
     mTaskbarState = state;
     mTaskbarValue = std::clamp(value, 0.0f, 1.0f);
@@ -1390,6 +1450,7 @@ public:
     info.dwTimeout = 0;
     FlashWindowEx(&info);
   }
+
   void setAlwaysOnTop(bool onTop) override {
     if (mHwnd == nullptr) return;
     SetWindowPos(mHwnd, onTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
@@ -1464,19 +1525,21 @@ public:
     if (mSurface == nullptr) return {};
     const graphics::gpu::FrameStages stages = mSurface->lastFrameStages();
     return FrameRenderTiming{ stages.record, stages.execute, mSurface->lastFrameGpuMilliseconds(),
-      stages.total, mSurface->residentBytes() };
+                              stages.total, mSurface->residentBytes() };
   }
 
   /** True when the granted swapchain presents PQ numbers rather than sRGB. */
   [[nodiscard]] bool outputIsHdr() const override {
     return mSurface != nullptr &&
-      mSurface->displayColorSpace() == backend::SwapchainColorSpace::Hdr10Pq;
+           mSurface->displayColorSpace() == backend::SwapchainColorSpace::Hdr10Pq;
   }
 
   [[nodiscard]] bool textServicesActive() const override { return mTsf != nullptr; }
+
   std::unique_ptr<platform::WindowExtension> createExtension(Window& window) override {
     return std::make_unique<win32::Win32WindowExtension>(window);
   }
+
   bool setCaptureExclusion(const bool enabled) override {
     if (mHwnd == nullptr) return false;
     DWORD affinity = enabled ? 0x00000011u /* WDA_EXCLUDEFROMCAPTURE */ : WDA_NONE;
@@ -1493,6 +1556,7 @@ public:
     if (GetWindowDisplayAffinity(mHwnd, &affinity) == FALSE) return false;
     return affinity != WDA_NONE;
   }
+
   void announceAccessibility(const std::string_view message) override {
     if (mHwnd == nullptr || mAccessibilityProvider == nullptr || message.empty()) return;
     if (UiaClientsAreListening() == FALSE) return;
@@ -1509,9 +1573,11 @@ public:
     if (display != nullptr) SysFreeString(display);
     provider->Release();
   }
+
   void setPowerEventHandler(Window::PowerEventHandler handler) override {
     mPowerEventHandler = std::move(handler);
   }
+
   void onFocusChanged(Layer* focused) override {
     if (mTsf != nullptr) {
       const bool text = dynamic_cast<TextInput*>(focused) != nullptr;
@@ -1520,6 +1586,7 @@ public:
     }
     WindowPlatform::onFocusChanged(focused);
   }
+
   void updateImeCursorRect(const Rect& rect) override {
     if (mHwnd == nullptr || rect.getWidth() <= 0.0f || rect.getHeight() <= 0.0f) {
       return;
@@ -1545,14 +1612,14 @@ private:
   bool createSurface() {
     graphics::gpu::WindowSurface::Configuration configuration;
     configuration.jobSystem = mOptions.jobSystem;
-  configuration.hdrOutput = mOptions.hdrOutput;
+    configuration.hdrOutput = mOptions.hdrOutput;
     configuration.nativeWindow = mHwnd;
     // The WGL backend needs the window's device context as well as its HWND. Without it the
     // OpenGL platform reports InvalidArgument and a Vulkan-less build cannot create a native window.
-    if (mHdc == nullptr) {
-      mHdc = GetDC(mHwnd);
+    if (!mHdc) {
+      mHdc.reset(GetDC(mHwnd));
     }
-    configuration.nativeDisplay = mHdc;
+    configuration.nativeDisplay = mHdc.get();
     configuration.width = static_cast<uint32_t>(mWidth);
     configuration.height = static_cast<uint32_t>(mHeight);
     configuration.sampleCount = 1;
@@ -1560,13 +1627,13 @@ private:
     configuration.preferred = toBackend(mOptions.rendererApi);
     configuration.enableValidation = mOptions.enableValidation;
     mSurface = mSharedDevice != nullptr
-      ? graphics::gpu::WindowSurface::makeOn(mSharedDevice, configuration)
-      : graphics::gpu::WindowSurface::make(configuration);
+                 ? graphics::gpu::WindowSurface::makeOn(mSharedDevice, configuration)
+                 : graphics::gpu::WindowSurface::make(configuration);
     return mSurface != nullptr;
   }
 
   void setAccessibilityTreeProvider(std::function<AccessibilityNode()> provider,
-      AccessibilityActionInvoker invoker) override {
+    AccessibilityActionInvoker invoker) override {
     mAccessibilityProvider = std::move(provider);
     mAccessibilityInvoker = std::move(invoker);
   }
@@ -1577,8 +1644,11 @@ private:
     AccessibilityNode snapshot = mAccessibilityProvider();
     std::string path;
     const auto findFocused = [&path](const auto& self, const AccessibilityNode& node) -> void {
-      if (node.focused) { path = node.path; return; }
-      for (const AccessibilityNode& child : node.children) self(self, child);
+      if (node.focused) {
+        path = node.path;
+        return;
+      }
+      for (const AccessibilityNode& child: node.children) self(self, child);
     };
     findFocused(findFocused, snapshot);
     if (path.empty()) return;
@@ -1602,7 +1672,8 @@ private:
         createUiaElementProvider(mHwnd, std::move(snapshot), std::string(path)));
       if (element == nullptr) return;
       const StructureChangeType change = event == AccessibilityEvent::ChildrenAdded
-        ? StructureChangeType_ChildAdded : StructureChangeType_ChildRemoved;
+                                           ? StructureChangeType_ChildAdded
+                                           : StructureChangeType_ChildRemoved;
       UiaRaiseStructureChangedEvent(element, change, nullptr, 0);
       element->Release();
       if (std::getenv("CORAL_UI_UIA_LOG")) {
@@ -1614,8 +1685,11 @@ private:
     AccessibilityNode snapshot = mAccessibilityProvider();
     const AccessibilityNode* node = nullptr;
     const auto findNode = [&node, &path](const auto& self, const AccessibilityNode& current) -> void {
-      if (current.path == path) { node = &current; return; }
-      for (const AccessibilityNode& child : current.children) {
+      if (current.path == path) {
+        node = &current;
+        return;
+      }
+      for (const AccessibilityNode& child: current.children) {
         if (node == nullptr) self(self, child);
       }
     };
@@ -1704,8 +1778,9 @@ private:
         const char* uiaSetting = std::getenv("CORAL_UI_UIA");
         const bool uiaEnabled = uiaSetting == nullptr || std::string(uiaSetting) != "0";
         const bool uiaLog = std::getenv("CORAL_UI_UIA_LOG") != nullptr;
-        if (uiaLog) std::fprintf(stderr, "[uia] WM_GETOBJECT lParam=%ld provider=%d\n",
-          static_cast<long>(lParam), platform->mAccessibilityProvider ? 1 : 0);
+        if (uiaLog)
+          std::fprintf(stderr, "[uia] WM_GETOBJECT lParam=%ld provider=%d\n",
+            static_cast<long>(lParam), platform->mAccessibilityProvider ? 1 : 0);
         if (uiaEnabled && static_cast<LONG>(lParam) == UiaRootObjectId && platform->mAccessibilityProvider) {
           auto* provider = static_cast<IRawElementProviderSimple*>(
             createUiaRootProvider(hwnd, platform->mAccessibilityProvider(),
@@ -1713,8 +1788,9 @@ private:
           if (provider != nullptr) {
             const LRESULT result = UiaReturnRawElementProvider(hwnd, wParam, lParam, provider);
             provider->Release();
-            if (uiaLog) std::fprintf(stderr, "[uia] provider=%p result=%lld\n", static_cast<void*>(provider),
-              static_cast<long long>(result));
+            if (uiaLog)
+              std::fprintf(stderr, "[uia] provider=%p result=%lld\n", static_cast<void*>(provider),
+                static_cast<long long>(result));
             return result;
           }
         }
@@ -1760,7 +1836,8 @@ private:
         return 0;
       case WM_DISPLAYCHANGE:
         if (platform->mPowerEventHandler) platform->mPowerEventHandler(Window::PowerEvent::DisplayChange);
-        break;      case WM_QUERYENDSESSION:
+        break;
+      case WM_QUERYENDSESSION:
         return detail::dispatchShouldTerminate() ? TRUE : FALSE;
       case WM_CLOSE:
         host.requestClose();
@@ -1778,22 +1855,22 @@ private:
         return 0;
       }
       case WM_SYSCOLORCHANGE:
-    case WM_THEMECHANGED:
-    case WM_SETTINGCHANGE: {
-      // High contrast, the app theme and the animation policy are all system settings: report the
-      // event and let the window re-read `systemAppearance()` and apply it. Re-reading is cheap and
-      // idempotent, so the many unrelated `WM_SETTINGCHANGE` broadcasts need no filtering by name.
-      platform->applyDwmAppearance();
-      host.systemAppearanceChanged();
-      detail::notifySystemLocaleChanged();
-      host.requestFrame();
-      return 0;
-    }
-    case WM_INPUTLANGCHANGE: {
-      detail::notifyInputSourceChanged();
-      break;
-    }
-    case WM_DPICHANGED: {
+      case WM_THEMECHANGED:
+      case WM_SETTINGCHANGE: {
+        // High contrast, the app theme and the animation policy are all system settings: report the
+        // event and let the window re-read `systemAppearance()` and apply it. Re-reading is cheap and
+        // idempotent, so the many unrelated `WM_SETTINGCHANGE` broadcasts need no filtering by name.
+        platform->applyDwmAppearance();
+        host.systemAppearanceChanged();
+        detail::notifySystemLocaleChanged();
+        host.requestFrame();
+        return 0;
+      }
+      case WM_INPUTLANGCHANGE: {
+        detail::notifyInputSourceChanged();
+        break;
+      }
+      case WM_DPICHANGED: {
         const UINT dpi = HIWORD(wParam);
         platform->mDpiScale = dpi > 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
         // Native child frames are cached in device pixels; force the next sync to reposition them at
@@ -1913,8 +1990,9 @@ private:
         ScreenToClient(hwnd, &point);
         PointerEvent event;
         event.position = { static_cast<float>(point.x), static_cast<float>(point.y) };
-        event.kind = pointerType == PT_TOUCH ? PointerKind::Touch
-          : (pointerType == PT_PEN ? PointerKind::Pen : PointerKind::Mouse);
+        event.kind = pointerType == PT_TOUCH
+                       ? PointerKind::Touch
+                       : (pointerType == PT_PEN ? PointerKind::Pen : PointerKind::Mouse);
         event.pointerId = pointerId;
         // Pressure lives on the pen/touch structs, not on the shared pointer info; a mouse has none.
         // A touch contact that reports no pressure is a full contact, while an idle pen reports 0 and
@@ -1923,13 +2001,13 @@ private:
         if (pointerType == PT_PEN) {
           POINTER_PEN_INFO pen{};
           event.pressure = ::GetPointerPenInfo(pointerId, &pen) != FALSE
-            ? std::min(1.0f, static_cast<float>(pen.pressure) / 1024.0f)
-            : 0.0f;
+                             ? std::min(1.0f, static_cast<float>(pen.pressure) / 1024.0f)
+                             : 0.0f;
         } else if (pointerType == PT_TOUCH) {
           POINTER_TOUCH_INFO touch{};
           event.pressure = ::GetPointerTouchInfo(pointerId, &touch) != FALSE && touch.pressure > 0
-            ? std::min(1.0f, static_cast<float>(touch.pressure) / 1024.0f)
-            : 1.0f;
+                             ? std::min(1.0f, static_cast<float>(touch.pressure) / 1024.0f)
+                             : 1.0f;
         }
         if (message == WM_POINTERDOWN) event.button = PointerButton::Primary;
         host.dispatchPointer(event, message == WM_POINTERDOWN ? 1 : (message == WM_POINTERUP ? 2 : 0));
@@ -1985,25 +2063,39 @@ private:
         POINT client{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(platform->mHwnd, &client);
         const WindowHit hit = platform->mHost != nullptr
-          ? platform->mHost->dispatchHitTest(
-              Point{ static_cast<float>(client.x), static_cast<float>(client.y) })
-          : WindowHit::Client;
+                                ? platform->mHost->dispatchHitTest(
+                                  Point{ static_cast<float>(client.x), static_cast<float>(client.y) })
+                                : WindowHit::Client;
         switch (hit) {
-          case WindowHit::None: return HTNOWHERE;
-          case WindowHit::Caption: return HTCAPTION;
-          case WindowHit::Minimize: return HTMINBUTTON;
-          case WindowHit::Maximize: return HTMAXBUTTON;
-          case WindowHit::Close: return HTCLOSE;
-          case WindowHit::ResizeLeft: return HTLEFT;
-          case WindowHit::ResizeRight: return HTRIGHT;
-          case WindowHit::ResizeTop: return HTTOP;
-          case WindowHit::ResizeBottom: return HTBOTTOM;
-          case WindowHit::ResizeTopLeft: return HTTOPLEFT;
-          case WindowHit::ResizeTopRight: return HTTOPRIGHT;
-          case WindowHit::ResizeBottomLeft: return HTBOTTOMLEFT;
-          case WindowHit::ResizeBottomRight: return HTBOTTOMRIGHT;
+          case WindowHit::None:
+            return HTNOWHERE;
+          case WindowHit::Caption:
+            return HTCAPTION;
+          case WindowHit::Minimize:
+            return HTMINBUTTON;
+          case WindowHit::Maximize:
+            return HTMAXBUTTON;
+          case WindowHit::Close:
+            return HTCLOSE;
+          case WindowHit::ResizeLeft:
+            return HTLEFT;
+          case WindowHit::ResizeRight:
+            return HTRIGHT;
+          case WindowHit::ResizeTop:
+            return HTTOP;
+          case WindowHit::ResizeBottom:
+            return HTBOTTOM;
+          case WindowHit::ResizeTopLeft:
+            return HTTOPLEFT;
+          case WindowHit::ResizeTopRight:
+            return HTTOPRIGHT;
+          case WindowHit::ResizeBottomLeft:
+            return HTBOTTOMLEFT;
+          case WindowHit::ResizeBottomRight:
+            return HTBOTTOMRIGHT;
           case WindowHit::Client:
-          default: return HTCLIENT;
+          default:
+            return HTCLIENT;
         }
       }
       case WM_NCLBUTTONDOWN:
@@ -2081,8 +2173,9 @@ private:
                            static_cast<float>(GET_Y_LPARAM(lParam)) };
         event.button = message == WM_LBUTTONDOWN
                          ? PointerButton::Primary
-                         : (message == WM_MBUTTONDOWN ? PointerButton::Middle
-                                                      : PointerButton::Secondary);
+                         : (message == WM_MBUTTONDOWN
+                              ? PointerButton::Middle
+                              : PointerButton::Secondary);
         event.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         SetCapture(hwnd);
         host.dispatchPointer(event, 1);
@@ -2096,8 +2189,9 @@ private:
                            static_cast<float>(GET_Y_LPARAM(lParam)) };
         event.button = message == WM_LBUTTONUP
                          ? PointerButton::Primary
-                         : (message == WM_MBUTTONUP ? PointerButton::Middle
-                                                    : PointerButton::Secondary);
+                         : (message == WM_MBUTTONUP
+                              ? PointerButton::Middle
+                              : PointerButton::Secondary);
         host.dispatchPointer(event, 2);
         ReleaseCapture();
         return 0;
@@ -2126,7 +2220,7 @@ private:
   Window::Options mOptions;
   backend::Device* mSharedDevice = nullptr;
   HWND mHwnd = nullptr;
-  HDC mHdc = nullptr;
+  UniqueWindowDc mHdc;
   bool mShown = false;
   bool mComInitialized = false;
   bool mOwnsComApartment = false;
@@ -2151,14 +2245,14 @@ private:
   int mMinHeight = 0;
   bool mFullscreen = false;
   bool mLayered = false;
-  HICON mIcon = nullptr;
-  HICON mOverlayIcon = nullptr;
-  std::vector<HICON> mThumbnailIcons;
+  UniqueIcon mIcon;
+  UniqueIcon mOverlayIcon;
+  std::vector<UniqueIcon> mThumbnailIcons;
   std::vector<Window::TaskbarThumbnailButton> mThumbnailButtons;
   std::function<void(uint32_t)> mThumbnailHandler;
   bool mThumbnailAdded = false;
-  HMENU mMenuBar = nullptr;
-  HACCEL mMenuAccelerators = nullptr;
+  UniqueMenu mMenuBar;
+  UniqueAccelerator mMenuAccelerators;
   Window::Backdrop mBackdrop = Window::Backdrop::None;
   std::unordered_map<UINT, std::string> mMenuBarIds;
   std::function<void(std::string_view)> mMenuBarHandler;
@@ -2171,25 +2265,23 @@ private:
   LONG_PTR mRestoreStyle = 0;
   RECT mRestoreRect{};
   float mDpiScale = 1.0f;
+
   struct NativeViewState {
     RECT bounds{};
     bool visible = false;
     UINT epoch = 0;
   };
+
   std::unordered_map<HWND, NativeViewState> mNativeViews;
   UINT mNativeViewEpoch = 1;
   std::string mDiagnostics;
 };
 
-std::unique_ptr<WindowPlatform> createWin32Platform(const Window::Options& options,
-  backend::Device* sharedDevice, std::string* diagnostics) {
+std::unique_ptr<WindowPlatform>
+createWin32Platform(const Window::Options& options, backend::Device* sharedDevice, std::string* diagnostics) {
   auto platform = std::make_unique<Win32Platform>(options, sharedDevice);
   if (!platform->initialize(diagnostics)) return nullptr;
   return platform;
 }
 
 } // namespace coral::ui::detail
-
-
-
-

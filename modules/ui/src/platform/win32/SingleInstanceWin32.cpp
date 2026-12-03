@@ -21,6 +21,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "Win32Handles.h"
 
 #include <algorithm>
 #include <cstring>
@@ -48,33 +49,7 @@ struct ActivationHeader {
 };
 
 /** Owns a kernel handle; the destructor closes it exactly once. */
-class UniqueHandle final {
- public:
-  explicit UniqueHandle(HANDLE value = nullptr) : mValue(value) {}
-  ~UniqueHandle() {
-    if (mValue != nullptr) CloseHandle(mValue);
-  }
-  UniqueHandle(const UniqueHandle&) = delete;
-  UniqueHandle& operator=(const UniqueHandle&) = delete;
-  UniqueHandle(UniqueHandle&& other) noexcept : mValue(other.release()) {}
-  UniqueHandle& operator=(UniqueHandle&& other) noexcept {
-    if (this != &other) {
-      if (mValue != nullptr) CloseHandle(mValue);
-      mValue = other.release();
-    }
-    return *this;
-  }
-
-  [[nodiscard]] HANDLE get() const noexcept { return mValue; }
-  [[nodiscard]] HANDLE release() noexcept {
-    const HANDLE value = mValue;
-    mValue = nullptr;
-    return value;
-  }
-
- private:
-  HANDLE mValue = nullptr;
-};
+using UniqueHandle = win32detail::UniqueKernelHandle;
 
 std::wstring utf16(const std::string_view text) {
   if (text.empty()) return {};

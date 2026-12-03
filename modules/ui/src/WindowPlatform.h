@@ -332,6 +332,19 @@ class WindowPlatform {
   virtual bool resize(uint32_t width, uint32_t height) = 0;
   virtual bool recreate() = 0;
 
+  /**
+   * True once when the last present failed only because the swapchain went stale.
+   *
+   * A compositor can reconfigure a surface between the acquire and the swap (a Wayland window that
+   * maps while its configure is still in flight does exactly this), and the backend then rejects the
+   * present with `OutOfDate`. That is not a reason to end the run: the platform rebuilds the
+   * swapchain here and the window renders the frame again. A hard failure (device lost, no surface)
+   * answers false and takes the normal error path.
+   */
+  virtual bool takeStaleFrameRetry() {
+    return false;
+  }
+
   /** Runtime window appearance; platforms without a native title bar keep the state in `Window`. */
   virtual void setTitle(std::string_view title) { (void)title; }
   virtual bool isActive() const { return false; }
