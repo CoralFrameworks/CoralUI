@@ -15,10 +15,10 @@
 # targets' `INTERFACE_LINK_LIBRARIES`, which is why the static archives link to completion in an
 # installed tree.
 #
-# Consumers use: find_package(CoralUI REQUIRED) + target_link_libraries(app PRIVATE Coral::ui)
+# Consumers use: find_package(CoralUI REQUIRED) + target_link_libraries(app PRIVATE Coral::coral-ui)
 
 # The observer is header-only and exported on its own as CoralCore; include it before the UI targets
-# because `Coral::ui` links `Coral::observer`.
+# because `Coral::coral-ui` links `Coral::observer`.
 include("${CMAKE_CURRENT_LIST_DIR}/../CoralCore/CoralCoreTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/CoralUITargets.cmake")
 
@@ -103,7 +103,7 @@ _coral_ui_optional(libwebp libwebp.lib)
 
 # `graphics` was built against these archives; the export cannot name the build-tree targets, so the
 # link interface is completed here.
-set(_coral_ui_graphics_deps "Coral::backend;Coral::geometry;Coral::utils")
+set(_coral_ui_graphics_deps "Coral::coral-core")
 foreach (_dep minilog harfbuzz jpeg-static freetype png zlib libwebp SPIRV-Cross shaderc shaderc_util glslang SPIRV SPIRV-Tools-opt SPIRV-Tools)
   if (TARGET Coral::${_dep})
     list(APPEND _coral_ui_graphics_deps "Coral::${_dep}")
@@ -122,8 +122,8 @@ if (TARGET Coral::utils)
   set_property(TARGET Coral::utils APPEND PROPERTY INTERFACE_LINK_LIBRARIES
     "${_coral_ui_platform_libs}")
 endif ()
-if (TARGET Coral::ui)
-  set_property(TARGET Coral::ui APPEND PROPERTY INTERFACE_LINK_LIBRARIES
+if (TARGET Coral::coral-ui)
+  set_property(TARGET Coral::coral-ui APPEND PROPERTY INTERFACE_LINK_LIBRARIES
     "${_coral_ui_platform_libs}")
 endif ()
 

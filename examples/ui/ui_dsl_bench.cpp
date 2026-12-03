@@ -24,10 +24,10 @@
  *   ui_dsl_bench [--iterations N] [--rows N]
  */
 
-#include <ui/DSL.h>
-#include <ui/ElementHost.h>
-#include <ui/Theme.h>
-#include <ui/Window.h>
+#include <coral/ui/DSL.h>
+#include <coral/ui/ElementHost.h>
+#include <coral/ui/Theme.h>
+#include <coral/ui/Window.h>
 
 #include <algorithm>
 #include <chrono>

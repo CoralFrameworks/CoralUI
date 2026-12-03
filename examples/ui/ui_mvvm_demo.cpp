@@ -27,20 +27,20 @@
  *   ui_mvvm_demo [--out FILE] [--frames N]
  */
 
-#include <ui/Application.h>
-#include <ui/Button.h>
-#include <ui/Element.h>
-#include <ui/Reconciler.h>
-#include <ui/Window.h>
-#include <ui/mvvm/DataContext.h>
+#include <coral/ui/Application.h>
+#include <coral/ui/Button.h>
+#include <coral/ui/Element.h>
+#include <coral/ui/Reconciler.h>
+#include <coral/ui/Window.h>
+#include <coral/ui/mvvm/DataContext.h>
 
-#include <mvvm/Command.h>
+#include <coral/mvvm/Command.h>
 
-#include <graphics/Bitmap.h>
-#include <graphics/Data.h>
-#include <graphics/Font.h>
-#include <graphics/Image.h>
-#include <graphics/Typeface.h>
+#include <coral/graphics/Bitmap.h>
+#include <coral/graphics/Data.h>
+#include <coral/graphics/Font.h>
+#include <coral/graphics/Image.h>
+#include <coral/graphics/Typeface.h>
 
 #include <algorithm>
 #include <cstdint>

@@ -32,28 +32,28 @@
  *                          [--theme dark|light] [--width W] [--height H] [--self-check] [--dump-tree]
  */
 
-#include <ui/Badge.h>
-#include <ui/Card.h>
-#include <ui/Chip.h>
-#include <ui/Element.h>
-#include <ui/ElementHost.h>
-#include <ui/ElementRegistry.h>
-#include <ui/ElementSpec.h>
-#include <ui/OverlayHost.h>
-#include <ui/Toast.h>
-#include <ui/RecyclingListView.h>
-#include <ui/State.h>
-#include <ui/TextLayer.h>
-#include <ui/Theme.h>
-#include <ui/Window.h>
+#include <coral/ui/Badge.h>
+#include <coral/ui/Card.h>
+#include <coral/ui/Chip.h>
+#include <coral/ui/Element.h>
+#include <coral/ui/ElementHost.h>
+#include <coral/ui/ElementRegistry.h>
+#include <coral/ui/ElementSpec.h>
+#include <coral/ui/OverlayHost.h>
+#include <coral/ui/Toast.h>
+#include <coral/ui/RecyclingListView.h>
+#include <coral/ui/State.h>
+#include <coral/ui/TextLayer.h>
+#include <coral/ui/Theme.h>
+#include <coral/ui/Window.h>
 
-#include <core/observer/Observation.h>
+#include <coral/core/observer/Observation.h>
 
-#include <graphics/Bitmap.h>
-#include <graphics/Data.h>
-#include <graphics/Font.h>
-#include <graphics/Image.h>
-#include <graphics/Typeface.h>
+#include <coral/graphics/Bitmap.h>
+#include <coral/graphics/Data.h>
+#include <coral/graphics/Font.h>
+#include <coral/graphics/Image.h>
+#include <coral/graphics/Typeface.h>
 
 #include <algorithm>
 #include <cmath>
