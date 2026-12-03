@@ -923,6 +923,9 @@ coral_ui_install(${TARGET} EXPORT CoralUITargets)
 
 # vendored archives that CoralUI's static libraries need at final link time but whose own third-party
 # install options are disabled in this build; install the built file directly.
+# The vendored archives below complete the SDK link interface (`find_package(CoralUI)`); a
+# plain application install does not need them.
+if (CORAL_INSTALL_CMAKE_PACKAGE)
 if (TARGET png)
   # png is static in this build, so its archive is the only artifact: `$<TARGET_FILE>` and
   # `$<TARGET_LINKER_FILE>` are the same file, and installing both put a second copy in `bin`.
@@ -945,10 +948,7 @@ foreach (_target shaderc_util glslang SPIRV SPIRV-Tools SPIRV-Tools-opt)
     install(FILES $<TARGET_FILE:${_target}> DESTINATION lib)
   endif ()
 endforeach ()
-
-# The portable headers and the platform-capability interfaces under include/coral/ui/platform are the
-# public SDK surface. The old per-platform include/coral/ui/macos and include/coral/ui/win32 trees were removed
-# with the Native* control wrappers, so there is nothing extra to install for a platform.
+endif ()
 install(DIRECTORY ${PUBLIC_HDR_DIR}/coral/ui DESTINATION include/coral)
 
 # Translation catalogues belong to the SDK, not to the demo: `loadCatalogDirectory()` takes a
