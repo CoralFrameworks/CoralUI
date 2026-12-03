@@ -74,6 +74,10 @@ Size ToggleButton::measure(const Size& available) {
   return measuredSize();
 }
 
+Size ToggleButton::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void ToggleButton::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   graphics::Paint fill;

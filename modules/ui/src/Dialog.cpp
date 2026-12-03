@@ -159,7 +159,7 @@ void Dialog::layout() {
   float right = panel.getRight() - mPanelPadding;
   const float buttonTop = panel.getBottom() - mPanelPadding - 32.0f;
   for (auto button = mButtons.rbegin(); button != mButtons.rend(); ++button) {
-    const Size size = (*button)->measure({});
+    const Size size = (*button)->layoutSize();
     const float buttonWidth = std::max(size.width, 80.0f);
     (*button)->setBounds(Rect::MakeXYWH(right - buttonWidth, buttonTop, buttonWidth, 32.0f));
     right -= buttonWidth + kButtonGap;

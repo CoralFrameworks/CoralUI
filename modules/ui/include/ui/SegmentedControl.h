@@ -62,6 +62,8 @@ class SegmentedControl final : public Layer {
   }
 
   Size measure(const Size& available) override;
+  /** The content is one fixed-size line: the control keeps its measured size instead of squeezing it. */
+  [[nodiscard]] Size minimumSize() const override;
   void layout() override;
   void drawSelf(RenderContext& context) override;
   bool onPointerDown(const PointerEvent& event) override;

@@ -47,7 +47,12 @@ void WindowManager::remove(Window* window) {
   const auto position = std::find_if(mWindows.begin(), mWindows.end(),
     [window](const auto& entry) { return sameWindow(entry.get(), window); });
   if (position == mWindows.end()) return;
-  if (mActive == (*position).get()) mActive = nullptr;
+  Window* removed = (*position).get();
+  if (mActive == removed) mActive = nullptr;
+  // A drag is tracked by raw pointer for its duration; a window removed mid-drag must not stay
+  // either end of it.
+  if (mDragSource == removed) mDragSource = nullptr;
+  if (mDragTarget == removed) mDragTarget = nullptr;
   mWindows.erase(position);
   if (mActive == nullptr && !mWindows.empty()) mActive = mWindows.front().get();
 }

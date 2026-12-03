@@ -55,6 +55,11 @@ class Button final : public Layer {
   }
 
   Size measure(const Size& available) override;
+  /**
+   * The label is one line and never reflows, so the button refuses to be squeezed below it: a row
+   * that cannot fit the button lets it overflow instead of drawing the label outside the frame.
+   */
+  [[nodiscard]] Size minimumSize() const override;
   void drawSelf(RenderContext& context) override;
   bool onPointerDown(const PointerEvent& event) override;
   bool onPointerUp(const PointerEvent& event) override;

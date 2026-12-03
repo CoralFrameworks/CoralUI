@@ -16,6 +16,8 @@
 
 #include <ui/DSL.h>
 
+#include <utility>
+
 namespace coral::ui::dsl {
 namespace {
 
@@ -32,6 +34,12 @@ ThemeScope::ThemeScope(const Theme& theme) : mPrevious(gTheme) {
   gTheme = &theme;
 }
 
+ThemeScope::ThemeScope(Theme&& theme) : mPrevious(gTheme) {
+  // A temporary argument dies at the end of the statement that created the scope; own it.
+  mOwned = std::move(theme);
+  gTheme = &*mOwned;
+}
+
 ThemeScope::ThemeScope(const Theme& theme, const Density density) : mPrevious(gTheme) {
   if (density == Density::Compact) {
     mOwned = theme;
@@ -45,6 +53,19 @@ ThemeScope::ThemeScope(const Theme& theme, const Density density) : mPrevious(gT
     return;
   }
   gTheme = &theme;
+}
+
+ThemeScope::ThemeScope(Theme&& theme, const Density density) : mPrevious(gTheme) {
+  mOwned = std::move(theme);
+  if (density == Density::Compact) {
+    mOwned->spacing.xxs *= 0.75f;
+    mOwned->spacing.xs *= 0.75f;
+    mOwned->spacing.sm *= 0.75f;
+    mOwned->spacing.md *= 0.75f;
+    mOwned->spacing.lg *= 0.75f;
+    mOwned->spacing.xl *= 0.75f;
+  }
+  gTheme = &*mOwned;
 }
 
 ThemeScope::~ThemeScope() {

@@ -73,7 +73,7 @@ Size SectionHeader::measure(const Size& available) {
 
 void SectionHeader::layout() {
   if (mAction != nullptr) {
-    const Size size = mAction->measure({});
+    const Size size = mAction->layoutSize();
     mAction->setBounds(Rect::MakeXYWH(bounds().getRight() - size.width, bounds().getTop(),
       size.width, size.height));
     mAction->layout();

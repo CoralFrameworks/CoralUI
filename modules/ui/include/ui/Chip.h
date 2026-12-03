@@ -75,6 +75,8 @@ class Chip final : public Layer {
   }
 
   Size measure(const Size& available) override;
+  /** The content is one fixed-size line: the control keeps its measured size instead of squeezing it. */
+  [[nodiscard]] Size minimumSize() const override;
   void drawSelf(RenderContext& context) override;
   bool onPointerDown(const PointerEvent& event) override;
   bool onKeyDown(const KeyEvent& event) override;

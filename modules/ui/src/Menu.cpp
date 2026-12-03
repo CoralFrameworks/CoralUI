@@ -47,6 +47,12 @@ Menu::~Menu() {
   if (mCommands != nullptr && mCommandsToken != 0) {
     mCommands->removeChangedHandler(mCommandsToken);
   }
+  // A submenu can outlive the menu that owns it: `addSubmenu` takes a shared_ptr the caller may keep.
+  // `hideAll()` walks `mOwner`, so clear the back-pointer instead of leaving it aimed at a destroyed
+  // menu. Same rule as `Layer::~Layer` detaching its children.
+  for (Item& item: mItems) {
+    if (item.submenu != nullptr && item.submenu->mOwner == this) item.submenu->mOwner = nullptr;
+  }
 }
 
 void Menu::addItem(std::string label, std::function<void()> action, const bool enabled) {
@@ -304,11 +310,15 @@ void Menu::showAt(const Rect& anchor) {
     return;
   }
   const Size size = measure({});
+  // A dropdown belongs to the control that opened it: it is at least as wide as its anchor, and
+  // wider when its own items need the room. A point anchor (`showAt(const Point&)`, and every
+  // submenu) carries no width, so it keeps the content width.
+  const float panelWidth = std::max(size.width, anchor.getWidth());
   Rect parentBounds = anchor;
   if (parent() != nullptr) parentBounds = parent()->bounds();
   PlacementRequest request;
   request.anchor = anchor;
-  request.size = size;
+  request.size = Size{ panelWidth, size.height };
   request.available = parent() != nullptr ? parentBounds : Rect{};
   request.preferred = Placement::BelowStart;
   request.gap = 2.0f;

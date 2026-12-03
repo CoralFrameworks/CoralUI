@@ -100,10 +100,35 @@ void ComboBox::setSelectedIndex(const int index) {
 }
 
 Size ComboBox::measure(const Size& available) {
-  (void)available;
-  const float inputHeight = mInput != nullptr ? mInput->measure({}).height : 32.0f;
-  setMeasuredSize({ 180.0f, inputHeight + 4.0f });
+  // Content-sized, like every other field: the widest option (or what was typed) plus the padding and
+  // the arrow. `mMinimumWidth` is only the default floor -- a fixed 180 clipped any longer label,
+  // and a combo whose page stretches it never noticed.
+  const Size inputSize = mInput != nullptr ? mInput->measure(available) : Size{};
+  const float inputHeight = inputSize.height > 0.0f ? inputSize.height : 32.0f;
+  float contentWidth = 0.0f;
+  if (mFont != nullptr) {
+    for (const std::string& option: mOptions) {
+      contentWidth = std::max(contentWidth, mFont->measureWidth(option));
+    }
+    if (mInput != nullptr && !mInput->text().empty()) {
+      contentWidth = std::max(contentWidth, mFont->measureWidth(mInput->text()));
+    }
+  }
+  const float width = std::max(mMinimumWidth, contentWidth + mPadding * 2.0f + kArrowWidth);
+  setMeasuredSize({ width, inputHeight + 4.0f });
   return measuredSize();
+}
+
+Size ComboBox::minimumSize() const {
+  // One line of fixed content, so the field keeps the width it measured.
+  return fixedContentMinimum();
+}
+
+void ComboBox::setMinimumWidth(const float width) {
+  const float next = std::max(0.0f, width);
+  if (mMinimumWidth == next) return;
+  mMinimumWidth = next;
+  setNeedsLayout();
 }
 
 void ComboBox::layout() {

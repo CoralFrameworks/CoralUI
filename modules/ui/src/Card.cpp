@@ -114,7 +114,7 @@ void Card::layout() {
     mContent->layout();
   }
   if (mHeaderAction != nullptr) {
-    const Size actionSize = mHeaderAction->measure({});
+    const Size actionSize = mHeaderAction->layoutSize();
     mHeaderAction->setBounds(Rect::MakeXYWH(
       bounds().getRight() - mPadding - actionSize.width,
       bounds().getTop() + mPadding + (mHeaderHeight - actionSize.height) * 0.5f,

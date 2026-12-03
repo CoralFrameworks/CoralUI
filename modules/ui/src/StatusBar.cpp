@@ -98,6 +98,14 @@ void StatusBar::setHeight(const float height) {
 }
 
 Size StatusBar::measure(const Size& available) {
+  // The strip's items are measured once, here, with the constraint the bar was given; `layout()`
+  // places the size each one reported instead of measuring again.
+  for (const auto& item: mLeadingItems) {
+    if (item != nullptr) item->measure({ available.width, mHeight });
+  }
+  for (const auto& item: mTrailingItems) {
+    if (item != nullptr) item->measure({ available.width, mHeight });
+  }
   setMeasuredSize({ available.width, mHeight });
   return measuredSize();
 }
@@ -107,7 +115,7 @@ void StatusBar::layout() {
   float left = bounds().getLeft() + mPadding;
   for (const auto& item: mLeadingItems) {
     if (item == nullptr) continue;
-    const Size size = item->measure({});
+    const Size size = item->layoutSize();
     item->setBounds(Rect::MakeXYWH(left,
       bounds().getTop() + (bounds().getHeight() - size.height) * 0.5f,
       size.width, size.height));
@@ -121,7 +129,7 @@ void StatusBar::layout() {
   float right = bounds().getRight() - mPadding;
   for (auto item = mTrailingItems.rbegin(); item != mTrailingItems.rend(); ++item) {
     if (*item == nullptr) continue;
-    const Size size = (*item)->measure({});
+    const Size size = (*item)->layoutSize();
     right -= size.width;
     (*item)->setBounds(Rect::MakeXYWH(right,
       bounds().getTop() + (bounds().getHeight() - size.height) * 0.5f,

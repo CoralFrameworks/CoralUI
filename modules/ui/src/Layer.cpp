@@ -506,6 +506,14 @@ bool Layer::intersectsClip(const float left, const float top, const float right,
 
 Layer::~Layer() {
   releaseRecording();
+  // Detach the direct children before they are destroyed. A child's destructor can still touch the
+  // tree -- a ComboBox hides its open menu, a control releases focus -- and every dirty-flag walk
+  // follows `mParent` upwards. By the time `mChildren` is torn down this layer's other members are
+  // already destroyed, so a child that walked into it would read freed memory (an open dropdown
+  // crashed the gallery on exit for exactly this reason).
+  for (const std::shared_ptr<Layer>& child: mChildren) {
+    if (child != nullptr) child->mParent = nullptr;
+  }
 }
 
 namespace {
@@ -1080,6 +1088,11 @@ void Layer::layout() {
     }
   }
   clearNeedsLayout();
+}
+
+Size Layer::layoutSize() {
+  if (mMeasured.width > 0.0f || mMeasured.height > 0.0f) return mMeasured;
+  return measure(Size{});
 }
 
 void Layer::draw(RenderContext& context) {
@@ -1763,6 +1776,10 @@ float Layer::baselineOffset() const {
 }
 
 Size Layer::intrinsicSize() const {
+  return Size{ -1.0f, -1.0f };
+}
+
+Size Layer::minimumSize() const {
   return Size{ -1.0f, -1.0f };
 }
 

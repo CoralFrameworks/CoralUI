@@ -100,6 +100,10 @@ Size SplitButton::measure(const Size& available) {
   return measuredSize();
 }
 
+Size SplitButton::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void SplitButton::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   graphics::Color background = mBackground;

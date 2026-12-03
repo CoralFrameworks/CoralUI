@@ -90,7 +90,7 @@ void FormField::layout() {
   float y = bounds().getTop();
   y += line + mGap;
   if (mContent != nullptr) {
-    const Size size = mContent->measure({ bounds().getWidth(), 0.0f });
+    const Size size = mContent->layoutSize();
     mContent->setBounds(Rect::MakeXYWH(bounds().getLeft(), y, bounds().getWidth(), size.height));
     mContent->layout();
     y += size.height + mGap;

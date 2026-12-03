@@ -103,7 +103,7 @@ Size EmptyState::measure(const Size& available) {
 
 void EmptyState::layout() {
   if (mAction != nullptr) {
-    const Size size = mAction->measure({});
+    const Size size = mAction->layoutSize();
     mAction->setBounds(Rect::MakeXYWH(
       bounds().getLeft() + (bounds().getWidth() - size.width) * 0.5f,
       bounds().getBottom() - size.height,

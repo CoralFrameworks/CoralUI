@@ -113,6 +113,10 @@ Size Chip::measure(const Size& available) {
   return measuredSize();
 }
 
+Size Chip::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void Chip::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   const float radius = bounds().getHeight() * 0.5f;
