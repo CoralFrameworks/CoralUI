@@ -16,6 +16,8 @@
 
 #include "../../FileDialogPlatform.h"
 
+#include "LinuxHandles.h"
+
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
@@ -51,27 +53,48 @@ bool hasExecutable(const char* name) {
   return false;
 }
 
+/**
+ * A helper process and the read end of its stdout.
+ *
+ * The portal flow starts a `gdbus monitor` and a `gdbus call`, and every failure path had to remember
+ * to close the descriptor and reap the child. The destructor does both: closing the descriptor cannot
+ * leak, and a child that is never reaped cannot become a zombie; `waitFor` clears `pid` once it has
+ * reaped the child, so the destructor never signals a pid the kernel has already reused.
+ */
 struct Process {
   pid_t pid = -1;
   int output = -1;
+  Process() = default;
+  Process(const Process&) = delete;
+  Process& operator=(const Process&) = delete;
+  Process(Process&& other) noexcept : pid(other.pid), output(other.output) {
+    other.pid = -1;
+    other.output = -1;
+  }
+  Process& operator=(Process&&) = delete;
+  ~Process() {
+    if (output >= 0) ::close(output);
+    if (pid > 0) {
+      ::kill(pid, SIGTERM);
+      ::waitpid(pid, nullptr, 0);
+    }
+  }
 };
 
 Process spawn(const std::vector<std::string>& args) {
   Process process;
   int pipeFds[2] = { -1, -1 };
   if (pipe(pipeFds) != 0) return process;
+  linuxdetail::UniqueFileDescriptor input(pipeFds[0]);
+  linuxdetail::UniqueFileDescriptor output(pipeFds[1]);
   const pid_t child = fork();
-  if (child < 0) {
-    close(pipeFds[0]);
-    close(pipeFds[1]);
-    return process;
-  }
+  if (child < 0) return process;
   if (child == 0) {
-    dup2(pipeFds[1], STDOUT_FILENO);
-    const int null = open("/dev/null", O_WRONLY);
-    if (null >= 0) dup2(null, STDERR_FILENO);
-    close(pipeFds[0]);
-    close(pipeFds[1]);
+    dup2(output.get(), STDOUT_FILENO);
+    linuxdetail::UniqueFileDescriptor null(open("/dev/null", O_WRONLY));
+    if (null) dup2(null.get(), STDERR_FILENO);
+    output.reset();
+    input.reset();
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
     for (const std::string& arg: args) {
@@ -81,9 +104,9 @@ Process spawn(const std::vector<std::string>& args) {
     execvp(argv[0], argv.data());
     _exit(127);
   }
-  close(pipeFds[1]);
+  output.reset();
   process.pid = child;
-  process.output = pipeFds[0];
+  process.output = input.release();
   return process;
 }
 
@@ -105,17 +128,26 @@ std::string readAll(const int fd, const int timeoutMs = 10000) {
   return result;
 }
 
-int waitFor(const Process& process, const int timeoutMs = 5000) {
+/** Reaps the child and clears `pid`, so the destructor cannot signal a reused pid. */
+int waitFor(Process& process, const int timeoutMs = 5000) {
+  if (process.pid <= 0) return -1;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
   int status = 0;
   for (;;) {
     const pid_t done = waitpid(process.pid, &status, WNOHANG);
-    if (done == process.pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    if (done < 0) return -1;
+    if (done == process.pid) {
+      process.pid = -1;
+      return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+    if (done < 0) {
+      process.pid = -1;
+      return -1;
+    }
     if (std::chrono::steady_clock::now() >= deadline) {
       // A portal/helper that stopped answering must not hold the UI thread forever.
       kill(process.pid, SIGTERM);
-      waitpid(process.pid, &status, 0);
+      waitpid(process.pid, nullptr, 0);
+      process.pid = -1;
       return -1;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -182,7 +214,7 @@ std::optional<FileDialogResult> showPortalFileDialog(FileDialogKind kind,
   std::vector<std::string> monitorArgs = {
     "gdbus", "monitor", "--session", "--dest", "org.freedesktop.portal.Desktop",
   };
-  const Process monitor = spawn(monitorArgs);
+  Process monitor = spawn(monitorArgs);
   if (monitor.pid < 0) return std::nullopt;
 
   std::vector<std::string> callArgs = {
@@ -216,29 +248,16 @@ std::optional<FileDialogResult> showPortalFileDialog(FileDialogKind kind,
   portalOptions += "}";
   callArgs.push_back(portalOptions);
 
-  const Process call = spawn(callArgs);
-  if (call.pid < 0) {
-    kill(monitor.pid, SIGTERM);
-    close(monitor.output);
-    return std::nullopt;
-  }
+  Process call = spawn(callArgs);
+  if (call.pid < 0) return std::nullopt;
   const std::string callOutput = readAll(call.output);
-  close(call.output);
   waitFor(call);
 
   const size_t handleStart = callOutput.find("objectpath '");
-  if (handleStart == std::string::npos) {
-    kill(monitor.pid, SIGTERM);
-    close(monitor.output);
-    return std::nullopt;
-  }
+  if (handleStart == std::string::npos) return std::nullopt;
   const size_t handleBegin = handleStart + 12;
   const size_t handleEnd = callOutput.find('\'', handleBegin);
-  if (handleEnd == std::string::npos) {
-    kill(monitor.pid, SIGTERM);
-    close(monitor.output);
-    return std::nullopt;
-  }
+  if (handleEnd == std::string::npos) return std::nullopt;
   const std::string request = callOutput.substr(handleBegin, handleEnd - handleBegin);
 
   FileDialogResult result;
@@ -262,9 +281,6 @@ std::optional<FileDialogResult> showPortalFileDialog(FileDialogKind kind,
       }
     }
   }
-  close(monitor.output);
-  kill(monitor.pid, SIGTERM);
-  waitFor(monitor);
   if (!matched) return std::nullopt;
   const size_t response = monitorOutput.find(request + ":");
   result.paths = urisIn(monitorOutput.substr(response));

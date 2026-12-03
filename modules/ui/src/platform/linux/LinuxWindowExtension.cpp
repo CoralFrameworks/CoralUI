@@ -16,6 +16,8 @@
 
 #include <ui/platform/linux/LinuxWindowExtension.h>
 
+#include "DBusHandles.h"
+
 #include <ui/Window.h>
 
 #include <graphics/Bitmap.h>
@@ -94,19 +96,19 @@ struct LinuxWindowExtension::Impl {
 #if defined(CORAL_UI_HAS_DBUS)
     DBusError error;
     dbus_error_init(&error);
-    connection = dbus_bus_get_private(DBUS_BUS_SYSTEM, &error);
-    if (connection == nullptr) {
+    connection.reset(dbus_bus_get_private(DBUS_BUS_SYSTEM, &error));
+    if (!connection) {
       if (dbus_error_is_set(&error)) dbus_error_free(&error);
       return;
     }
-    dbus_connection_set_exit_on_disconnect(connection, FALSE);
-    dbus_connection_add_filter(connection, &Impl::filter, this, nullptr);
-    dbus_bus_add_match(connection,
+    dbus_connection_set_exit_on_disconnect(connection.get(), FALSE);
+    dbus_connection_add_filter(connection.get(), &Impl::filter, this, nullptr);
+    dbus_bus_add_match(connection.get(),
       "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
       nullptr);
-    dbus_bus_add_match(connection,
+    dbus_bus_add_match(connection.get(),
       "type='signal',interface='org.freedesktop.login1.Session',member='Lock'", nullptr);
-    dbus_bus_add_match(connection,
+    dbus_bus_add_match(connection.get(),
       "type='signal',interface='org.freedesktop.login1.Session',member='Unlock'", nullptr);
 
     DBusMessage* call = dbus_message_new_method_call("org.freedesktop.login1",
@@ -114,7 +116,7 @@ struct LinuxWindowExtension::Impl {
     if (call != nullptr) {
       const char* session = "auto";
       dbus_message_append_args(call, DBUS_TYPE_STRING, &session, DBUS_TYPE_INVALID);
-      DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection, call, 1000,
+      DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection.get(), call, 1000,
         nullptr);
       if (reply != nullptr) {
         const char* path = nullptr;
@@ -129,7 +131,7 @@ struct LinuxWindowExtension::Impl {
     running.store(true, std::memory_order_release);
     thread = std::thread([this] {
       while (running.load(std::memory_order_acquire)) {
-        dbus_connection_read_write_dispatch(connection, 200);
+        dbus_connection_read_write_dispatch(connection.get(), 200);
       }
     });
 #endif
@@ -139,17 +141,13 @@ struct LinuxWindowExtension::Impl {
 #if defined(CORAL_UI_HAS_DBUS)
     running.store(false, std::memory_order_release);
     if (thread.joinable()) thread.join();
-    if (connection != nullptr) {
-      dbus_connection_remove_filter(connection, &Impl::filter, this);
-      dbus_connection_close(connection);
-      dbus_connection_unref(connection);
-      connection = nullptr;
-    }
+    if (connection) dbus_connection_remove_filter(connection.get(), &Impl::filter, this);
+    connection.reset();
 #endif
   }
 
 #if defined(CORAL_UI_HAS_DBUS)
-  DBusConnection* connection = nullptr;
+  linuxdetail::UniqueDBusConnection connection;
 #endif
   std::thread thread;
   std::atomic<bool> running{ false };

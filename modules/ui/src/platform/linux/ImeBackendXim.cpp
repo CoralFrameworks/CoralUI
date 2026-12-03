@@ -16,6 +16,8 @@
 
 #include "ImeBackend.h"
 
+#include "X11Handles.h"
+
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 
@@ -37,39 +39,34 @@ class XimIme final : public ImeBackend {
   bool initialize() override {
     if (mDisplay == nullptr || mWindow == 0 || mHost == nullptr) return false;
     XSetLocaleModifiers("");
-    mInputMethod = XOpenIM(mDisplay, nullptr, nullptr, nullptr);
-    if (mInputMethod == nullptr) return false;
+    mInputMethod.reset(XOpenIM(mDisplay, nullptr, nullptr, nullptr));
+    if (!mInputMethod) return false;
     XIMCallback start{ reinterpret_cast<XPointer>(this), &XimIme::preeditStart };
     XIMCallback done{ reinterpret_cast<XPointer>(this), &XimIme::preeditDone };
     XIMCallback draw{ reinterpret_cast<XPointer>(this), &XimIme::preeditDraw };
     XVaNestedList preedit = XVaCreateNestedList(0,
       XNPreeditStartCallback, &start, XNPreeditDoneCallback, &done,
       XNPreeditDrawCallback, &draw, nullptr);
-    mInputContext = XCreateIC(mInputMethod, XNInputStyle,
+    mInputContext.reset(XCreateIC(mInputMethod.get(), XNInputStyle,
       XIMPreeditCallbacks | XIMStatusNothing, XNClientWindow, mWindow, XNFocusWindow, mWindow,
-      XNPreeditAttributes, preedit, nullptr);
+      XNPreeditAttributes, preedit, nullptr));
     XFree(preedit);
-    if (mInputContext == nullptr) {
-      XCloseIM(mInputMethod);
-      mInputMethod = nullptr;
+    if (!mInputContext) {
+      shutdown();
       return false;
     }
     return true;
   }
 
   void shutdown() override {
-    if (mInputContext != nullptr) {
-      XDestroyIC(mInputContext);
-      mInputContext = nullptr;
-    }
-    if (mInputMethod != nullptr) {
-      XCloseIM(mInputMethod);
-      mInputMethod = nullptr;
-    }
+    // The context is created from the method, so it goes first; the members are declared in the
+    // opposite order for the same reason.
+    mInputContext.reset();
+    mInputMethod.reset();
   }
 
   bool filterEvent(void* nativeEvent) override {
-    return nativeEvent != nullptr && mInputContext != nullptr
+    return nativeEvent != nullptr && mInputContext
       ? XFilterEvent(static_cast<XEvent*>(nativeEvent), mWindow) != 0
       : false;
   }
@@ -81,8 +78,8 @@ class XimIme final : public ImeBackend {
     KeySym symbol = NoSymbol;
     Status lookup = 0;
     int count = 0;
-    if (mInputContext != nullptr) {
-      count = Xutf8LookupString(mInputContext, key, utf8, capacity, &symbol, &lookup);
+    if (mInputContext) {
+      count = Xutf8LookupString(mInputContext.get(), key, utf8, capacity, &symbol, &lookup);
     } else {
       XComposeStatus compose{};
       count = XLookupString(key, utf8, capacity, &symbol, &compose);
@@ -93,10 +90,10 @@ class XimIme final : public ImeBackend {
   }
 
   void focusIn() override {
-    if (mInputContext != nullptr) XSetICFocus(mInputContext);
+    if (mInputContext) XSetICFocus(mInputContext.get());
   }
   void focusOut() override {
-    if (mInputContext != nullptr) XUnsetICFocus(mInputContext);
+    if (mInputContext) XUnsetICFocus(mInputContext.get());
   }
   void setCursorRect(const Rect&) override {
     // The composition is drawn inline by TextInput at the caret; XIM's preedit window is not used.
@@ -132,8 +129,8 @@ class XimIme final : public ImeBackend {
   Display* mDisplay = nullptr;
   ::Window mWindow = 0;
   ImeHost* mHost = nullptr;
-  XIM mInputMethod = nullptr;
-  XIC mInputContext = nullptr;
+  linuxdetail::UniqueX11InputMethod mInputMethod;
+  linuxdetail::UniqueX11InputContext mInputContext;
 };
 
 } // namespace

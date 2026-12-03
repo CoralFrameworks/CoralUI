@@ -24,6 +24,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+// CoTaskMemFree: WIN32_LEAN_AND_MEAN keeps objbase out of windows.h.
+#include <objbase.h>
 
 #include <utility>
 
@@ -141,6 +143,18 @@ struct ScreenDcTraits {
   }
 };
 
+struct ComMemoryTraits {
+  using Type = void*;
+  static constexpr Type invalid() noexcept {
+    return nullptr;
+  }
+  static bool valid(const Type value) noexcept {
+    return value != nullptr;
+  }
+  static void destroy(const Type value) noexcept {
+    CoTaskMemFree(value);
+  }
+};
 /**
  * Owns one Win32 resource and releases it exactly once.
  *
@@ -197,6 +211,8 @@ using UniqueGdiObject = Unique<GdiObjectTraits>;
 using UniqueGlobalMemory = Unique<GlobalMemoryTraits>;
 using UniqueRegistryKey = Unique<RegistryKeyTraits>;
 using UniqueScreenDc = Unique<ScreenDcTraits>;
+/** Owns a COM task allocation (CoTaskMemAlloc); CoTaskMemFree on destruction. */
+using UniqueComMemory = Unique<ComMemoryTraits>;
 
 /**
  * A DC borrowed from a window: releasing it needs the window it came from, so it carries both.

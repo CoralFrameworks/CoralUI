@@ -409,26 +409,29 @@ class WaylandClipboard final : public Clipboard {
       finishRead({});
       return;
     }
-    int input[2] = { -1, -1 };
-    if (pipe(input) != 0) {
+    // Both ends are owned here: the write end is handed to the compositor and then closed (read()
+    // only sees EOF once no writer remains), and the read end closes on every path out.
+    int pipeFds[2] = { -1, -1 };
+    if (pipe(pipeFds) != 0) {
       finishRead({});
       return;
     }
+    linuxdetail::UniqueFileDescriptor input(pipeFds[0]);
+    linuxdetail::UniqueFileDescriptor output(pipeFds[1]);
 #if defined(CORAL_UI_WAYLAND_PRIMARY_SELECTION)
     if (primary) {
-      zwp_primary_selection_offer_v1_receive(primaryOffer, offeredMime.c_str(), input[1]);
+      zwp_primary_selection_offer_v1_receive(primaryOffer, offeredMime.c_str(), output.get());
     } else
 #endif
     {
-      wl_data_offer_receive(offer, offeredMime.c_str(), input[1]);
+      wl_data_offer_receive(offer, offeredMime.c_str(), output.get());
     }
-    // The compositor writes into the read end; the write end must be closed for read() to see EOF.
-    close(input[1]);
+    output.reset();
     wl_display_flush(mDisplay);
     std::string result;
     char buffer[8192];
     for (;;) {
-      const ssize_t count = read(input[0], buffer, sizeof(buffer));
+      const ssize_t count = read(input.get(), buffer, sizeof(buffer));
       if (count > 0) {
         result.append(buffer, static_cast<size_t>(count));
         continue;
@@ -438,7 +441,7 @@ class WaylandClipboard final : public Clipboard {
       }
       break;
     }
-    close(input[0]);
+    input.reset();
     finishRead(std::move(result));
   }
 
@@ -585,8 +588,8 @@ class WaylandClipboard final : public Clipboard {
       const std::lock_guard lock(clipboard->mMutex);
       payload = clipboard->mPayload.get(wanted);
     }
-    writeAll(fd, payload);
-    close(fd);
+    linuxdetail::UniqueFileDescriptor output(fd);
+    writeAll(output.get(), payload);
   }
 
   static void sourceCancelled(void* data, wl_data_source* source) {
@@ -648,8 +651,8 @@ class WaylandClipboard final : public Clipboard {
       const std::lock_guard lock(clipboard->mMutex);
       payload = clipboard->mPrimaryPayload.get(wanted);
     }
-    writeAll(fd, payload);
-    close(fd);
+    linuxdetail::UniqueFileDescriptor output(fd);
+    writeAll(output.get(), payload);
   }
 
   static void primarySourceCancelled(void* data, zwp_primary_selection_source_v1* source) {

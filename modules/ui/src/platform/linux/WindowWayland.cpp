@@ -21,6 +21,7 @@
 #endif
 
 #include "ClipboardLinuxBackends.h"
+#include "LinuxHandles.h"
 #include "WakePipe.h"
 #include "LinuxAppearance.h"
 #include "Utf8Cursor.h"
@@ -325,13 +326,14 @@ void dragSourceSend(void* data, wl_data_source*, const char* mime, const int32_t
   const std::string bytes =
     state != nullptr && state->payload != nullptr ? waylandDragData(*state->payload, mime)
                                                   : std::string{};
+  // The compositor hands the descriptor over; closing it is what tells the reader the data ended.
+  linuxdetail::UniqueFileDescriptor output(fd);
   size_t written = 0;
   while (written < bytes.size()) {
-    const ssize_t count = ::write(fd, bytes.data() + written, bytes.size() - written);
+    const ssize_t count = ::write(output.get(), bytes.data() + written, bytes.size() - written);
     if (count <= 0) break;
     written += static_cast<size_t>(count);
   }
-  ::close(fd);
 }
 
 void dragSourceCancelled(void* data, wl_data_source*) {
@@ -1041,23 +1043,26 @@ class WaylandPlatform final : public WindowPlatform {
       clearDropOffer();
       return;
     }
-    int fds[2] = { -1, -1 };
-    if (pipe(fds) != 0) {
+    // The compositor writes into the pipe; closing our write end is what makes read() see EOF.
+    int pipeFds[2] = { -1, -1 };
+    if (pipe(pipeFds) != 0) {
       clearDropOffer();
       return;
     }
+    linuxdetail::UniqueFileDescriptor input(pipeFds[0]);
+    linuxdetail::UniqueFileDescriptor output(pipeFds[1]);
     const std::string mime = mDropMime.empty() ? "text/uri-list" : mDropMime;
-    wl_data_offer_receive(mDropOffer, mime.c_str(), fds[1]);
-    close(fds[1]);
+    wl_data_offer_receive(mDropOffer, mime.c_str(), output.get());
+    output.reset();
     wl_display_flush(mDisplay);
     std::string text;
     char buffer[4096];
     for (;;) {
-      const ssize_t count = read(fds[0], buffer, sizeof(buffer));
+      const ssize_t count = read(input.get(), buffer, sizeof(buffer));
       if (count <= 0) break;
       text.append(buffer, static_cast<size_t>(count));
     }
-    close(fds[0]);
+    input.reset();
     const std::vector<std::string> paths = parseUriList(text);
     clearDropOffer();
     if (!paths.empty()) {
@@ -1843,26 +1848,27 @@ void WaylandPlatform::onDragMotion(wl_fixed_t x, wl_fixed_t y) {
 const wl_keyboard_listener WaylandPlatform::kKeyboardListener = {
   [](void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
     auto* platform = static_cast<WaylandPlatform*>(data);
-    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || fd < 0 || size == 0) {
-      if (fd >= 0) close(fd);
-      return;
-    }
-    void* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (map == MAP_FAILED) return;
+    // The compositor hands the keymap over as a descriptor that is ours from here, whatever happens.
+    linuxdetail::UniqueFileDescriptor keymapFd(fd);
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !keymapFd || size == 0) return;
+    // The mapping has to outlive the parse, so it is mapped and unmapped by its own guard.
+    linuxdetail::MappedRegion keymap(
+      mmap(nullptr, size, PROT_READ, MAP_PRIVATE, keymapFd.get(), 0), size);
+    keymapFd.reset();
+    if (!keymap) return;
     if (platform->mXkbContext == nullptr) {
       platform->mXkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     }
     if (platform->mXkbContext != nullptr) {
       if (platform->mXkbKeymap != nullptr) xkb_keymap_unref(platform->mXkbKeymap);
       platform->mXkbKeymap = xkb_keymap_new_from_string(platform->mXkbContext,
-        static_cast<const char*>(map), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+        static_cast<const char*>(keymap.get()), XKB_KEYMAP_FORMAT_TEXT_V1,
+        XKB_KEYMAP_COMPILE_NO_FLAGS);
       if (platform->mXkbKeymap != nullptr) {
         if (platform->mXkbState != nullptr) xkb_state_unref(platform->mXkbState);
         platform->mXkbState = xkb_state_new(platform->mXkbKeymap);
       }
     }
-    munmap(map, size);
   },
   [](void* data, wl_keyboard*, uint32_t serial, wl_surface*, wl_array*) {
     auto* platform = static_cast<WaylandPlatform*>(data);

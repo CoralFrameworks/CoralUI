@@ -242,13 +242,10 @@ class VirtualFileDataObject final : public IDataObject {
     const size_t count = mFiles.size();
     const size_t bytes = sizeof(FILEGROUPDESCRIPTORW) +
       (count - 1) * sizeof(FILEDESCRIPTORW);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
-    if (memory == nullptr) return E_OUTOFMEMORY;
-    void* locked = GlobalLock(memory);
-    if (locked == nullptr) {
-      GlobalFree(memory);
-      return E_OUTOFMEMORY;
-    }
+    win32detail::UniqueGlobalMemory memory(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes));
+    if (!memory) return E_OUTOFMEMORY;
+    void* locked = GlobalLock(memory.get());
+    if (locked == nullptr) return E_OUTOFMEMORY;
     auto* group = static_cast<FILEGROUPDESCRIPTORW*>(locked);
     group->cItems = static_cast<UINT>(count);
     for (size_t index = 0; index < count; ++index) {
@@ -262,9 +259,10 @@ class VirtualFileDataObject final : public IDataObject {
       std::copy_n(name.data(), length, entry.cFileName);
       entry.cFileName[length] = L'\0';
     }
-    GlobalUnlock(memory);
+    GlobalUnlock(memory.get());
+    // `ReleaseStgMedium` owns the block from here on, so the wrapper lets go of it.
     medium.tymed = TYMED_HGLOBAL;
-    medium.hGlobal = memory;
+    medium.hGlobal = memory.release();
     return S_OK;
   }
 

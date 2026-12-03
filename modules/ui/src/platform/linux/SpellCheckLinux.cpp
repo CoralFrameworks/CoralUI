@@ -16,6 +16,8 @@
 
 #include <ui/SpellCheck.h>
 
+#include "LinuxHandles.h"
+
 #include <dlfcn.h>
 #include <sys/types.h>
 
@@ -53,7 +55,14 @@ using DictSuggest = char** (*)(EnchantDict*, const char*, ssize_t, size_t*);
 using DictFreeStringList = void (*)(EnchantDict*, char**);
 
 struct EnchantApi {
-  void* library = nullptr;
+  /**
+   * The provider library, and everything that came out of it.
+   *
+   * The dictionaries are cached per language for the life of the process, which is what makes them
+   * the API's to free: releasing them (then the broker, then the library) in one destructor means the
+   * cache can never outlive the entry points that would free it.
+   */
+  linuxdetail::UniqueDlHandle library;
   BrokerInit brokerInit = nullptr;
   BrokerFree brokerFree = nullptr;
   BrokerRequestDict requestDict = nullptr;
@@ -62,11 +71,20 @@ struct EnchantApi {
   DictSuggest suggest = nullptr;
   DictFreeStringList freeStringList = nullptr;
   EnchantBroker* broker = nullptr;
+  std::map<std::string, EnchantDict*> dictionaries;
   bool initialized = false;
 
   ~EnchantApi() {
+    if (broker != nullptr && freeDict != nullptr) {
+      for (const std::pair<const std::string, EnchantDict*>& entry: dictionaries) {
+        if (entry.second != nullptr) freeDict(broker, entry.second);
+      }
+    }
+    dictionaries.clear();
     if (broker != nullptr && brokerFree != nullptr) brokerFree(broker);
-    if (library != nullptr) dlclose(library);
+    broker = nullptr;
+    // `library` closes itself after this body: the destructor of the member declared first runs last,
+    // so the entry points above are still valid while they are called.
   }
 };
 
@@ -77,6 +95,7 @@ EnchantApi& api() {
 
 template <typename Function>
 Function resolve(void* library, const char* name) {
+  if (library == nullptr) return nullptr;
   return reinterpret_cast<Function>(dlsym(library, name));
 }
 
@@ -86,19 +105,19 @@ bool ensureLoaded() {
   std::call_once(once, [] {
     EnchantApi& enchant = api();
     for (const char* name: { "libenchant-2.so.2", "libenchant-2.so", "libenchant.so.1" }) {
-      enchant.library = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
-      if (enchant.library != nullptr) break;
+      enchant.library.reset(dlopen(name, RTLD_LAZY | RTLD_LOCAL));
+      if (enchant.library) break;
     }
-    if (enchant.library == nullptr) return;
+    if (!enchant.library) return;
 
-    enchant.brokerInit = resolve<BrokerInit>(enchant.library, "enchant_broker_init");
-    enchant.brokerFree = resolve<BrokerFree>(enchant.library, "enchant_broker_free");
-    enchant.requestDict = resolve<BrokerRequestDict>(enchant.library,
+    enchant.brokerInit = resolve<BrokerInit>(enchant.library.get(), "enchant_broker_init");
+    enchant.brokerFree = resolve<BrokerFree>(enchant.library.get(), "enchant_broker_free");
+    enchant.requestDict = resolve<BrokerRequestDict>(enchant.library.get(),
       "enchant_broker_request_dict");
-    enchant.freeDict = resolve<BrokerFreeDict>(enchant.library, "enchant_broker_free_dict");
-    enchant.check = resolve<DictCheck>(enchant.library, "enchant_dict_check");
-    enchant.suggest = resolve<DictSuggest>(enchant.library, "enchant_dict_suggest");
-    enchant.freeStringList = resolve<DictFreeStringList>(enchant.library,
+    enchant.freeDict = resolve<BrokerFreeDict>(enchant.library.get(), "enchant_broker_free_dict");
+    enchant.check = resolve<DictCheck>(enchant.library.get(), "enchant_dict_check");
+    enchant.suggest = resolve<DictSuggest>(enchant.library.get(), "enchant_dict_suggest");
+    enchant.freeStringList = resolve<DictFreeStringList>(enchant.library.get(),
       "enchant_dict_free_string_list");
     if (enchant.brokerInit == nullptr || enchant.requestDict == nullptr ||
         enchant.check == nullptr) {
@@ -136,13 +155,11 @@ EnchantDict* dictionaryFor(const std::string& language) {
   const bool explicitLanguage = !language.empty();
 
   static std::mutex mutex;
-  static std::map<std::string, EnchantDict*> dictionaries;
   const std::lock_guard lock(mutex);
 
-  const auto found = dictionaries.find(language);
-  if (found != dictionaries.end()) return found->second;
-
   EnchantApi& enchant = api();
+  const auto found = enchant.dictionaries.find(language);
+  if (found != enchant.dictionaries.end()) return found->second;
   std::vector<std::string> candidates;
   if (!language.empty()) candidates.push_back(language);
   if (const std::size_t separator = language.find('_'); separator != std::string::npos) {
@@ -167,7 +184,7 @@ EnchantDict* dictionaryFor(const std::string& language) {
     dictionary = enchant.requestDict(enchant.broker, candidate.c_str());
     if (dictionary != nullptr) break;
   }
-  dictionaries[language] = dictionary;
+  enchant.dictionaries[language] = dictionary;
   return dictionary;
 }
 

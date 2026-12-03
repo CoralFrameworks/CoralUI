@@ -18,7 +18,10 @@
 #define CORAL_UI_PLATFORM_LINUX_LINUXHANDLES_H
 
 #include <dlfcn.h>
+#include <sys/mman.h>
 #include <unistd.h>
+
+#include <cstddef>
 
 #include <utility>
 
@@ -73,6 +76,45 @@ class UniqueFileDescriptor {
   int mValue = -1;
 };
 
+/**
+ * Owns an `mmap` region; the destructor unmaps it.
+ *
+ * The Wayland keymap arrives as a file descriptor that has to be mapped to be read as a string, and
+ * the mapping has to survive the parsing that follows. A guard is what keeps a second early return
+ * from leaking it.
+ */
+class MappedRegion {
+ public:
+  MappedRegion() = default;
+  MappedRegion(void* address, const std::size_t length) noexcept
+      : mAddress(address), mLength(length) {}
+  ~MappedRegion() {
+    reset();
+  }
+  MappedRegion(const MappedRegion&) = delete;
+  MappedRegion& operator=(const MappedRegion&) = delete;
+
+  [[nodiscard]] void* get() const noexcept {
+    return valid() ? mAddress : nullptr;
+  }
+  explicit operator bool() const noexcept {
+    return valid();
+  }
+
+  void reset(void* address = nullptr, const std::size_t length = 0) noexcept {
+    if (valid() && mAddress != address) ::munmap(mAddress, mLength);
+    mAddress = address;
+    mLength = length;
+  }
+
+ private:
+  [[nodiscard]] bool valid() const noexcept {
+    return mAddress != nullptr && mAddress != MAP_FAILED;
+  }
+
+  void* mAddress = nullptr;
+  std::size_t mLength = 0;
+};
 /**
  * Owns a `dlopen` handle; the destructor calls `dlclose`.
  *

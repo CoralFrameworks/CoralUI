@@ -19,6 +19,7 @@
 #include <ui/Clipboard.h>
 
 #include "LinuxHandles.h"
+#include "X11Handles.h"
 #include <ui/ClipboardMime.h>
 
 #include <X11/Xatom.h>
@@ -159,47 +160,45 @@ class X11Clipboard final : public Clipboard {
  public:
   X11Clipboard() {
     XInitThreads();
-    mDisplay = XOpenDisplay(nullptr);
-    if (mDisplay == nullptr) {
+    mDisplay.reset(XOpenDisplay(nullptr));
+    if (!mDisplay) {
       return;
     }
-    const int screen = DefaultScreen(mDisplay);
-    mRoot = RootWindow(mDisplay, screen);
-    mWindow = XCreateSimpleWindow(mDisplay, mRoot, 0, 0, 1, 1, 0, 0, 0);
-    if (mWindow == 0) {
-      XCloseDisplay(mDisplay);
-      mDisplay = nullptr;
+    const int screen = DefaultScreen(mDisplay.get());
+    mRoot = RootWindow(mDisplay.get(), screen);
+    mWindow.reset(mDisplay.get(), XCreateSimpleWindow(mDisplay.get(), mRoot, 0, 0, 1, 1, 0, 0, 0));
+    if (!mWindow) {
+      mDisplay.reset();
       return;
     }
-    XSelectInput(mDisplay, mWindow, PropertyChangeMask);
-    mClipboard = XInternAtom(mDisplay, "CLIPBOARD", False);
-    mPrimary = XInternAtom(mDisplay, "PRIMARY", False);
-    mTargets = XInternAtom(mDisplay, "TARGETS", False);
-    mProperty = XInternAtom(mDisplay, "CORAL_CLIPBOARD", False);
-    mIncr = XInternAtom(mDisplay, "INCR", False);
+    XSelectInput(mDisplay.get(), mWindow.get(), PropertyChangeMask);
+    mClipboard = XInternAtom(mDisplay.get(), "CLIPBOARD", False);
+    mPrimary = XInternAtom(mDisplay.get(), "PRIMARY", False);
+    mTargets = XInternAtom(mDisplay.get(), "TARGETS", False);
+    mProperty = XInternAtom(mDisplay.get(), "CORAL_CLIPBOARD", False);
+    mIncr = XInternAtom(mDisplay.get(), "INCR", False);
     mReadSelection = mClipboard;
     // A property write has to stay below the server's request limit; INCR starts just above it. The
     // slack covers the request header, the property name and padding. A server that reports an
     // unusably small limit (0 here) makes every non-empty payload incremental, which is always safe.
-    const long extended = XExtendedMaxRequestSize(mDisplay);
-    const long units = extended > 0 ? extended : XMaxRequestSize(mDisplay);
+    const long extended = XExtendedMaxRequestSize(mDisplay.get());
+    const long units = extended > 0 ? extended : XMaxRequestSize(mDisplay.get());
     const long bytes = units > 0 ? units * 4 : 0;
     mIncrThreshold = bytes > 2048 ? static_cast<size_t>(bytes - 1024) : 0;
 #if defined(CORAL_UI_HAS_XFIXES)
     int eventBase = 0;
     int errorBase = 0;
-    if (XFixesQueryExtension(mDisplay, &eventBase, &errorBase) != 0) {
+    if (XFixesQueryExtension(mDisplay.get(), &eventBase, &errorBase) != 0) {
       mXfixesEventBase = eventBase;
-      XFixesSelectSelectionInput(mDisplay, mRoot, mClipboard,
+      XFixesSelectSelectionInput(mDisplay.get(), mRoot, mClipboard,
         XFixesSetSelectionOwnerNotifyMask | XFixesSelectionWindowDestroyNotifyMask |
           XFixesSelectionClientCloseNotifyMask);
     }
 #endif
     int pipeFds[2] = { -1, -1 };
     if (pipe(pipeFds) != 0) {
-      XDestroyWindow(mDisplay, mWindow);
-      XCloseDisplay(mDisplay);
-      mDisplay = nullptr;
+      mWindow.reset();
+      mDisplay.reset();
       return;
     }
     mPipeRead.reset(pipeFds[0]);
@@ -209,7 +208,7 @@ class X11Clipboard final : public Clipboard {
   }
 
   ~X11Clipboard() override {
-    if (mDisplay == nullptr) {
+    if (!mDisplay) {
       return;
     }
     mRunning = false;
@@ -217,12 +216,12 @@ class X11Clipboard final : public Clipboard {
     if (mThread.joinable()) {
       mThread.join();
     }
-    XDestroyWindow(mDisplay, mWindow);
-    XCloseDisplay(mDisplay);
+    mWindow.reset();
+    mDisplay.reset();
   }
 
   [[nodiscard]] bool valid() const noexcept {
-    return mDisplay != nullptr;
+    return static_cast<bool>(mDisplay);
   }
 
   [[nodiscard]] std::string get(const std::string& mime) const override {
@@ -277,11 +276,11 @@ class X11Clipboard final : public Clipboard {
         return false;
       }
     }
-    return mDisplay != nullptr && XGetSelectionOwner(mDisplay, selection) == mWindow;
+    return mDisplay && XGetSelectionOwner(mDisplay.get(), selection) == mWindow.get();
   }
 
   [[nodiscard]] std::string readMime(const Atom selection, const std::string& mime) const {
-    if (mDisplay == nullptr || mime.empty()) {
+    if (!mDisplay || mime.empty()) {
       return {};
     }
     if (ownsSelection(selection)) {
@@ -311,7 +310,7 @@ class X11Clipboard final : public Clipboard {
 
   bool setSelection(const Atom selection, const std::string& mime, std::string data,
       const bool notify) {
-    if (mDisplay == nullptr || mime.empty() || selectionTargetForMime(mime).empty()) {
+    if (!mDisplay || mime.empty() || selectionTargetForMime(mime).empty()) {
       return false;
     }
     {
@@ -333,7 +332,7 @@ class X11Clipboard final : public Clipboard {
   }
 
   [[nodiscard]] std::vector<std::string> readFormats(const Atom selection) const {
-    if (mDisplay == nullptr) {
+    if (!mDisplay) {
       return {};
     }
     if (ownsSelection(selection)) {
@@ -372,13 +371,13 @@ class X11Clipboard final : public Clipboard {
     if (found != mAtoms.end()) {
       return found->second;
     }
-    const Atom atom = XInternAtom(mDisplay, std::string(name).c_str(), False);
+    const Atom atom = XInternAtom(mDisplay.get(), std::string(name).c_str(), False);
     mAtoms.emplace(std::string(name), atom);
     return atom;
   }
 
   [[nodiscard]] std::string atomName(const Atom atom) const {
-    char* name = XGetAtomName(mDisplay, atom);
+    char* name = XGetAtomName(mDisplay.get(), atom);
     if (name == nullptr) {
       return {};
     }
@@ -395,7 +394,7 @@ class X11Clipboard final : public Clipboard {
    * that only this thread can answer, so it reports absence instead of stalling the event loop.
    */
   [[nodiscard]] Conversion request(const Atom selection, const Atom target) const {
-    if (mDisplay == nullptr || selection == None || target == None) {
+    if (!mDisplay || selection == None || target == None) {
       return {};
     }
     if (std::this_thread::get_id() == mThread.get_id()) {
@@ -421,14 +420,14 @@ class X11Clipboard final : public Clipboard {
   }
 
   void setOwner(const Atom selection) {
-    if (mDisplay == nullptr || mWindow == 0) {
+    if (!mDisplay || !mWindow) {
       return;
     }
-    XSetSelectionOwner(mDisplay, selection, mWindow, CurrentTime);
-    XFlush(mDisplay);
+    XSetSelectionOwner(mDisplay.get(), selection, mWindow.get(), CurrentTime);
+    XFlush(mDisplay.get());
     if (selection == mClipboard) {
       const std::lock_guard lock(mMutex);
-      mLastOwner = mWindow;
+      mLastOwner = mWindow.get();
     }
   }
 
@@ -443,8 +442,8 @@ class X11Clipboard final : public Clipboard {
     if (target == None) {
       return;
     }
-    XConvertSelection(mDisplay, selection, target, mProperty, mWindow, CurrentTime);
-    XFlush(mDisplay);
+    XConvertSelection(mDisplay.get(), selection, target, mProperty, mWindow.get(), CurrentTime);
+    XFlush(mDisplay.get());
   }
 
   /**
@@ -461,7 +460,7 @@ class X11Clipboard final : public Clipboard {
         // picks it up), so any owner event read now describes the clipboard before that set.
         return;
       }
-      if (owner == mWindow) {
+      if (owner == mWindow.get()) {
         mLastOwner = owner;
         mLastSelectionTime = timestamp;
         return;
@@ -489,11 +488,11 @@ class X11Clipboard final : public Clipboard {
    * clearing it there would leave us owning an empty clipboard.
    */
   void handleOwnerNotification(const Time timestamp) {
-    if (mDisplay == nullptr) {
+    if (!mDisplay) {
       return;
     }
-    const Window current = XGetSelectionOwner(mDisplay, mClipboard);
-    if (current == mWindow) {
+    const Window current = XGetSelectionOwner(mDisplay.get(), mClipboard);
+    if (current == mWindow.get()) {
       const std::lock_guard lock(mMutex);
       mLastOwner = current;
       return;
@@ -503,10 +502,10 @@ class X11Clipboard final : public Clipboard {
 
   /** Without XFixes, notice a foreign owner by polling; the same owner copying twice stays unseen. */
   void pollOwner() {
-    if (mDisplay == nullptr) {
+    if (!mDisplay) {
       return;
     }
-    const Window owner = XGetSelectionOwner(mDisplay, mClipboard);
+    const Window owner = XGetSelectionOwner(mDisplay.get(), mClipboard);
     {
       const std::lock_guard lock(mMutex);
       if (owner == mLastOwner) {
@@ -527,7 +526,7 @@ class X11Clipboard final : public Clipboard {
       if (request.target == mTargets) {
         const std::vector<Atom> targets = advertisedTargets(request.selection);
         if (!targets.empty()) {
-          XChangeProperty(mDisplay, request.requestor, property, XA_ATOM, 32, PropModeReplace,
+          XChangeProperty(mDisplay.get(), request.requestor, property, XA_ATOM, 32, PropModeReplace,
             reinterpret_cast<const unsigned char*>(targets.data()),
             static_cast<int>(targets.size()));
           answered = true;
@@ -551,7 +550,7 @@ class X11Clipboard final : public Clipboard {
             startIncrementalTransfer(request.requestor, property, request.target, std::move(data));
           } else {
             // PNG and other binary formats are transferred byte for byte: format 8 keeps NUL bytes.
-            XChangeProperty(mDisplay, request.requestor, property, request.target, 8,
+            XChangeProperty(mDisplay.get(), request.requestor, property, request.target, 8,
               PropModeReplace, reinterpret_cast<const unsigned char*>(data.data()),
               static_cast<int>(data.size()));
           }
@@ -567,8 +566,8 @@ class X11Clipboard final : public Clipboard {
     notify.xselection.target = request.target;
     notify.xselection.property = answered ? property : None;
     notify.xselection.time = request.time;
-    XSendEvent(mDisplay, request.requestor, False, NoEventMask, &notify);
-    XFlush(mDisplay);
+    XSendEvent(mDisplay.get(), request.requestor, False, NoEventMask, &notify);
+    XFlush(mDisplay.get());
   }
 
   [[nodiscard]] std::vector<Atom> advertisedTargets(const Atom selection) const {
@@ -602,9 +601,9 @@ class X11Clipboard final : public Clipboard {
   void startIncrementalTransfer(const Window requestor, const Atom property, const Atom type,
       std::string data) {
     // The requestor deletes each chunk as it reads it; those deletes are sent to the owner window.
-    XSelectInput(mDisplay, requestor, PropertyChangeMask);
+    XSelectInput(mDisplay.get(), requestor, PropertyChangeMask);
     const unsigned long total = static_cast<unsigned long>(data.size());
-    XChangeProperty(mDisplay, requestor, property, mIncr, 32, PropModeReplace,
+    XChangeProperty(mDisplay.get(), requestor, property, mIncr, 32, PropModeReplace,
       reinterpret_cast<const unsigned char*>(&total), 1);
     OutgoingTransfer transfer;
     transfer.requestor = requestor;
@@ -613,7 +612,7 @@ class X11Clipboard final : public Clipboard {
     transfer.data = std::move(data);
     transfer.deadline = std::chrono::steady_clock::now() + kIncrTransferTimeout;
     mOutgoing.push_back(std::move(transfer));
-    XFlush(mDisplay);
+    XFlush(mDisplay.get());
   }
 
   /** Answers a requestor's delete with the next chunk, or with a zero-length property at the end. */
@@ -635,10 +634,10 @@ class X11Clipboard final : public Clipboard {
     OutgoingTransfer& transfer = mOutgoing[index];
     if (transfer.dataComplete) {
       // The requestor consumed the last data chunk; a zero-length property is the end marker.
-      XChangeProperty(mDisplay, transfer.requestor, transfer.property, transfer.type, 8,
+      XChangeProperty(mDisplay.get(), transfer.requestor, transfer.property, transfer.type, 8,
         PropModeReplace, nullptr, 0);
       mOutgoing.erase(mOutgoing.begin() + static_cast<std::ptrdiff_t>(index));
-      XFlush(mDisplay);
+      XFlush(mDisplay.get());
       return;
     }
     const size_t remaining = transfer.data.size() - transfer.offset;
@@ -646,7 +645,7 @@ class X11Clipboard final : public Clipboard {
     const char* start = transfer.data.data() + transfer.offset;
     transfer.offset += take;
     if (take > 0) {
-      XChangeProperty(mDisplay, transfer.requestor, transfer.property, transfer.type, 8,
+      XChangeProperty(mDisplay.get(), transfer.requestor, transfer.property, transfer.type, 8,
         PropModeReplace, reinterpret_cast<const unsigned char*>(start), static_cast<int>(take));
     }
     if (transfer.offset >= transfer.data.size()) {
@@ -655,12 +654,12 @@ class X11Clipboard final : public Clipboard {
       transfer.dataComplete = true;
       std::string().swap(transfer.data);
     }
-    XFlush(mDisplay);
+    XFlush(mDisplay.get());
   }
 
   /** Reads one INCR chunk and acknowledges it by deleting the property. */
   void readIncrementalChunk(const XPropertyEvent& event) {
-    if (event.state != PropertyNewValue || event.window != mWindow) {
+    if (event.state != PropertyNewValue || event.window != mWindow.get()) {
       return;
     }
     {
@@ -670,10 +669,10 @@ class X11Clipboard final : public Clipboard {
       }
     }
     Conversion chunk;
-    const bool ok = readProperty(mDisplay, mWindow, event.atom, chunk);
+    const bool ok = readProperty(mDisplay.get(), mWindow.get(), event.atom, chunk);
     // Deleting is the acknowledgement that asks the owner for the next chunk (or ends the transfer).
-    XDeleteProperty(mDisplay, mWindow, event.atom);
-    XFlush(mDisplay);
+    XDeleteProperty(mDisplay.get(), mWindow.get(), event.atom);
+    XFlush(mDisplay.get());
     if (!ok || chunk.format != 8) {
       finishRead({});
       return;
@@ -734,15 +733,15 @@ class X11Clipboard final : public Clipboard {
       unsigned long count = 0;
       unsigned long remaining = 0;
       unsigned char* data = nullptr;
-      const int status = XGetWindowProperty(mDisplay, mWindow, selection.property, 0, 0, False,
+      const int status = XGetWindowProperty(mDisplay.get(), mWindow.get(), selection.property, 0, 0, False,
         AnyPropertyType, &type, &format, &count, &remaining, &data);
       if (data != nullptr) {
         XFree(data);
       }
       if (status == Success && type == mIncr) {
         // Deleting the INCR property is what tells the owner to send the first chunk.
-        XDeleteProperty(mDisplay, mWindow, selection.property);
-        XFlush(mDisplay);
+        XDeleteProperty(mDisplay.get(), mWindow.get(), selection.property);
+        XFlush(mDisplay.get());
         const std::lock_guard lock(mMutex);
         mIncrActive = true;
         mIncrProperty = selection.property;
@@ -751,7 +750,7 @@ class X11Clipboard final : public Clipboard {
       }
     }
     Conversion result;
-    result.ok = readProperty(mDisplay, mWindow, selection.property, result);
+    result.ok = readProperty(mDisplay.get(), mWindow.get(), selection.property, result);
     finishRead(std::move(result));
   }
 
@@ -765,7 +764,7 @@ class X11Clipboard final : public Clipboard {
           return;
         }
       }
-      if (XGetSelectionOwner(mDisplay, mPrimary) == mWindow) {
+      if (XGetSelectionOwner(mDisplay.get(), mPrimary) == mWindow.get()) {
         return;
       }
       const std::lock_guard lock(mMutex);
@@ -781,7 +780,7 @@ class X11Clipboard final : public Clipboard {
     }
     // A clear queued before our own set must not wipe the payload we already replaced; the server's
     // current owner is the tie-breaker, exactly as in handleOwnerNotification.
-    if (XGetSelectionOwner(mDisplay, mClipboard) == mWindow) {
+    if (XGetSelectionOwner(mDisplay.get(), mClipboard) == mWindow.get()) {
       return;
     }
     const std::lock_guard lock(mMutex);
@@ -829,7 +828,7 @@ class X11Clipboard final : public Clipboard {
       drainEvents();
       pollfd descriptors[2] = {
         { mPipeRead.get(), POLLIN, 0 },
-        { ConnectionNumber(mDisplay), POLLIN, 0 },
+        { ConnectionNumber(mDisplay.get()), POLLIN, 0 },
       };
       const int ready = poll(descriptors, 2, kPollTimeoutMs);
       if (ready < 0) {
@@ -873,16 +872,16 @@ class X11Clipboard final : public Clipboard {
   }
 
   void drainEvents() {
-    while (XPending(mDisplay) > 0) {
+    while (XPending(mDisplay.get()) > 0) {
       XEvent event{};
-      XNextEvent(mDisplay, &event);
+      XNextEvent(mDisplay.get(), &event);
       handleEvent(event);
     }
   }
 
-  Display* mDisplay = nullptr;
+  linuxdetail::UniqueX11Display mDisplay;
   Window mRoot = 0;
-  Window mWindow = 0;
+  linuxdetail::UniqueX11Window mWindow;
   Atom mClipboard = None;
   Atom mPrimary = None;
   Atom mTargets = None;

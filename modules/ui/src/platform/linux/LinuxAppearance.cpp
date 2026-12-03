@@ -16,6 +16,8 @@
 
 #include "LinuxAppearance.h"
 
+#include "LinuxHandles.h"
+
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
@@ -43,20 +45,18 @@ namespace {
  * window creation.
  */
 std::string runHelper(const std::vector<std::string>& args) {
-  int fds[2] = { -1, -1 };
-  if (pipe(fds) != 0) return {};
+  int pipeFds[2] = { -1, -1 };
+  if (pipe(pipeFds) != 0) return {};
+  linuxdetail::UniqueFileDescriptor input(pipeFds[0]);
+  linuxdetail::UniqueFileDescriptor output(pipeFds[1]);
   const pid_t child = fork();
-  if (child < 0) {
-    close(fds[0]);
-    close(fds[1]);
-    return {};
-  }
+  if (child < 0) return {};
   if (child == 0) {
-    dup2(fds[1], STDOUT_FILENO);
-    const int null = open("/dev/null", O_WRONLY);
-    if (null >= 0) dup2(null, STDERR_FILENO);
-    close(fds[0]);
-    close(fds[1]);
+    dup2(output.get(), STDOUT_FILENO);
+    linuxdetail::UniqueFileDescriptor null(open("/dev/null", O_WRONLY));
+    if (null) dup2(null.get(), STDERR_FILENO);
+    output.reset();
+    input.reset();
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
     for (const std::string& arg: args) argv.push_back(const_cast<char*>(arg.c_str()));
@@ -64,8 +64,8 @@ std::string runHelper(const std::vector<std::string>& args) {
     execvp(argv[0], argv.data());
     _exit(127);
   }
-  close(fds[1]);
-  std::string output;
+  output.reset();
+  std::string helperOutput;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
   bool timedOut = false;
   char buffer[512];
@@ -76,21 +76,21 @@ std::string runHelper(const std::vector<std::string>& args) {
       timedOut = true;
       break;
     }
-    pollfd descriptor{ fds[0], POLLIN, 0 };
+    pollfd descriptor{ input.get(), POLLIN, 0 };
     const int ready = poll(&descriptor, 1, static_cast<int>(remaining));
     if (ready <= 0) break;
-    const ssize_t count = read(fds[0], buffer, sizeof(buffer));
+    const ssize_t count = read(input.get(), buffer, sizeof(buffer));
     if (count <= 0) break;
-    output.append(buffer, static_cast<size_t>(count));
+    helperOutput.append(buffer, static_cast<size_t>(count));
   }
-  close(fds[0]);
+  input.reset();
   if (timedOut) {
     // A helper that stopped answering must not hold window creation forever.
     kill(child, SIGTERM);
   }
   int status = 0;
   waitpid(child, &status, 0);
-  return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? output : std::string{};
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? helperOutput : std::string{};
 }
 
 std::string trim(std::string value) {
