@@ -14,6 +14,14 @@
  * limitations under the License.
  */
 
+/**
+ * Headless window lifecycle: creating the offscreen surface, resizing before the first frame,
+ * recovering a lost surface and the DPI scale a headless window reports.
+ *
+ * Native-window behaviour (the same paths on a real HWND) lives in `test_Window.cpp` and the
+ * `ui_native_smoke` target.
+ */
+
 #include <ui/ColorLayer.h>
 #include <ui/Window.h>
 

@@ -179,6 +179,37 @@ add_test(NAME example_ui_declarative_gallery_section${section}_headless
             --out "${CMAKE_CURRENT_BINARY_DIR}/ui_dsl_gallery_${section}.png")
     set_tests_properties(example_ui_dsl_gallery_section${section}_headless PROPERTIES LABELS examples)
   endforeach ()
+  # Rendering regression gate: the pages rendered above are compared against committed baselines.
+  # Glyph rasterisation differs a little between drivers, so the comparison allows a per-channel
+  # tolerance and a mismatch budget (see modules/ui/tools/snapshot_check.cpp); a layout or paint
+  # regression is far larger than either. Regenerate a baseline with
+  #   ui_snapshot_check --actual <page.png> --expected <golden.png> --update
+  # and review the image before committing it.
+  # The baselines were rasterised on Windows, and the comparison is against those exact pixels; a
+  # different platform needs its own set (generate it with --update on that machine and keep it in a
+  # per-platform directory) before the gate means anything there. Windows CI builds the tool and
+  # runs these; the other jobs do not.
+  if (WIN32)
+  set(CORAL_EXAMPLE_GOLDEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/golden")
+  foreach (section 0 1 2)
+    add_test(NAME example_ui_dsl_gallery_golden_${section}
+        COMMAND $<TARGET_FILE:ui_snapshot_check>
+            --actual "${CMAKE_CURRENT_BINARY_DIR}/ui_dsl_gallery_${section}.png"
+            --expected "${CORAL_EXAMPLE_GOLDEN_DIR}/dsl_gallery_${section}.png"
+            --tolerance 16 --max-mismatch-ratio 0.02)
+    set_tests_properties(example_ui_dsl_gallery_golden_${section} PROPERTIES
+        LABELS examples
+        DEPENDS example_ui_dsl_gallery_section${section}_headless)
+  endforeach ()
+  add_test(NAME example_ui_demo_golden
+      COMMAND $<TARGET_FILE:ui_snapshot_check>
+          --actual "${CMAKE_CURRENT_BINARY_DIR}/ui_demo.png"
+          --expected "${CORAL_EXAMPLE_GOLDEN_DIR}/control_gallery.png"
+          --tolerance 16 --max-mismatch-ratio 0.02)
+  set_tests_properties(example_ui_demo_golden PROPERTIES
+      LABELS examples
+      DEPENDS example_ui_demo_headless)
+  endif ()
   add_test(NAME example_ui_dsl_bench
       COMMAND $<TARGET_FILE:ui_dsl_bench> --iterations 20 --rows 120)
   set_tests_properties(example_ui_dsl_bench PROPERTIES LABELS examples TIMEOUT 120)
