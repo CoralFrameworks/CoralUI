@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -118,6 +119,28 @@ TEST(UiWindowChrome, ClientDecorationsMapBordersAndTheNativeButtonZones) {
   // Content below the caption band is the application's.
   EXPECT_EQ(window->hitTest(Point{ 300.0f, 300.0f }), WindowHit::Client);
   EXPECT_EQ(window->hitTest(Point{ -5.0f, 300.0f }), WindowHit::None);
+}
+
+TEST(UiWindowChrome, WindowStateChangesAreReported) {
+  const auto window = makeWindow(Window::Decorations::Client);
+  if (window == nullptr) GTEST_SKIP() << "no raster window is available";
+  std::vector<Window::State> states;
+  window->setStateChangedHandler([&states](const Window::State state) { states.push_back(state); });
+  EXPECT_EQ(window->state(), Window::State::Normal);
+
+  window->maximize();
+  EXPECT_EQ(window->state(), Window::State::Maximized);
+  window->restore();
+  EXPECT_EQ(window->state(), Window::State::Normal);
+  window->setFullscreen(true);
+  EXPECT_EQ(window->state(), Window::State::Fullscreen);
+  window->setFullscreen(false);
+
+  ASSERT_GE(states.size(), 4U);
+  EXPECT_EQ(states[0], Window::State::Maximized);
+  EXPECT_EQ(states[1], Window::State::Normal);
+  EXPECT_EQ(states[2], Window::State::Fullscreen);
+  EXPECT_EQ(states[3], Window::State::Normal);
 }
 
 } // namespace

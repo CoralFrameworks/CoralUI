@@ -108,15 +108,21 @@ title text, an icon) falls through to the geometric caption/border test. `Layer:
 to `false` -- every widget that handles pointer input is therefore actionable by default -- and
 `Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider` and `Icon` override it to `true`.
 
+`Window::state()` / `setStateChangedHandler()` report the state the platform observes (`Normal`,
+`Maximized`, `Minimized`, `Fullscreen`; fullscreen dominates). Windows now feeds it from `WM_SIZE`, so
+dragging the window to a screen edge and the native maximize button are reported like an API call;
+X11 and Wayland already derived it from `_NET_WM_STATE` and the toplevel configure, and Cocoa from the
+`NSWindow` delegate. A caption right-click opens the window menu (`GetSystemMenu` +
+`TrackPopupMenuEx`) on Windows, which a native title bar would provide by itself.
+
 #### Remaining gaps
 
 Windows:
 
-- caption hover: `WM_NCMOUSEMOVE` is not forwarded to the layer tree, so the three native button zones
-  have no hover/press feedback (the zones themselves work, including Windows 11 Snap Layouts);
-- `WM_NCRBUTTONUP` does not open the window's system menu;
-- no window state change notification (`maximized` / `restored` / `fullscreen`): `isMaximized()` is a
-  query only, so a custom maximize button cannot swap its glyph.
+- caption hover: `WM_NCMOUSEMOVE` is not forwarded to the layer tree. This only affects an application
+  that leaves the three native button zones empty and wants to draw a hover state there; a caption
+  that draws its own buttons keeps them actionable (they win the hit test and receive ordinary client
+  pointer events, hover included).
 
 macOS (deferred until a macOS environment is available):
 
@@ -128,10 +134,6 @@ macOS (deferred until a macOS environment is available):
   of leaving that space to the native ones;
 - an in-window menu at the far left is wrong on macOS by design: the menu belongs to the screen-wide
   menu bar (`setNativeMenusEnabled(true)`).
-
-Linux:
-
-- no window state change notification (same as Windows).
 
 ### 2.2 Recent documents
 

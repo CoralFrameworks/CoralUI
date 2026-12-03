@@ -248,6 +248,23 @@ struct WindowImpl final : detail::WindowHost {
   int frameCount = 0;
   std::function<void()> frameCallback;
   std::function<void(bool)> activeChanged;
+  std::function<void(Window::State)> stateChanged;
+  Window::State reportedState = Window::State::Normal;
+
+  [[nodiscard]] Window::State currentState() const {
+    if (fullscreen) return Window::State::Fullscreen;
+    if (minimized) return Window::State::Minimized;
+    if (maximized) return Window::State::Maximized;
+    return Window::State::Normal;
+  }
+
+  /** Reports a state change to the application once per transition. */
+  void notifyStateChanged() {
+    const Window::State next = currentState();
+    if (next == reportedState) return;
+    reportedState = next;
+    if (stateChanged != nullptr) stateChanged(next);
+  }
   std::map<uint64_t, std::function<void()>> frameCallbacks;
   uint64_t nextFrameCallbackId = 1;
 
@@ -1238,6 +1255,7 @@ struct WindowImpl final : detail::WindowHost {
     if (changed) {
       damageAll();
       markFrameNeeded();
+      notifyStateChanged();
     }
   }
 
@@ -2950,6 +2968,7 @@ void Window::maximize() {
   if (mImpl->platform != nullptr) mImpl->platform->setMaximized(true);
   mImpl->damageAll();
   mImpl->markFrameNeeded();
+  mImpl->notifyStateChanged();
 }
 
 void Window::restore() {
@@ -2966,6 +2985,7 @@ void Window::restore() {
     mImpl->damageAll();
     mImpl->markFrameNeeded();
   }
+  mImpl->notifyStateChanged();
 }
 
 void Window::minimize() {
@@ -2973,6 +2993,7 @@ void Window::minimize() {
   mImpl->minimized = true;
   if (mImpl->platform != nullptr) mImpl->platform->setMinimized(true);
   mImpl->markFrameNeeded();
+  mImpl->notifyStateChanged();
 }
 
 bool Window::isActive() const noexcept {
@@ -2989,6 +3010,16 @@ bool Window::isMaximized() const noexcept {
 
 bool Window::isMinimized() const noexcept {
   return mImpl != nullptr && mImpl->minimized;
+}
+
+Window::State Window::state() const noexcept {
+  return mImpl != nullptr ? mImpl->currentState() : State::Normal;
+}
+
+void Window::setStateChangedHandler(std::function<void(State)> handler) {
+  if (mImpl == nullptr) return;
+  mImpl->stateChanged = std::move(handler);
+  mImpl->reportedState = mImpl->currentState();
 }
 
 void Window::setOpacity(const float opacity) {
@@ -3044,6 +3075,7 @@ void Window::setFullscreen(const bool fullscreen) {
   if (mImpl->platform != nullptr) mImpl->platform->setFullscreen(fullscreen);
   mImpl->damageAll();
   mImpl->markFrameNeeded();
+  mImpl->notifyStateChanged();
 }
 
 bool Window::isFullscreen() const noexcept {

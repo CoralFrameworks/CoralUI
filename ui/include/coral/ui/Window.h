@@ -789,6 +789,20 @@ public:
   /** The actual presentation color space granted by the backend. */
   [[nodiscard]] OutputColorSpace outputColorSpace() const noexcept;
 
+  /** What the window is currently doing, as the platform reports it. */
+  enum class State : uint8_t { Normal, Maximized, Minimized, Fullscreen };
+  /**
+   * The current state. Fullscreen dominates, then minimized, then maximized, so a window that is both
+   * maximized and fullscreen reports `Fullscreen`.
+   */
+  [[nodiscard]] State state() const noexcept;
+  /**
+   * Called when the state changes, whether the user dragged the window to a screen edge, pressed the
+   * native maximize button or the application called `maximize()`/`restore()`/`minimize()`/
+   * `setFullscreen()`. A custom maximize button uses it to swap its glyph.
+   */
+  void setStateChangedHandler(std::function<void(State)> handler);
+
   /** Native maximize/restore/minimize. Fullscreen owns the state while it is active. */
   void maximize();
   void restore();

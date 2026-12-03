@@ -1920,6 +1920,10 @@ private:
             host.platformResized(width, height);
           }
         }
+        // Dragging the window to an edge, the native maximize button and ShowWindow() all end up
+        // here, so this is the one place that reports the state. X11, Wayland and Cocoa already do.
+        host.platformStateChanged(IsZoomed(hwnd) != FALSE, IsIconic(hwnd) != FALSE,
+          platform->mFullscreen);
         return 0;
       case WM_ENTERSIZEMOVE:
         SetTimer(hwnd, kResizeTimerId, 16, nullptr);
@@ -2129,6 +2133,22 @@ private:
             return HTCLIENT;
         }
       }
+      case WM_NCRBUTTONUP:
+        // A client-decorated window draws the caption itself, so the window menu Windows would show
+        // for a native title bar has to be asked for explicitly.
+        if (platform->mClientDecorations && wParam == HTCAPTION) {
+          HMENU menu = GetSystemMenu(platform->mHwnd, FALSE);
+          if (menu != nullptr) {
+            SetForegroundWindow(platform->mHwnd);
+            POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            const UINT command = TrackPopupMenuEx(menu,
+              TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON, point.x, point.y,
+              platform->mHwnd, nullptr);
+            if (command != 0) PostMessageW(platform->mHwnd, WM_SYSCOMMAND, command, 0);
+          }
+          return 0;
+        }
+        break;
       case WM_NCLBUTTONDOWN:
         if (platform->mClientDecorations) {
           if (wParam == HTCLOSE) {
