@@ -22,9 +22,6 @@
 include("${CMAKE_CURRENT_LIST_DIR}/../CoralCore/CoralCoreTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/CoralUITargets.cmake")
 
-# Where `ui::loadCatalogDirectory()` finds the shipped translation catalogues (see
-# docs/UI_API_GUIDE.md). A consumer that ships its own catalogues can ignore it.
-set(CoralUI_I18N_DIR "${PACKAGE_PREFIX_DIR}/share/coral/i18n")
 
 set(_coral_ui_include "${PACKAGE_PREFIX_DIR}/include")
 set(_coral_ui_libdirs "${PACKAGE_PREFIX_DIR}/lib/@CORAL_UI_LIB_SUBDIR@" "${PACKAGE_PREFIX_DIR}/lib")

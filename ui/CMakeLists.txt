@@ -928,12 +928,10 @@ coral_ui_install(${TARGET})
 
 install(DIRECTORY ${PUBLIC_HDR_DIR}/coral/ui DESTINATION include/coral)
 
-# Translation catalogues belong to the SDK, not to the demo: `loadCatalogDirectory()` takes a
-# directory, so the installed `share/coral/i18n` is the packaging contract (`CoralUI_I18N_DIR` in the
-# package config points at it). Only the catalogues ship -- the rest of `resources/` is development
-# material.
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources/i18n/ DESTINATION share/coral/i18n
-    FILES_MATCHING PATTERN "*.catalog")
+# Translation catalogues are the application's business: the framework draws its own default strings
+# (`tr("ui.textinput.cut", "Cut")`), and a program that wants another language loads its own directory
+# with `ui::loadCatalogDirectory()`. Shipping a sample catalogue here would only invite a program to
+# depend on keys this repository may change.
 
 if (CORAL_BUILD_TESTS)
   enable_testing()
