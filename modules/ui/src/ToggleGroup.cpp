@@ -75,7 +75,7 @@ Size ToggleGroup::measure(const Size& available) {
 void ToggleGroup::layout() {
   float left = bounds().getLeft();
   for (const auto& button: mButtons) {
-    const Size size = button->measure({});
+    const Size size = button->layoutSize();
     button->setBounds(Rect::MakeXYWH(left, bounds().getTop(), size.width, bounds().getHeight()));
     button->layout();
     left += size.width + mGap;

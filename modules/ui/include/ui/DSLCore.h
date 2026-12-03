@@ -54,12 +54,20 @@ enum class Density {
  *
  * The DSL reads the current theme from here; widgets that do not pass an explicit font or colour use
  * `theme.body`/`theme.title` and the theme's text roles. Scopes nest, and the previous theme is
- * restored on destruction. A compact scope owns a copy with its spacing scale reduced.
+ * restored on destruction.
+ *
+ * A scope constructed from a reference borrows it: the caller guarantees it outlives the scope. A
+ * scope constructed from a temporary *owns* the value instead -- `ThemeScope scope(Theme::dark());`
+ * is the common spelling, and borrowing the temporary would leave `theme()` reading a destroyed
+ * object at the end of that statement (AddressSanitizer reports it as stack-use-after-scope). A
+ * compact scope always owns a copy, because it rewrites the spacing scale.
  */
 class ThemeScope {
  public:
   explicit ThemeScope(const Theme& theme);
+  explicit ThemeScope(Theme&& theme);
   ThemeScope(const Theme& theme, Density density);
+  ThemeScope(Theme&& theme, Density density);
   ~ThemeScope();
 
   ThemeScope(const ThemeScope&) = delete;

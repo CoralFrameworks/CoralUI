@@ -932,7 +932,7 @@ TEST(UiControls, RatingSelectsStarsWithPointerAndKeys) {
   EXPECT_EQ(rating.value(), 5);
   EXPECT_TRUE(rating.performAccessibilityAction(AccessibilityAction::SetValue, "3"));
   EXPECT_EQ(rating.value(), 3);
-  EXPECT_EQ(rating.defaultStyleName(), "rating");
+  EXPECT_STREQ(rating.defaultStyleName(), "rating");
   EXPECT_EQ(rating.accessibleRange()->maximum, 5.0);
   rating.setReadOnly(true);
   EXPECT_TRUE(rating.readOnly());
@@ -1520,6 +1520,59 @@ TEST(UiControls, ComboBoxEditsAndSelectsOptions) {
   EXPECT_EQ(combo.accessibleValue(), "x");
 }
 
+TEST(UiControls, AComboBoxDropdownMatchesTheCombosWidth) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  Window::Options options;
+  options.headless = true;
+  options.rendererBackend = RendererBackend::Raster;
+  options.width = 600;
+  options.height = 400;
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no raster window is available";
+
+  auto root = std::make_shared<Layer>();
+  root->setBounds(Rect::MakeWH(600.0f, 400.0f));
+  auto combo = std::make_shared<ComboBox>(
+    std::vector<std::string>{ "Run all", "Debug" }, font);
+  // A page stretches the combo far past the width its labels need; the dropdown follows the control.
+  combo->setBounds(Rect::MakeXYWH(20.0f, 40.0f, 420.0f, 32.0f));
+  root->addChild(combo);
+  window->setRoot(root);
+
+  PointerEvent click;
+  click.position = { 430.0f, 56.0f };
+  click.button = PointerButton::Primary;
+  ASSERT_TRUE(combo->onPointerDown(click)) << "the arrow opens the dropdown";
+
+  Menu* menu = nullptr;
+  for (const std::shared_ptr<Layer>& child: root->children()) {
+    if (auto* candidate = dynamic_cast<Menu*>(child.get())) menu = candidate;
+  }
+  ASSERT_NE(menu, nullptr) << "the open dropdown is hosted by the window root";
+  EXPECT_FLOAT_EQ(menu->panelBounds().getWidth(), 420.0f);
+  EXPECT_FLOAT_EQ(menu->panelBounds().getLeft(), 20.0f);
+  EXPECT_GE(menu->panelBounds().getTop(), combo->bounds().getBottom());
+}
+
+TEST(UiControls, AComboBoxMeasuresItsWidestOption) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  ComboBox shortCombo({ "Coral", "C++" }, font, "Coral");
+  EXPECT_FLOAT_EQ(shortCombo.measure({}).width, 100.0f)
+    << "the default minimum still applies to a short list";
+
+  ComboBox longCombo({ "Experimental hardware decoder (H.265 10-bit HDR)" }, font);
+  EXPECT_GT(longCombo.measure({}).width, 300.0f)
+    << "a long option widens the field instead of being clipped";
+
+  longCombo.setMinimumWidth(120.0f);
+  EXPECT_FLOAT_EQ(longCombo.minimumWidth(), 120.0f);
+  ComboBox narrow({ "a", "b" }, font);
+  narrow.setMinimumWidth(60.0f);
+  EXPECT_FLOAT_EQ(narrow.measure({}).width, 60.0f);
+}
+
 TEST(UiControls, TimeFieldFormatsAndNudgesTime) {
   const auto font = testFont();
   if (font == nullptr) {
@@ -1619,7 +1672,7 @@ TEST(UiControls, StatusBarCarriesLeftAndRightText) {
   EXPECT_EQ(bar.leftText(), "Ready");
   EXPECT_EQ(bar.rightText(), "1 item");
   EXPECT_EQ(bar.measure({ 400.0f, 0.0f }).height, 24.0f);
-  EXPECT_EQ(bar.defaultStyleName(), "statusbar");
+  EXPECT_STREQ(bar.defaultStyleName(), "statusbar");
   bar.setLeftText("Busy");
   EXPECT_EQ(bar.accessibleValue(), "Busy");
   bar.setHeight(28.0f);
@@ -1660,7 +1713,7 @@ TEST(UiControls, ToolbarLaysOutFixedAndFlexibleItems) {
   EXPECT_EQ(toolbar.itemCount(), 3);
   EXPECT_GT(fixed->bounds().getWidth(), 0.0f);
   EXPECT_GT(flexible->bounds().getWidth(), fixed->bounds().getWidth());
-  EXPECT_EQ(toolbar.defaultStyleName(), "toolbar");
+  EXPECT_STREQ(toolbar.defaultStyleName(), "toolbar");
   toolbar.setBounds(Rect::MakeWH(320.0f, 120.0f));
   toolbar.layout();
   EXPECT_LT(fixed->bounds().getHeight(), 100.0f);
@@ -1810,7 +1863,7 @@ TEST(UiControls, SpinnerExposesLoadingSemantics) {
   Spinner spinner;
   EXPECT_EQ(spinner.accessibleRole(), AccessibilityRole::ProgressIndicator);
   EXPECT_EQ(spinner.accessibleValue(), "Loading");
-  EXPECT_EQ(spinner.defaultStyleName(), "spinner");
+  EXPECT_STREQ(spinner.defaultStyleName(), "spinner");
   spinner.setColor(graphics::Color::MakeRGBA8(255, 100, 50, 255));
   EXPECT_TRUE(spinner.spinning() == false);
   spinner.start();
@@ -1850,7 +1903,7 @@ TEST(UiControls, BadgeMeasuresItsText) {
   EXPECT_GE(size.height, 18.0f);
   EXPECT_EQ(badge.text(), "12");
   EXPECT_EQ(badge.accessibleValue(), "12");
-  EXPECT_EQ(badge.defaultStyleName(), "badge");
+  EXPECT_STREQ(badge.defaultStyleName(), "badge");
   badge.setText("999+");
   EXPECT_EQ(badge.accessibleValue(), "999+");
   badge.setDot(true);
@@ -1876,7 +1929,7 @@ TEST(UiControls, CardLaysOutItsTitleAndContent) {
   EXPECT_GT(content->bounds().getTop(), card.bounds().getTop());
   EXPECT_LT(headerAction->bounds().getRight(), card.bounds().getRight());
   EXPECT_GE(headerAction->bounds().getTop(), card.bounds().getTop());
-  EXPECT_EQ(card.defaultStyleName(), "card");
+  EXPECT_STREQ(card.defaultStyleName(), "card");
   card.setHeaderHeight(40.0f);
   card.setRadius(8.0f);
   card.setBounds(Rect::MakeWH(300.0f, 160.0f));
@@ -1897,7 +1950,7 @@ TEST(UiControls, EmptyStateLaysOutTitleAndAction) {
   empty.layout();
   EXPECT_GT(action->bounds().getTop(), empty.bounds().getTop());
   EXPECT_EQ(empty.accessibleName(), "Nothing here");
-  EXPECT_EQ(empty.defaultStyleName(), "emptystate");
+  EXPECT_STREQ(empty.defaultStyleName(), "emptystate");
   EXPECT_EQ(empty.icon(), nullptr);
   auto content = std::make_shared<TextLayer>("Extra", font);
   empty.setContent(content);
@@ -2129,7 +2182,7 @@ TEST(UiControls, ProgressRingClampsAndExposesRange) {
   EXPECT_DOUBLE_EQ(ring.value(), 1.0);
   ASSERT_TRUE(ring.accessibleRange().has_value());
   EXPECT_DOUBLE_EQ(ring.accessibleRange()->maximum, 1.0);
-  EXPECT_EQ(ring.defaultStyleName(), "progressring");
+  EXPECT_STREQ(ring.defaultStyleName(), "progressring");
   ring.setIndeterminate(true);
   EXPECT_TRUE(ring.indeterminate());
   EXPECT_EQ(ring.accessibleValue(), "Loading");

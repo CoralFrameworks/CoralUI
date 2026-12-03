@@ -100,6 +100,13 @@ void Toolbar::clear() {
 }
 
 Size Toolbar::measure(const Size& available) {
+  // The strip decides which items fit from the widths they report, so it measures them once, here,
+  // with the constraint it was given. `layout()` places those reported sizes; measuring again there
+  // would run a second measure with a different constraint.
+  for (const Item& item: mItems) {
+    if (item.layer != nullptr) item.layer->measure({ available.width, mHeight });
+  }
+  if (mOverflowButton != nullptr) mOverflowButton->measure({ available.width, mHeight });
   setMeasuredSize({ available.width, mHeight });
   return measuredSize();
 }
@@ -107,15 +114,15 @@ Size Toolbar::measure(const Size& available) {
 void Toolbar::layout() {
   const float stripHeight = std::min(bounds().getHeight(), mHeight);
   const float innerHeight = std::max(0.0f, stripHeight - mPadding * 2.0f);
-  const float overflowWidth = mOverflowButton != nullptr
-    ? mOverflowButton->measure({}).width : 0.0f;
+  const Size overflowSize = mOverflowButton != nullptr ? mOverflowButton->layoutSize() : Size{};
+  const float overflowWidth = overflowSize.width;
   float fixed = mPadding * 2.0f;
   int flexibleCount = 0;
   for (const Item& item: mItems) {
     if (item.separator) fixed += 1.0f;
     else if (item.layer != nullptr) {
       if (item.flexible) ++flexibleCount;
-      else fixed += item.layer->measure({}).width + mGap;
+      else fixed += item.layer->layoutSize().width + mGap;
     }
   }
   mHasOverflow = mOverflowButton != nullptr && mOverflowMenu != nullptr &&
@@ -133,7 +140,7 @@ void Toolbar::layout() {
       continue;
     }
     if (item.layer == nullptr) continue;
-    const float width = item.flexible ? flexibleWidth : item.layer->measure({}).width;
+    const float width = item.flexible ? flexibleWidth : item.layer->layoutSize().width;
     const bool fits = !mHasOverflow || left + width <= bounds().getLeft() + available - mPadding;
     item.visible = fits;
     item.layer->setVisible(fits);
@@ -163,8 +170,8 @@ void Toolbar::layout() {
     if (mHasOverflow) {
       mOverflowButton->setBounds(Rect::MakeXYWH(
         bounds().getRight() - mPadding - overflowWidth,
-        bounds().getTop() + (stripHeight - mOverflowButton->measure({}).height) * 0.5f,
-        overflowWidth, mOverflowButton->measure({}).height));
+        bounds().getTop() + (stripHeight - overflowSize.height) * 0.5f,
+        overflowWidth, overflowSize.height));
       mOverflowButton->layout();
     }
   }

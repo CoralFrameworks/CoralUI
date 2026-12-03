@@ -19,6 +19,8 @@
 #include <ui/Clipboard.h>
 #include <ui/ClipboardMime.h>
 
+#include "LinuxHandles.h"
+
 #include <wayland-client.h>
 #if defined(CORAL_UI_WAYLAND_PRIMARY_SELECTION)
 #include "primary-selection-unstable-v1-client-protocol.h"
@@ -112,7 +114,8 @@ class WaylandClipboard final : public Clipboard {
       }
     }
 #endif
-    if (pipe(mPipe) != 0) {
+    int pipeFds[2] = { -1, -1 };
+    if (pipe(pipeFds) != 0) {
 #if defined(CORAL_UI_WAYLAND_PRIMARY_SELECTION)
       if (mPrimaryDevice != nullptr) zwp_primary_selection_device_v1_destroy(mPrimaryDevice);
       if (mPrimaryManager != nullptr) zwp_primary_selection_device_manager_v1_destroy(mPrimaryManager);
@@ -125,6 +128,8 @@ class WaylandClipboard final : public Clipboard {
       mDisplay = nullptr;
       return;
     }
+    mPipeRead.reset(pipeFds[0]);
+    mPipeWrite.reset(pipeFds[1]);
     mRunning = true;
     mThread = std::thread([this] { run(); });
   }
@@ -134,8 +139,6 @@ class WaylandClipboard final : public Clipboard {
     mRunning = false;
     wake();
     if (mThread.joinable()) mThread.join();
-    close(mPipe[0]);
-    close(mPipe[1]);
 #if defined(CORAL_UI_WAYLAND_PRIMARY_SELECTION)
     if (mPrimarySource != nullptr) zwp_primary_selection_source_v1_destroy(mPrimarySource);
     if (mPrimaryOffer != nullptr) zwp_primary_selection_offer_v1_destroy(mPrimaryOffer);
@@ -308,9 +311,9 @@ class WaylandClipboard final : public Clipboard {
 #endif
 
   void wake() const {
-    if (mPipe[1] >= 0) {
+    if (mPipeWrite) {
       const char byte = 1;
-      (void)!write(mPipe[1], &byte, 1);
+      (void)!write(mPipeWrite.get(), &byte, 1);
     }
   }
 
@@ -449,14 +452,14 @@ class WaylandClipboard final : public Clipboard {
   void run() {
     while (mRunning) {
       pollfd descriptors[2] = {
-        { mPipe[0], POLLIN, 0 },
+        { mPipeRead.get(), POLLIN, 0 },
         { wl_display_get_fd(mDisplay), POLLIN, 0 },
       };
       const int ready = poll(descriptors, 2, 100);
       if (ready < 0) continue;
       if ((descriptors[0].revents & POLLIN) != 0) {
         char buffer[64];
-        (void)!read(mPipe[0], buffer, sizeof(buffer));
+        (void)!read(mPipeRead.get(), buffer, sizeof(buffer));
         bool pendingOwner = false;
         bool readRequest = false;
 #if defined(CORAL_UI_WAYLAND_PRIMARY_SELECTION)
@@ -499,7 +502,8 @@ class WaylandClipboard final : public Clipboard {
   wl_data_source* mSource = nullptr;
   wl_data_offer* mOffer = nullptr;
   std::vector<std::string> mOfferMimes;
-  int mPipe[2] = { -1, -1 };
+  linuxdetail::UniqueFileDescriptor mPipeRead;
+  linuxdetail::UniqueFileDescriptor mPipeWrite;
   mutable std::mutex mMutex;
   mutable std::condition_variable mCv;
   ClipboardPayload mPayload;

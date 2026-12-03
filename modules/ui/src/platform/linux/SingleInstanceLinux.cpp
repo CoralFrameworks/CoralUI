@@ -16,6 +16,8 @@
 
 #include <ui/SingleInstance.h>
 
+#include "DBusHandles.h"
+
 #include "ApplicationLifecycleInternal.h"
 
 #include <dbus/dbus.h>
@@ -61,14 +63,13 @@ struct SingleInstance::Impl {
       running.store(false, std::memory_order_release);
       if (thread.joinable()) thread.join();
     }
-    if (connection != nullptr) {
-      if (primary) {
-        dbus_connection_unregister_object_path(connection, kObjectPath);
-        dbus_bus_release_name(connection, service.c_str(), nullptr);
-      }
-      dbus_connection_close(connection);
-      dbus_connection_unref(connection);
+    // The dispatch thread is joined before the connection can go; the wrapper then closes and
+    // unrefs it exactly once, including the paths that return early from `acquire`.
+    if (connection && primary) {
+      dbus_connection_unregister_object_path(connection.get(), kObjectPath);
+      dbus_bus_release_name(connection.get(), service.c_str(), nullptr);
     }
+    connection.reset();
   }
 
   void deliver(std::vector<std::string> files, const bool reopen) {
@@ -81,51 +82,41 @@ struct SingleInstance::Impl {
 
   void dispatchLoop() {
     while (running.load(std::memory_order_acquire)) {
-      dbus_connection_read_write_dispatch(connection, 100);
+      dbus_connection_read_write_dispatch(connection.get(), 100);
     }
   }
 
   bool sendActivate(const std::vector<std::string>& files) {
-    if (connection == nullptr || service.empty()) return false;
-    DBusMessage* message = dbus_message_new_method_call(service.c_str(), kObjectPath, kInterface,
-      "Activate");
-    if (message == nullptr) return false;
+    if (!connection || service.empty()) return false;
+    // The wrapper unrefs the call and the reply on every path; the five hand-written unrefs this
+    // replaced were each a place an early return could forget one.
+    linuxdetail::UniqueDBusMessage message(dbus_message_new_method_call(service.c_str(),
+      kObjectPath, kInterface, "Activate"));
+    if (!message) return false;
     DBusMessageIter root;
     DBusMessageIter array;
-    dbus_message_iter_init_append(message, &root);
-    if (!dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "s", &array)) {
-      dbus_message_unref(message);
-      return false;
-    }
+    dbus_message_iter_init_append(message.get(), &root);
+    if (!dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "s", &array)) return false;
     for (const std::string& file: files) {
       const char* value = file.c_str();
       if (!dbus_message_iter_append_basic(&array, DBUS_TYPE_STRING, &value)) {
         dbus_message_iter_abandon_container(&root, &array);
-        dbus_message_unref(message);
         return false;
       }
     }
-    if (!dbus_message_iter_close_container(&root, &array)) {
-      dbus_message_unref(message);
-      return false;
-    }
+    if (!dbus_message_iter_close_container(&root, &array)) return false;
     const dbus_bool_t reopen = files.empty() ? TRUE : FALSE;
-    if (!dbus_message_iter_append_basic(&root, DBUS_TYPE_BOOLEAN, &reopen)) {
-      dbus_message_unref(message);
-      return false;
-    }
+    if (!dbus_message_iter_append_basic(&root, DBUS_TYPE_BOOLEAN, &reopen)) return false;
     DBusError error;
     dbus_error_init(&error);
-    DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection, message, 1000,
-      &error);
-    dbus_message_unref(message);
-    if (reply != nullptr) dbus_message_unref(reply);
+    linuxdetail::UniqueDBusMessage reply(dbus_connection_send_with_reply_and_block(
+      connection.get(), message.get(), 1000, &error));
     if (dbus_error_is_set(&error)) dbus_error_free(&error);
-    return reply != nullptr;
+    return static_cast<bool>(reply);
   }
 
   std::string service;
-  DBusConnection* connection = nullptr;
+  linuxdetail::UniqueDBusConnection connection;
   bool primary = false;
   std::atomic<bool> running{ false };
   std::thread thread;
@@ -158,11 +149,8 @@ DBusHandlerResult handleMessage(DBusConnection* connection, DBusMessage* message
     }
   }
   self->deliver(std::move(files), reopen);
-  DBusMessage* reply = dbus_message_new_method_return(message);
-  if (reply != nullptr) {
-    dbus_connection_send(connection, reply, nullptr);
-    dbus_message_unref(reply);
-  }
+  linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+  if (reply) dbus_connection_send(connection, reply.get(), nullptr);
   return DBUS_HANDLER_RESULT_HANDLED;
 }
 
@@ -187,11 +175,11 @@ std::unique_ptr<SingleInstance> SingleInstance::acquire(const std::string_view i
   }
   dbus_connection_set_exit_on_disconnect(connection, FALSE);
   auto impl = std::make_unique<Impl>(serviceName(id));
-  impl->connection = connection;
+  impl->connection.reset(connection);
 
   DBusError requestError;
   dbus_error_init(&requestError);
-  const int result = dbus_bus_request_name(connection, impl->service.c_str(),
+  const int result = dbus_bus_request_name(impl->connection.get(), impl->service.c_str(),
     DBUS_NAME_FLAG_DO_NOT_QUEUE, &requestError);
   if (dbus_error_is_set(&requestError)) {
     dbus_error_free(&requestError);
@@ -199,7 +187,7 @@ std::unique_ptr<SingleInstance> SingleInstance::acquire(const std::string_view i
   }
   if (result == DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER) {
     impl->primary = true;
-    if (!dbus_connection_register_object_path(connection, kObjectPath, &objectVTable,
+    if (!dbus_connection_register_object_path(impl->connection.get(), kObjectPath, &objectVTable,
           impl.get())) {
       return nullptr;
     }

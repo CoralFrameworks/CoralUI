@@ -59,6 +59,10 @@ Size Link::measure(const Size& available) {
   return measuredSize();
 }
 
+Size Link::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void Link::drawSelf(RenderContext& context) {
   if (mFont == nullptr) return;
   const Color color = mFocused ? mFocusColor : (mHovered ? mHoverColor : mColor);

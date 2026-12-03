@@ -93,6 +93,10 @@ Size SegmentedControl::measure(const Size& available) {
   return measuredSize();
 }
 
+Size SegmentedControl::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void SegmentedControl::layout() {
   float left = bounds().getLeft();
   for (size_t index = 0; index < mAccessibilityItems.size() && index < mSegments.size(); ++index) {

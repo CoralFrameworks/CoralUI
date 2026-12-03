@@ -790,6 +790,23 @@ public:
    */
   [[nodiscard]] virtual Size intrinsicSize() const;
 
+  /**
+   * The smallest size this layer can be squeezed to without distorting what it draws; {-1,-1} means
+   * "no opinion".
+   *
+   * A container that distributes a bounded extent may have to give a child less than it measured.
+   * A text leaf reflows, so its floor is small; a control that draws one line of fixed content (a
+   * button's label) cannot reflow, and reports that content size here so the line overflows its
+   * container instead of compressing the control -- which is what a desktop layout does when a
+   * window is narrower than its fixed-size controls.
+   *
+   * The effective floor is `max(LayoutParams::minWidth/minHeight, minimumSize())`: the caller's
+   * explicit hint stays authoritative when it is larger. A container should ask only where it has to
+   * withhold space, because answering can cost a content pass (text has to shape to know its widest
+   * unbreakable run).
+   */
+  [[nodiscard]] virtual Size minimumSize() const;
+
   /** Distance from the layer top to its first text baseline, or -1 when it has none. */
   [[nodiscard]] virtual float baselineOffset() const;
 
@@ -807,6 +824,22 @@ public:
 
   /** Arranges children inside this layer's bounds. Parents call it after assigning the bounds. */
   virtual void layout();
+
+  /**
+   * The size a child reported during the measure pass, measuring it only when nothing ever did.
+   *
+   * The pipeline is: a parent measures its children with the constraint it was given, a child
+   * reports the size its content needs, and `layout()` places that reported size. Measuring again
+   * from `layout()` breaks the contract in two ways: the child is shaped twice, and the second pass
+   * uses a *different* constraint than the one the parent passed down, so a text child re-wraps at
+   * it and the container draws a size the measure pass never produced.
+   *
+   * Use `intrinsicSize()` when a size is needed *ahead* of placing the child (it is a query, not a
+   * measurement), and this accessor when the placement needs the number the child reported. The
+   * fallback covers a tree that was laid out without ever being measured -- a layer given bounds and
+   * `layout()` called directly, which recycled rows and tests do.
+   */
+  [[nodiscard]] Size layoutSize();
 
   /**
    * A solid fill painted behind this layer's own content and children.
@@ -1355,6 +1388,18 @@ protected:
   /** Caches a leaf's `drawSelf` as a device-space DrawList and appends it while the state matches. */
   void drawSelfCached(RenderContext& context);
   void addDamage(const Rect& localBounds);
+
+ protected:
+  /**
+   * The `minimumSize()` floor for a control whose content is one fixed-size line.
+   *
+   * Such a control measures to the size its label needs and cannot reflow afterwards, so its own
+   * measurement is exactly the extent it must not be squeezed below. Controls that can reflow (text)
+   * or that clamp themselves to the offered space (an icon button) must not use it.
+   */
+  [[nodiscard]] Size fixedContentMinimum() const {
+    return mMeasured;
+  }
 
 private:
   std::string mAccessibleName;

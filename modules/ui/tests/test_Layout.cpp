@@ -15,12 +15,14 @@
  */
 
 #include <ui/ColorLayer.h>
+#include <ui/Button.h>
 #include <ui/Flex.h>
 #include <graphics/FontFallback.h>
 #include <ui/Accessibility.h>
 #include <ui/DockView.h>
 #include <ui/Grid.h>
 #include <ui/Layer.h>
+#include <ui/SectionHeader.h>
 #include <ui/ScrollView.h>
 #include <ui/Table.h>
 #include <ui/TableView.h>
@@ -200,6 +202,162 @@ TEST(UiLayout, RowShrinksOverflowingChildren) {
   row->layout();
   EXPECT_NEAR(first->bounds().getWidth(), 50.0f, 0.01f);
   EXPECT_NEAR(second->bounds().getWidth(), 50.0f, 0.01f);
+}
+
+/** A leaf whose content is one fixed line: it answers a floor and must not be squeezed past it. */
+class FlooredLayer final : public Layer {
+ public:
+  explicit FlooredLayer(const float width, const float height) : mSize{ width, height } {}
+
+  Size measure(const Size& available) override {
+    (void)available;
+    setMeasuredSize(mSize);
+    return mSize;
+  }
+
+  [[nodiscard]] Size minimumSize() const override {
+    return fixedContentMinimum();
+  }
+
+ private:
+  Size mSize;
+};
+
+TEST(UiLayout, ARowTakesTheDeficitFromTheItemsThatCanStillShrink) {
+  auto row = std::make_shared<Flex>(Axis::Row);
+  auto floored = std::make_shared<FlooredLayer>(80.0f, 20.0f);
+  auto loose = std::make_shared<FixedLayer>(80.0f, 20.0f);
+  row->addChild(floored);
+  row->addChild(loose);
+  row->measure({ 100.0f, 100.0f });
+  row->setBounds(Rect::MakeWH(100.0f, 100.0f));
+  row->layout();
+  EXPECT_FLOAT_EQ(floored->bounds().getWidth(), 80.0f)
+    << "content that cannot reflow keeps the width it measured";
+  EXPECT_FLOAT_EQ(loose->bounds().getWidth(), 20.0f)
+    << "the whole deficit comes out of the item that can still shrink";
+}
+
+TEST(UiLayout, AnExplicitlySizedItemKeepsThatSize) {
+  auto row = std::make_shared<Flex>(Axis::Row);
+  auto floored = std::make_shared<FlooredLayer>(80.0f, 20.0f);
+  LayoutParams params;
+  params.basis = 40.0f;
+  params.shrink = 0.0f;
+  floored->setLayoutParams(params);
+  auto loose = std::make_shared<FixedLayer>(80.0f, 20.0f);
+  row->addChild(floored);
+  row->addChild(loose);
+  row->measure({ 100.0f, 100.0f });
+  row->setBounds(Rect::MakeWH(100.0f, 100.0f));
+  row->layout();
+  EXPECT_FLOAT_EQ(floored->bounds().getWidth(), 40.0f)
+    << "the content floor is for auto-sized items, not an override of an explicit basis";
+  EXPECT_FLOAT_EQ(loose->bounds().getWidth(), 60.0f);
+}
+
+TEST(UiLayout, ARowOverflowsWhenEveryItemIsAtItsContentFloor) {
+  auto row = std::make_shared<Flex>(Axis::Row);
+  auto first = std::make_shared<FlooredLayer>(80.0f, 20.0f);
+  auto second = std::make_shared<FlooredLayer>(80.0f, 20.0f);
+  row->addChild(first);
+  row->addChild(second);
+  row->measure({ 100.0f, 100.0f });
+  row->setBounds(Rect::MakeWH(100.0f, 100.0f));
+  row->layout();
+  EXPECT_FLOAT_EQ(first->bounds().getWidth(), 80.0f);
+  EXPECT_FLOAT_EQ(second->bounds().getWidth(), 80.0f);
+  EXPECT_FLOAT_EQ(second->bounds().getLeft(), 80.0f)
+    << "with nowhere left to shrink, the line hangs past the row instead of compressing both";
+}
+
+TEST(UiLayout, AButtonIsNeverSqueezedBelowItsLabel) {
+  const std::string path = std::string(CORAL_ASSETS_DIR) + "/fonts/NotoSansSC-Regular.otf";
+  const auto typeface = graphics::Typeface::fromFile(path);
+  if (typeface == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  const auto font = graphics::Font::create(typeface, 14.0f);
+
+  auto button = std::make_shared<Button>("Light mode", font);
+  const Size natural = button->measure({});
+  ASSERT_GT(natural.width, 0.0f);
+
+  auto row = std::make_shared<Flex>(Axis::Row);
+  row->addChild(std::make_shared<TextLayer>("Overview", font));
+  row->addChild(button);
+  // Far narrower than the label: the button keeps its own width and the row overflows, which is what
+  // a desktop window does at a width its fixed-size controls cannot fit.
+  row->measure({ 40.0f, 100.0f });
+  row->setBounds(Rect::MakeWH(40.0f, 100.0f));
+  row->layout();
+  EXPECT_FLOAT_EQ(button->bounds().getWidth(), natural.width);
+  EXPECT_GT(button->bounds().getRight(), 40.0f);
+}
+
+/** A leaf that counts its measurements, so a test can prove that layout does not measure again. */
+class CountingLayer final : public Layer {
+ public:
+  explicit CountingLayer(const float width, const float height) : mSize{ width, height } {}
+
+  Size measure(const Size& available) override {
+    (void)available;
+    ++measures;
+    setMeasuredSize(mSize);
+    return mSize;
+  }
+
+  int measures = 0;
+
+ private:
+  Size mSize;
+};
+
+TEST(UiLayout, LayingAContainerOutDoesNotMeasureItsChildrenAgain) {
+  const std::string path = std::string(CORAL_ASSETS_DIR) + "/fonts/NotoSansSC-Regular.otf";
+  const auto typeface = graphics::Typeface::fromFile(path);
+  if (typeface == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  const auto font = graphics::Font::create(typeface, 14.0f);
+
+  auto header = std::make_shared<SectionHeader>("Library", font, "3 items");
+  auto action = std::make_shared<CountingLayer>(60.0f, 24.0f);
+  header->setAction(action);
+
+  const Size measured = header->measure({ 400.0f, 0.0f });
+  ASSERT_EQ(action->measures, 1) << "the measure pass measures the action exactly once";
+
+  header->setBounds(Rect::MakeWH(400.0f, measured.height));
+  header->layout();
+  EXPECT_EQ(action->measures, 1)
+    << "layout places the size the child reported instead of measuring it a second time";
+  EXPECT_FLOAT_EQ(action->bounds().getWidth(), 60.0f);
+  EXPECT_FLOAT_EQ(action->bounds().getRight(), 400.0f);
+}
+
+TEST(UiLayout, TextKeepsItsWidestUnbreakableRunAsItsFloor) {
+  const std::string path = std::string(CORAL_ASSETS_DIR) + "/fonts/NotoSansSC-Regular.otf";
+  const auto typeface = graphics::Typeface::fromFile(path);
+  if (typeface == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  const auto font = graphics::Font::create(typeface, 14.0f);
+
+  TextLayer label("Overview of the gallery", font);
+  const float floor = label.minimumSize().width;
+  const float whole = label.intrinsicSize().width;
+  EXPECT_GT(floor, 0.0f);
+  EXPECT_LT(floor, whole) << "a multi-word line reflows, so it is narrower than the whole line";
+  EXPECT_GE(floor + 0.5f, font->measureWidth("Overview"))
+    << "but it cannot be narrower than its widest word";
+}
+
+TEST(UiLayout, AnEllipsizedLineHasNoContentFloor) {
+  const std::string path = std::string(CORAL_ASSETS_DIR) + "/fonts/NotoSansSC-Regular.otf";
+  const auto typeface = graphics::Typeface::fromFile(path);
+  if (typeface == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  const auto font = graphics::Font::create(typeface, 14.0f);
+
+  TextLayer label("A single line that truncates", font);
+  label.setMaxLines(1);
+  label.setEllipsis(true);
+  EXPECT_FLOAT_EQ(label.minimumSize().width, 0.0f)
+    << "truncation is the text's answer to a box narrower than its content";
 }
 
 TEST(UiLayout, GridPlacesChildrenInRowsAndColumns) {

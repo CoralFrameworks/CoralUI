@@ -24,6 +24,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
+#include "Win32Handles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,20 +34,7 @@ namespace coral::ui {
 namespace {
 
 /** A screen DC is only used to convert the selected LOGFONT height back to points. */
-class ScreenDc final {
- public:
-  ScreenDc() : mDc(GetDC(nullptr)) {}
-  ~ScreenDc() {
-    if (mDc != nullptr) ReleaseDC(nullptr, mDc);
-  }
-  ScreenDc(const ScreenDc&) = delete;
-  ScreenDc& operator=(const ScreenDc&) = delete;
-
-  [[nodiscard]] HDC get() const noexcept { return mDc; }
-
- private:
-  HDC mDc = nullptr;
-};
+using ScreenDc = win32detail::UniqueScreenDc;
 
 } // namespace anonymous
 

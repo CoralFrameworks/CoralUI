@@ -487,6 +487,27 @@ void Flex::layout() {
       }
     } else if (used > innerMain && totalShrink > 0.0f) {
       const float overflow = used - innerMain;
+      // A child that cannot reflow answers a floor here, and the deficit has to come from the items
+      // that still can. The floor is asked for only on this branch: a line that fits never needs it,
+      // and answering can shape content (text's widest unbreakable run).
+      //
+      // A container with no main extent has not been sized yet (a recycled row is laid out once
+      // before its width is known). Handing a provisional width to a text child there is worse than
+      // handing it none: the child re-breaks at the provisional width and keeps those breaks.
+      //
+      // An item the caller sized explicitly keeps that size: the content floor is what an *auto*
+      // sized item refuses to go below, not an override of `basis`/percentage.
+      if (innerMain > 0.0f) {
+        for (const size_t index: line) {
+          FlexItem& item = items[index];
+          const LayoutParams& params = item.layer->layoutParams();
+          const bool explicitMain = params.basis >= 0.0f ||
+            (mAxis == Axis::Row ? params.widthPercent : params.heightPercent) >= 0.0f;
+          if (explicitMain) continue;
+          const float floorMain = mainOf(item.layer->minimumSize(), mAxis);
+          if (floorMain > item.minMain) item.minMain = floorMain;
+        }
+      }
       float shrinkWeight = 0.0f;
       for (const size_t index: line) {
         const FlexItem& item = items[index];

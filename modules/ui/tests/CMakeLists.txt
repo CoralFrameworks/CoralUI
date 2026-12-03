@@ -21,8 +21,8 @@ add_executable(test_ui
     test_NumberFormat.cpp
     test_DateFormat.cpp
     test_RecyclingListView.cpp
-    test_M3.cpp
-    test_M4.cpp
+    test_Interaction.cpp
+    test_WindowHeadless.cpp
     test_DPI_RichText.cpp
     test_TextLayoutOptions.cpp
     test_SystemFonts.cpp

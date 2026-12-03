@@ -14,6 +14,14 @@
  * limitations under the License.
  */
 
+/**
+ * Interaction behavior: how controls respond to input and lay out their own content -- text layout
+ * and editing, scrolling, buttons, lists, menus and dialogs.
+ *
+ * Construction, measuring and theming of every widget live in `test_Controls.cpp`; the cases here
+ * drive the widgets the way a user does.
+ */
+
 #include <ui/Button.h>
 #include <ui/Dialog.h>
 #include <ui/ListView.h>
@@ -329,6 +337,30 @@ TEST(UiMenu, AnchorsInsideTheParentAndOpensASubmenu) {
   right.key = Key::Right;
   menu->onKeyDown(right);
   EXPECT_TRUE(submenu->isOpen());
+}
+
+TEST(UiMenu, ADropdownIsAtLeastAsWideAsTheControlThatOpenedIt) {
+  const auto font = testFont(14.0f);
+  if (font == nullptr) {
+    GTEST_SKIP() << "the UI test font is not available";
+  }
+  auto root = std::make_shared<Layer>();
+  root->setBounds(Rect::MakeWH(600.0f, 400.0f));
+  auto menu = std::make_shared<Menu>(font);
+  menu->addItem("Run all", [] {});
+  menu->addItem("Debug", [] {});
+  root->addChild(menu);
+
+  // A combo box stretched by its page is much wider than its items; the dropdown follows it.
+  menu->showAt(Rect::MakeXYWH(40.0f, 100.0f, 420.0f, 32.0f));
+  EXPECT_FLOAT_EQ(menu->panelBounds().getWidth(), 420.0f)
+    << "a dropdown matches its anchor instead of hugging its labels";
+  EXPECT_FLOAT_EQ(menu->panelBounds().getLeft(), 40.0f);
+
+  // A point anchor (a context menu, every submenu) has no width to match and keeps the content width.
+  const float contentWidth = menu->measure({}).width;
+  menu->showAt(Point{ 100.0f, 100.0f });
+  EXPECT_FLOAT_EQ(menu->panelBounds().getWidth(), contentWidth);
 }
 
 TEST(UiMenu, CheckRadioAndIconItemsUpdateTheirState) {

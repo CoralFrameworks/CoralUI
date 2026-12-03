@@ -71,8 +71,6 @@ Theme themeWithAccent(const Theme& base, const Color accent) {
   return next;
 }
 
-
-
 /** Logical pixels the pointer must travel before a press becomes a platform drag-out. */
 constexpr float kDragOutThreshold = 4.0f;
 
@@ -196,7 +194,7 @@ struct WindowImpl final : detail::WindowHost {
   Layer* hoverDragTarget = nullptr;
   DragEffect hoverDragEffect = DragEffect::None;
   DragEffect dragEffect = DragEffect::None;
-  Rect damage {};
+  Rect damage{};
   bool hasDamage = false;
   Layer* focused = nullptr;
   Layer* hovered = nullptr;
@@ -225,6 +223,8 @@ struct WindowImpl final : detail::WindowHost {
   bool recoveryInFlight = false;
   bool running = true;
   bool inFrame = false;
+  /** Set by a present that failed only because the swapchain was stale; consumed by `renderFrame`. */
+  bool staleFrameRetryPending = false;
   int frameCount = 0;
   std::function<void()> frameCallback;
   std::function<void(bool)> activeChanged;
@@ -241,6 +241,7 @@ struct WindowImpl final : detail::WindowHost {
       if (callback) callback();
     }
   }
+
   double lastFrameMilliseconds = 0.0;
   double totalFrameMilliseconds = 0.0;
   std::string diagnostics;
@@ -302,7 +303,7 @@ struct WindowImpl final : detail::WindowHost {
       Rect logicalDamage;
       const bool mapped = root->collectDamage(logicalDamage);
       const bool dirtyWithoutRect = root->subtreeNeedsPaint() &&
-        (logicalDamage.getWidth() <= 0.0f || logicalDamage.getHeight() <= 0.0f);
+                                    (logicalDamage.getWidth() <= 0.0f || logicalDamage.getHeight() <= 0.0f);
       if (!mapped || dirtyWithoutRect) {
         frameDamage = Rect::MakeLTRB(0.0f, 0.0f, static_cast<float>(width),
           static_cast<float>(height));
@@ -326,7 +327,7 @@ struct WindowImpl final : detail::WindowHost {
       Rect overlayDamage;
       const bool mapped = userOverlay->collectDamage(overlayDamage);
       const bool dirtyWithoutRect = userOverlay->subtreeNeedsPaint() &&
-        (overlayDamage.getWidth() <= 0.0f || overlayDamage.getHeight() <= 0.0f);
+                                    (overlayDamage.getWidth() <= 0.0f || overlayDamage.getHeight() <= 0.0f);
       if (!mapped || dirtyWithoutRect) {
         frameDamage = Rect::MakeLTRB(0.0f, 0.0f, static_cast<float>(width),
           static_cast<float>(height));
@@ -346,8 +347,8 @@ struct WindowImpl final : detail::WindowHost {
     }
     const float fullArea = static_cast<float>(width) * static_cast<float>(height);
     const bool damaged = platform != nullptr && platform->supportsDamageRects() &&
-      frameDamage.getWidth() > 0.0f && frameDamage.getHeight() > 0.0f &&
-      frameDamage.getWidth() * frameDamage.getHeight() < fullArea * 0.9f;
+                         frameDamage.getWidth() > 0.0f && frameDamage.getHeight() > 0.0f &&
+                         frameDamage.getWidth() * frameDamage.getHeight() < fullArea * 0.9f;
     if (partial != nullptr) *partial = damaged;
     return frameDamage;
   }
@@ -514,8 +515,9 @@ struct WindowImpl final : detail::WindowHost {
     for (Layer* layer = hit; layer != nullptr; layer = layer->parent()) {
       // The overlay and the page behind it are not drop targets during an internal drag.
       if (layer == overlays.get()) break;
-      const DragEffect candidate = layer == dragTarget ? layer->onDragOver(event)
-                                                       : layer->onDragEnter(event);
+      const DragEffect candidate = layer == dragTarget
+                                     ? layer->onDragOver(event)
+                                     : layer->onDragEnter(event);
       if (candidate != DragEffect::None) {
         acceptor = layer;
         effect = candidate;
@@ -656,7 +658,7 @@ struct WindowImpl final : detail::WindowHost {
         if (best.layer == nullptr || candidate.priority > best.priority ||
             (candidate.priority == best.priority && candidate.depth > best.depth) ||
             (candidate.priority == best.priority && candidate.depth == best.depth &&
-              candidate.order > best.order)) {
+             candidate.order > best.order)) {
           best = candidate;
         }
       }
@@ -782,7 +784,7 @@ struct WindowImpl final : detail::WindowHost {
     // receiving moves after the pointer leaves the window, which is the whole point of the capture.
     Layer* captured = publicPointerCapture.lock().get();
     const bool capturedEvent = captured != nullptr &&
-      (publicPointerCaptureId == 0 || publicPointerCaptureId == event.pointerId);
+                               (publicPointerCaptureId == 0 || publicPointerCaptureId == event.pointerId);
     if (!event.inside) {
       // The pointer left the window: drop hover so no control stays highlighted while the pointer is
       // elsewhere. A captured control still receives the event through the platform's implicit grab.
@@ -855,7 +857,7 @@ struct WindowImpl final : detail::WindowHost {
           continue;
         }
         if (std::optional<DragPayload> payload = layer->dragOutProvider()();
-            payload.has_value() && !payload->empty()) {
+          payload.has_value() && !payload->empty()) {
           dragOutPayload = std::move(*payload);
           dragOutOrigin = logical.position;
           dragOutPending = true;
@@ -896,8 +898,8 @@ struct WindowImpl final : detail::WindowHost {
     PointerEvent logical = event;
     logical.position = { event.position.x / uiScale, event.position.y / uiScale };
     Layer* target = pointerCapture != nullptr
-      ? pointerCapture
-      : (logical.inside ? root->hitTest(logical.position) : nullptr);
+                      ? pointerCapture
+                      : (logical.inside ? root->hitTest(logical.position) : nullptr);
     if (target == nullptr || !target->inputEnabled()) return false;
     Layer* boundary = overlays != nullptr && overlays->visible() ? overlays.get() : nullptr;
     for (Layer* layer = target; layer != nullptr; layer = layer->parent()) {
@@ -1063,8 +1065,8 @@ struct WindowImpl final : detail::WindowHost {
       // Equal priority keeps the child-first order; a parent recognizer can opt into priority.
       std::stable_sort(candidates.begin(), candidates.end(), [](const Layer* left,
           const Layer* right) {
-        return left->gesturePriority() > right->gesturePriority();
-      });
+          return left->gesturePriority() > right->gesturePriority();
+        });
       std::vector<bool> invoked(candidates.size(), false);
       for (size_t i = 0; i < candidates.size(); ++i) {
         Layer* layer = candidates[i];
@@ -1130,7 +1132,8 @@ struct WindowImpl final : detail::WindowHost {
     for (Layer* layer = hit; layer != nullptr; layer = layer->parent()) {
       if (layer == overlays.get()) break;
       const DragEffect candidate = (layer == externalDragTarget && phase != 0)
-        ? layer->onDragOver(event) : layer->onDragEnter(event);
+                                     ? layer->onDragOver(event)
+                                     : layer->onDragEnter(event);
       if (candidate != DragEffect::None) {
         acceptor = layer;
         effect = candidate;
@@ -1206,9 +1209,9 @@ struct WindowImpl final : detail::WindowHost {
   }
 
   void platformStateChanged(const bool maximizedValue, const bool minimizedValue,
-      const bool fullscreenValue) override {
+    const bool fullscreenValue) override {
     const bool changed = maximized != maximizedValue || minimized != minimizedValue ||
-      fullscreen != fullscreenValue;
+                         fullscreen != fullscreenValue;
     maximized = maximizedValue;
     minimized = minimizedValue;
     fullscreen = fullscreenValue;
@@ -1359,7 +1362,7 @@ struct WindowImpl final : detail::WindowHost {
     if (!child.running || child.platform == nullptr) return;
     const bool animating = child.root != nullptr && child.root->hasRunningAnimation();
     const bool limitPending = child.options.frameLimit > 0 &&
-      child.frameCount < child.options.frameLimit;
+                              child.frameCount < child.options.frameLimit;
     bool wanted = child.policy == FramePolicy::Continuous || animating || limitPending;
     if (!wanted && !child.occluded) {
       wanted = child.frameWanted.exchange(false, std::memory_order_acq_rel);
@@ -1434,7 +1437,7 @@ struct WindowImpl final : detail::WindowHost {
     const Point logical{ point.x / ui, point.y / ui };
     if (decorations == Window::Decorations::System) {
       return logical.x >= 0.0f && logical.y >= 0.0f && logical.x < logicalWidth &&
-               logical.y < logicalHeight
+             logical.y < logicalHeight
                ? WindowHit::Client
                : WindowHit::None;
     }
@@ -1485,11 +1488,14 @@ struct WindowImpl final : detail::WindowHost {
     hostOptions.nativeWindow = platform != nullptr ? platform->nativeWindow() : nullptr;
     switch (options.outputColorSpace) {
       case OutputColorSpace::DisplayP3:
-        hostOptions.outputColorSpace = backend::SwapchainColorSpace::DisplayP3; break;
+        hostOptions.outputColorSpace = backend::SwapchainColorSpace::DisplayP3;
+        break;
       case OutputColorSpace::ExtendedLinearP3:
-        hostOptions.outputColorSpace = backend::SwapchainColorSpace::ExtendedLinearP3; break;
+        hostOptions.outputColorSpace = backend::SwapchainColorSpace::ExtendedLinearP3;
+        break;
       case OutputColorSpace::Hdr10Pq:
-        hostOptions.outputColorSpace = backend::SwapchainColorSpace::Hdr10Pq; break;
+        hostOptions.outputColorSpace = backend::SwapchainColorSpace::Hdr10Pq;
+        break;
       case OutputColorSpace::Srgb:
       default:
         if (options.hdrOutput) hostOptions.outputColorSpace = backend::SwapchainColorSpace::Hdr10Pq;
@@ -1601,7 +1607,7 @@ struct WindowImpl final : detail::WindowHost {
       double presentMilliseconds = 0.0;
       std::chrono::steady_clock::time_point submittedAt{};
       std::chrono::steady_clock::time_point presentedAt{};
-          bool presented = false;
+      bool presented = false;
       bool failed = false;
     } frame;
     frame.windowId = completion.windowId;
@@ -1614,8 +1620,9 @@ struct WindowImpl final : detail::WindowHost {
     queueUiTask([this, frame] {
       if (frame.windowId != 0 && frame.windowId != renderWindowId) return;
       if (frame.failed) {
-        diagnostics = threadedHost != nullptr ? threadedHost->diagnostics()
-                                              : "the render host failed a frame";
+        diagnostics = threadedHost != nullptr
+                        ? threadedHost->diagnostics()
+                        : "the render host failed a frame";
         // Unlike the immediate path, an asynchronous submit never makes `renderFrame()` return false,
         // so a failed present is the only device-lost signal this path gets. Recover once, on the UI
         // thread, instead of leaving the window stuck on a dead device.
@@ -1732,7 +1739,7 @@ struct WindowImpl final : detail::WindowHost {
       // and the plan is enabled. Everything else records the whole tree as before, which is the packet an
       // ordinary frame has always carried.
       const bool planMode = Window::framePlanEnabled() && platform->supportsBoundarySubmission() &&
-        root != nullptr && root->subtreeHasBoundary();
+                            root != nullptr && root->subtreeHasBoundary();
       if (planMode) context.setPlanSink(&plannedItems);
       Layer::beginAnimationFrame();
       root->draw(context);
@@ -1818,8 +1825,10 @@ struct WindowImpl final : detail::WindowHost {
     lastFrameCompositeItems = 0;
     lastFrameLentBytes = 0;
     lastFramePresentItems = 0;
-    lastDamageRatio = damaged ? (frameDamage.getWidth() * frameDamage.getHeight()) /
-        std::max(1.0f, static_cast<float>(width) * static_cast<float>(height)) : 0.0;
+    lastDamageRatio = damaged
+                        ? (frameDamage.getWidth() * frameDamage.getHeight()) /
+                          std::max(1.0f, static_cast<float>(width) * static_cast<float>(height))
+                        : 0.0;
     ++frameCount;
     lastFrameMilliseconds = timings.total;
     totalFrameMilliseconds += timings.total;
@@ -1836,7 +1845,24 @@ struct WindowImpl final : detail::WindowHost {
    *        that wait serialises the window server's own loop, so an interactive frame is drawn as
    *        soon as it is asked for. `renderFrameNow` is the only caller allowed to skip it.
    */
+  /**
+   * Renders and presents one frame, retrying once when the swapchain went stale.
+   *
+   * A compositor can reconfigure a surface between the acquire and the swap -- a Wayland window that
+   * maps while its configure is still in flight presents OutOfDate on its very first frame. The
+   * platform rebuilds the swapchain and asks for one immediate retry; dropping the frame instead
+   * would leave a freshly mapped window blank, and ending the run (the old behaviour) closed the
+   * application on a resize race.
+   */
   bool renderFrame(const bool pace = true) {
+    staleFrameRetryPending = false;
+    if (renderFrameOnce(pace)) return true;
+    if (!staleFrameRetryPending) return false;
+    staleFrameRetryPending = false;
+    return renderFrameOnce(false);
+  }
+
+  bool renderFrameOnce(const bool pace) {
     uiAffinity.assertCurrentThread("Window::renderFrame");
     if (platform == nullptr || !running || inFrame) return false;
     if (threadedHost != nullptr) return renderThreadedFrame();
@@ -1856,7 +1882,7 @@ struct WindowImpl final : detail::WindowHost {
     // Diagnostic switch for A/B profiling: `CORAL_UI_NO_FRAME_PACING=1` removes the display-deadline
     // wait so a frame's own cost can be measured without the clock's pacing.
     if (const char* noPacing = std::getenv("CORAL_UI_NO_FRAME_PACING");
-        noPacing != nullptr && std::strcmp(noPacing, "0") != 0) {
+      noPacing != nullptr && std::strcmp(noPacing, "0") != 0) {
       waitForDisplay = false;
     }
     if (waitForDisplay) {
@@ -1899,13 +1925,26 @@ struct WindowImpl final : detail::WindowHost {
     if (canvas == nullptr) {
       diagnostics = platform->diagnostics();
       if (diagnostics.empty()) diagnostics = "the platform did not begin a frame";
+      if (std::getenv("CORAL_UI_PRESENT_DEBUG") != nullptr) {
+        std::fprintf(stderr, "coral: begin frame failed: %s\n", diagnostics.c_str());
+      }
       // A live resize invalidates the swapchain repeatedly. Ending the run loop here closed the
       // application on a size change; retry once the window manager has delivered another Configure,
       // and let the normal error path take over if the failure outlives the resize.
+      if (std::getenv("CORAL_UI_PRESENT_DEBUG") != nullptr) {
+        std::fprintf(stderr, "coral: frame not presented: %s (resizing=%d)\n", diagnostics.c_str(),
+          platform->isInteractivelyResizing() ? 1 : 0);
+      }
       if (platform->isInteractivelyResizing()) {
         markFrameNeeded();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         return true;
+      }
+      // A stale swapchain is transient: the platform has already rebuilt it, and the caller renders
+      // the frame again instead of treating the window as dead.
+      if (platform->takeStaleFrameRetry()) {
+        staleFrameRetryPending = true;
+        return false;
       }
       running = false;
       return false;
@@ -1950,7 +1989,7 @@ struct WindowImpl final : detail::WindowHost {
     // A plan frame repaints the whole target even when only part of it changed: the lists it lends are
     // whole-list submissions, so a scissored present would cut them.
     const bool planMode = Window::framePlanEnabled() && platform->supportsBoundarySubmission() &&
-      root != nullptr && root->subtreeHasBoundary();
+                          root != nullptr && root->subtreeHasBoundary();
 
     if (damaged && !planMode) {
       // Load the old target outside the damage; the clear covers only the dirty rectangle and the
@@ -1999,7 +2038,7 @@ struct WindowImpl final : detail::WindowHost {
           RenderContext::PlannedItem item;
           item.layer = overlay;
           item.translation = Point{ overlay->bounds().getLeft() * uiScale,
-            overlay->bounds().getTop() * uiScale };
+                                    overlay->bounds().getTop() * uiScale };
           plannedItems.push_back(item);
         };
         if (candidates != nullptr && candidates->visible()) {
@@ -2019,7 +2058,7 @@ struct WindowImpl final : detail::WindowHost {
     const auto paintEnd = std::chrono::steady_clock::now();
 
     const auto presentStart = std::chrono::steady_clock::now();
-        bool presented = false;
+    bool presented = false;
     if (planMode && !plannedItems.empty()) {
       std::vector<graphics::gpu::Surface::ListItem> items;
       for (const RenderContext::PlannedItem& planned: plannedItems) {
@@ -2067,8 +2106,8 @@ struct WindowImpl final : detail::WindowHost {
         lastFrameLentBytes = 0;
         lastFramePresentItems = 1;
       }
-  
-    if (damaged && !planMode) {
+
+      if (damaged && !planMode) {
         presented = platform->presentDamage(frameDamage);
         if (!presented) presented = platform->present();
       } else {
@@ -2076,15 +2115,27 @@ struct WindowImpl final : detail::WindowHost {
       }
     }
     clearFrameDamage();
-    if (!presented) {      diagnostics = platform->diagnostics();
+    if (!presented) {
+      diagnostics = platform->diagnostics();
       if (diagnostics.empty()) {
-        diagnostics = damaged ? "the platform did not present the damage frame"
-                              : "the platform did not present the frame";
+        diagnostics = damaged
+                        ? "the platform did not present the damage frame"
+                        : "the platform did not present the frame";
+      }
+      if (std::getenv("CORAL_UI_PRESENT_DEBUG") != nullptr) {
+        std::fprintf(stderr, "coral: frame not presented: %s (resizing=%d)\n", diagnostics.c_str(),
+          platform->isInteractivelyResizing() ? 1 : 0);
       }
       if (platform->isInteractivelyResizing()) {
         markFrameNeeded();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         return true;
+      }
+      // A stale swapchain is transient: the platform has already rebuilt it, and the caller renders
+      // the frame again instead of treating the window as dead.
+      if (platform->takeStaleFrameRetry()) {
+        staleFrameRetryPending = true;
+        return false;
       }
       running = false;
       return false;
@@ -2111,8 +2162,10 @@ struct WindowImpl final : detail::WindowHost {
     lastFrameCompositeItems = 0;
     lastFrameLentBytes = 0;
     lastFramePresentItems = 0;
-    lastDamageRatio = damaged ? (frameDamage.getWidth() * frameDamage.getHeight()) /
-        std::max(1.0f, static_cast<float>(width) * static_cast<float>(height)) : 0.0;
+    lastDamageRatio = damaged
+                        ? (frameDamage.getWidth() * frameDamage.getHeight()) /
+                          std::max(1.0f, static_cast<float>(width) * static_cast<float>(height))
+                        : 0.0;
 
     clock->onFramePresented(frameEnd);
     ++frameCount;
@@ -2126,7 +2179,7 @@ struct WindowImpl final : detail::WindowHost {
 namespace {
 /** -1 follows the environment, 0 forces off, 1 forces on (tests and the benchmark A/B need forcing). */
 std::atomic<int> gFramePlanOverride{ -1 };
-} // namespace
+} // namespace anonymous
 
 void Window::setFramePlanEnabled(const bool enabled) noexcept {
   gFramePlanOverride.store(enabled ? 1 : 0, std::memory_order_release);
@@ -2169,8 +2222,9 @@ Window::Window(std::unique_ptr<WindowImpl> impl) : mImpl(std::move(impl)) {
   mImpl->self = this;
   // A window starts with whatever the system says: high contrast, the light/dark preference and the
   // animation policy are all read here, and the platform reports a change when they move.
-  applySystemAppearance(mImpl->platform != nullptr ? mImpl->platform->systemAppearance()
-                                                   : SystemAppearance{});
+  applySystemAppearance(mImpl->platform != nullptr
+                          ? mImpl->platform->systemAppearance()
+                          : SystemAppearance{});
   // Route this window's accessibility events to its own platform. The notifier used to be one
   // per-thread slot, so a thread with several windows sent every event to the newest window, carrying
   // a node path that belonged to another tree.
@@ -2233,8 +2287,8 @@ std::unique_ptr<Window> Window::create(const Options& options) {
   }
   std::string platformDiagnostics;
   backend::Device* sharedDevice = options.sharedDevice != nullptr
-    ? static_cast<backend::Device*>(options.sharedDevice->nativeHandle())
-    : nullptr;
+                                    ? static_cast<backend::Device*>(options.sharedDevice->nativeHandle())
+                                    : nullptr;
   impl->platform = detail::createWindowPlatform(impl->options, sharedDevice, &platformDiagnostics);
   if (impl->platform == nullptr) {
     impl->diagnostics = platformDiagnostics.empty() ? "no UI platform is available" : platformDiagnostics;
@@ -2247,7 +2301,7 @@ std::unique_ptr<Window> Window::create(const Options& options) {
       return coral::ui::accessibilityTree(*impl->root, impl->focused);
     },
     [impl = impl.get()](const std::string_view path, const AccessibilityAction action,
-        const std::string_view value) {
+      const std::string_view value) {
       // UIA calls this on the client thread, so the action is queued as a window task: performing it
       // inline would mutate layers outside the frame and race the renderer.
       std::string pathCopy(path);
@@ -2255,9 +2309,9 @@ std::unique_ptr<Window> Window::create(const Options& options) {
       {
         std::lock_guard<std::mutex> lock(impl->taskMutex);
         impl->tasks.push_back([impl, pathCopy = std::move(pathCopy), valueCopy = std::move(valueCopy),
-            action] {
+          action] {
           if (Layer* layer = coral::ui::accessibilityLayerAtPath(*impl->root, pathCopy)) {
-            (void)layer->performAccessibilityAction(action, valueCopy);
+            (void) layer->performAccessibilityAction(action, valueCopy);
           }
         });
       }
@@ -2278,7 +2332,8 @@ std::unique_ptr<Window> Window::create(const Options& options) {
       if (impl->renderWindowId == 0) {
         impl->diagnostics = impl->threadedHost->diagnostics();
         gLastCreationError = impl->diagnostics.empty()
-          ? "the shared render host rejected the window target" : impl->diagnostics;
+                               ? "the shared render host rejected the window target"
+                               : impl->diagnostics;
         return nullptr;
       }
     } else {
@@ -2287,7 +2342,8 @@ std::unique_ptr<Window> Window::create(const Options& options) {
       if (impl->renderWindowId == 0 || !impl->threadedHost->waitForReady()) {
         impl->diagnostics = impl->threadedHost->diagnostics();
         gLastCreationError = impl->diagnostics.empty()
-          ? "the threaded render host could not start" : impl->diagnostics;
+                               ? "the threaded render host could not start"
+                               : impl->diagnostics;
         return nullptr;
       }
     }
@@ -2340,6 +2396,7 @@ platform::WindowExtension* Window::platformExtension() noexcept {
 const platform::WindowExtension* Window::platformExtension() const noexcept {
   return mImpl != nullptr ? mImpl->extension.get() : nullptr;
 }
+
 void Window::setRoot(std::shared_ptr<Layer> root) {
   if (mImpl == nullptr) return;
   mImpl->setFocus(nullptr);
@@ -2545,7 +2602,7 @@ void Window::hideNativePopover() {
 
 bool Window::isNativePopoverVisible() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->isNativePopoverVisible();
+         mImpl->platform->isNativePopoverVisible();
 }
 
 void Window::setNativeViewBounds(void* nativeView, const Rect bounds, const bool visible) {
@@ -2562,7 +2619,7 @@ void Window::removeNativeView(void* nativeView) {
 
 bool Window::supportsNativePopover() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->supportsNativePopover();
+         mImpl->platform->supportsNativePopover();
 }
 
 void Window::setTitlebarAccessoryView(void* nativeView) {
@@ -2572,14 +2629,14 @@ void Window::setTitlebarAccessoryView(void* nativeView) {
 }
 
 void Window::showNativeContextMenu(std::vector<NativeMenuItem> items, const Point position,
-    std::function<void(std::string_view)> handler) {
+  std::function<void(std::string_view)> handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->showNativeContextMenu(std::move(items), position, std::move(handler));
   }
 }
 
 void Window::setNativeMenuBar(std::vector<NativeMenuItem> items,
-    std::function<void(std::string_view)> handler) {
+  std::function<void(std::string_view)> handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setNativeMenuBar(std::move(items), std::move(handler));
   }
@@ -2606,23 +2663,23 @@ void Window::setSidebarSelectionHandler(std::function<void(std::string_view)> ha
 }
 
 void Window::setSidebarEditHandler(
-    std::function<void(std::string_view, std::string_view)> handler) {
+  std::function<void(std::string_view, std::string_view)> handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setSidebarEditHandler(std::move(handler));
   }
 }
 
 void Window::setSidebarMoveHandler(
-    std::function<void(std::string_view, std::string_view, int)> handler) {
+  std::function<void(std::string_view, std::string_view, int)> handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setSidebarMoveHandler(std::move(handler));
   }
 }
 
 bool Window::moveSidebarItem(const std::string_view id, const std::string_view parentId,
-    const int index) {
+  const int index) {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->moveSidebarItem(id, parentId, index);
+         mImpl->platform->moveSidebarItem(id, parentId, index);
 }
 
 void Window::setSidebarContextActions(std::vector<SidebarContextAction> actions) {
@@ -2632,7 +2689,7 @@ void Window::setSidebarContextActions(std::vector<SidebarContextAction> actions)
 }
 
 void Window::setSidebarContextActionHandler(
-    std::function<void(std::string_view, std::string_view)> handler) {
+  std::function<void(std::string_view, std::string_view)> handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setSidebarContextActionHandler(std::move(handler));
   }
@@ -2644,12 +2701,14 @@ void Window::setSafeAreaChangedHandler(std::function<void(Insets)> handler) {
 
 Insets Window::safeAreaInsets() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
-    ? mImpl->platform->safeAreaInsets() : Insets{};
+           ? mImpl->platform->safeAreaInsets()
+           : Insets{};
 }
 
 std::string Window::selectedSidebarItem() const {
   return mImpl != nullptr && mImpl->platform != nullptr
-    ? mImpl->platform->selectedSidebarItem() : std::string();
+           ? mImpl->platform->selectedSidebarItem()
+           : std::string();
 }
 
 void Window::setBackdrop(const Backdrop backdrop) {
@@ -2673,7 +2732,8 @@ void Window::setBackdrop(const Backdrop backdrop) {
 
 OutputColorSpace Window::outputColorSpace() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
-    ? mImpl->platform->outputColorSpace() : OutputColorSpace::Srgb;
+           ? mImpl->platform->outputColorSpace()
+           : OutputColorSpace::Srgb;
 }
 
 bool Window::printWindow() {
@@ -2682,17 +2742,17 @@ bool Window::printWindow() {
 
 bool Window::captureWindow(graphics::Bitmap* out) {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->captureWindow(out);
+         mImpl->platform->captureWindow(out);
 }
 
 bool Window::printToFile(const std::string_view path) {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->printToFile(path);
+         mImpl->platform->printToFile(path);
 }
 
 bool Window::supportsPrinting() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->supportsPrinting();
+         mImpl->platform->supportsPrinting();
 }
 
 void Window::showShareSheet(const std::string_view text, const Rect anchor) {
@@ -2703,7 +2763,7 @@ void Window::showShareSheet(const std::string_view text, const Rect anchor) {
 
 bool Window::supportsShareSheet() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->supportsShareSheet();
+         mImpl->platform->supportsShareSheet();
 }
 
 void Window::setContentFocusRingEnabled(const bool enabled) {
@@ -2737,7 +2797,7 @@ void Window::clearTaskbarProgress() {
 }
 
 void Window::setTaskbarOverlayIcon(const std::string_view path,
-    const std::string_view description) {
+  const std::string_view description) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setTaskbarOverlayIcon(path, description);
   }
@@ -2748,7 +2808,7 @@ void Window::clearTaskbarOverlayIcon() {
 }
 
 void Window::setTaskbarThumbnailButtons(std::vector<TaskbarThumbnailButton> buttons,
-    std::function<void(uint32_t)> handler) {
+  std::function<void(uint32_t)> handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setTaskbarThumbnailButtons(std::move(buttons), std::move(handler));
   }
@@ -2766,17 +2826,18 @@ void Window::setSecureInputEnabled(const bool enabled) {
 
 float Window::displayHeadroom() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
-    ? mImpl->platform->displayHeadroom() : 1.0f;
+           ? mImpl->platform->displayHeadroom()
+           : 1.0f;
 }
 
 bool Window::supportsWideColor() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->supportsWideColor();
+         mImpl->platform->supportsWideColor();
 }
 
 bool Window::isSecureInputEnabled() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->isSecureInputEnabled();
+         mImpl->platform->isSecureInputEnabled();
 }
 
 void Window::setToolbarVisible(const bool visible) {
@@ -2834,12 +2895,13 @@ WindowHit Window::hitTest(const Point point) const {
   const float logicalHeight = static_cast<float>(mImpl->height) / scale;
   if (mImpl->decorations == Decorations::System) {
     return point.x >= 0.0f && point.y >= 0.0f && point.x < logicalWidth &&
-             point.y < logicalHeight
+           point.y < logicalHeight
              ? WindowHit::Client
              : WindowHit::None;
   }
   return hitTestWindowChrome(Size{ logicalWidth, logicalHeight }, point, mImpl->chromeMetrics);
 }
+
 void Window::setCursor(const Cursor cursor) {
   if (mImpl == nullptr || mImpl->cursor == cursor) return;
   mImpl->cursor = cursor;
@@ -2926,7 +2988,8 @@ void Window::setTransientFor(Window* parent) {
   mImpl->transientParent = parent;
   if (mImpl->platform != nullptr) {
     mImpl->platform->setTransientFor(parent != nullptr && parent->mImpl != nullptr
-      ? parent->mImpl->platform.get() : nullptr);
+                                       ? parent->mImpl->platform.get()
+                                       : nullptr);
   }
 }
 
@@ -2943,6 +3006,7 @@ void Window::setModal(const bool modal) {
 bool Window::isModal() const noexcept {
   return mImpl != nullptr && mImpl->modal;
 }
+
 void Window::setFullscreen(const bool fullscreen) {
   if (mImpl == nullptr || mImpl->fullscreen == fullscreen) return;
   mImpl->fullscreen = fullscreen;
@@ -2961,7 +3025,7 @@ Rect Window::bounds() const {
 }
 
 bool Window::presentAsSheet(std::shared_ptr<Window> sheet,
-    std::function<void(int)> completion) {
+  std::function<void(int)> completion) {
   return mImpl != nullptr && mImpl->presentAsSheet(std::move(sheet), std::move(completion));
 }
 
@@ -3051,7 +3115,7 @@ bool Window::tick(const bool blockOnIdle) {
   // N frames must produce N without an external `requestFrame` per frame. Production windows leave
   // the limit at 0, so OnDemand still renders only when something asks.
   const bool limitPending = mImpl->options.frameLimit > 0 &&
-    mImpl->frameCount < mImpl->options.frameLimit;
+                            mImpl->frameCount < mImpl->options.frameLimit;
   // An occluded window keeps its pending request (do not exchange it away): the first visible tick
   // then renders, while the idle loop can stay parked without a full repaint per animation tick.
   const bool resizing = mImpl->platform != nullptr && mImpl->platform->isInteractivelyResizing();
@@ -3146,7 +3210,8 @@ FrameStatistics Window::frameStatistics() const noexcept {
   stats.recoveries = static_cast<uint32_t>(mImpl->recoveryCount);
   stats.lastTotalMilliseconds = mImpl->lastFrameMilliseconds;
   stats.averageTotalMilliseconds = mImpl->frameCount > 0
-    ? mImpl->totalFrameMilliseconds / mImpl->frameCount : 0.0;
+                                     ? mImpl->totalFrameMilliseconds / mImpl->frameCount
+                                     : 0.0;
   stats.lastPresentMilliseconds = mImpl->timings.present;
   stats.dirtyNodes = mImpl->lastDirtyNodes;
   stats.layoutDirtyNodes = mImpl->lastLayoutDirtyNodes;
@@ -3164,8 +3229,8 @@ FrameStatistics Window::frameStatistics() const noexcept {
   if (mImpl->platform != nullptr) {
     const graphics::gpu::FrameStages stages = mImpl->platform->lastFrameStages();
     stats.renderStages = { stages.fields, stages.placeImages, stages.precompile, stages.targets,
-      stages.arena, stages.vertexUpload, stages.record, stages.execute, stages.total,
-      stages.rect, stages.gradient, stages.image, stages.path, stages.field, stages.composite };
+                           stages.arena, stages.vertexUpload, stages.record, stages.execute, stages.total,
+                           stages.rect, stages.gradient, stages.image, stages.path, stages.field, stages.composite };
   }
   if (mImpl->platform != nullptr) {
     const detail::WindowPlatform::FrameRenderTiming render = mImpl->platform->lastFrameRenderTiming();
@@ -3176,8 +3241,9 @@ FrameStatistics Window::frameStatistics() const noexcept {
     stats.hdrOutput = mImpl->platform->outputIsHdr();
     stats.outputColorSpace = mImpl->platform->outputColorSpace();
   }
-  stats.hostKind = mImpl->threadedHost != nullptr ? RenderHostKind::RenderThread
-                                                 : RenderHostKind::SameThread;
+  stats.hostKind = mImpl->threadedHost != nullptr
+                     ? RenderHostKind::RenderThread
+                     : RenderHostKind::SameThread;
   if (mImpl->clock != nullptr) {
     const graphics::gpu::RefreshInfo info = mImpl->clock->refresh();
     stats.refreshHertz = info.valid ? info.hertz : 0.0;
@@ -3247,28 +3313,33 @@ std::string Window::restorationIdentifier() const {
 
 bool Window::setCaptureExclusion(bool enabled) {
   return mImpl != nullptr && mImpl->platform != nullptr &&
-    mImpl->platform->setCaptureExclusion(enabled);
+         mImpl->platform->setCaptureExclusion(enabled);
 }
 
 bool Window::captureExclusion() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr && mImpl->platform->captureExclusion();
 }
+
 void Window::announceAccessibility(std::string_view message) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->announceAccessibility(message);
   }
 }
+
 void Window::setPowerEventHandler(PowerEventHandler handler) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setPowerEventHandler(std::move(handler));
   }
 }
+
 bool Window::textServicesActive() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr && mImpl->platform->textServicesActive();
 }
+
 void* Window::nativeWindowHandle() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
-    ? mImpl->platform->nativeWindowHandle() : nullptr;
+           ? mImpl->platform->nativeWindowHandle()
+           : nullptr;
 }
 
 void* Window::nativeHandle() const noexcept {
@@ -3576,8 +3647,9 @@ DragEffect Window::dragHover(const DragPayload& payload, const Point position) {
   Layer* acceptor = nullptr;
   DragEffect effect = DragEffect::None;
   for (Layer* layer = hit; layer != nullptr; layer = layer->parent()) {
-    const DragEffect candidate = layer == mImpl->hoverDragTarget ? layer->onDragOver(event)
-                                                                 : layer->onDragEnter(event);
+    const DragEffect candidate = layer == mImpl->hoverDragTarget
+                                   ? layer->onDragOver(event)
+                                   : layer->onDragEnter(event);
     if (candidate != DragEffect::None) {
       acceptor = layer;
       effect = candidate;
@@ -3619,6 +3691,7 @@ bool Window::dragDrop(const DragPayload& payload, const Point position) {
   dragLeave();
   return accepted;
 }
+
 void Window::cancelDrag() {
   if (mImpl != nullptr) mImpl->cancelDrag();
 }
@@ -3635,8 +3708,8 @@ void Window::setThemeMode(const ThemeMode mode) {
   if (mImpl == nullptr || mImpl->themeMode == mode) return;
   mImpl->themeMode = mode;
   const bool dark = mode == ThemeMode::Dark ||
-    (mode == ThemeMode::System && mImpl->platform != nullptr &&
-      mImpl->platform->prefersDarkAppearance());
+                    (mode == ThemeMode::System && mImpl->platform != nullptr &&
+                     mImpl->platform->prefersDarkAppearance());
   setTheme(dark ? Theme::dark() : Theme::light());
 }
 

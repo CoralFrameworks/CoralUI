@@ -17,6 +17,8 @@
 #include "ClipboardLinuxBackends.h"
 
 #include <ui/Clipboard.h>
+
+#include "LinuxHandles.h"
 #include <ui/ClipboardMime.h>
 
 #include <X11/Xatom.h>
@@ -193,12 +195,15 @@ class X11Clipboard final : public Clipboard {
           XFixesSelectionClientCloseNotifyMask);
     }
 #endif
-    if (pipe(mPipe) != 0) {
+    int pipeFds[2] = { -1, -1 };
+    if (pipe(pipeFds) != 0) {
       XDestroyWindow(mDisplay, mWindow);
       XCloseDisplay(mDisplay);
       mDisplay = nullptr;
       return;
     }
+    mPipeRead.reset(pipeFds[0]);
+    mPipeWrite.reset(pipeFds[1]);
     mRunning = true;
     mThread = std::thread([this] { run(); });
   }
@@ -212,8 +217,6 @@ class X11Clipboard final : public Clipboard {
     if (mThread.joinable()) {
       mThread.join();
     }
-    close(mPipe[0]);
-    close(mPipe[1]);
     XDestroyWindow(mDisplay, mWindow);
     XCloseDisplay(mDisplay);
   }
@@ -356,9 +359,9 @@ class X11Clipboard final : public Clipboard {
 
  private:
   void wake() const {
-    if (mPipe[1] >= 0) {
+    if (mPipeWrite) {
       const char byte = 1;
-      (void)!write(mPipe[1], &byte, 1);
+      (void)!write(mPipeWrite.get(), &byte, 1);
     }
   }
 
@@ -825,7 +828,7 @@ class X11Clipboard final : public Clipboard {
       // Xlib's queue, and poll() would then sleep through its full timeout with work already pending.
       drainEvents();
       pollfd descriptors[2] = {
-        { mPipe[0], POLLIN, 0 },
+        { mPipeRead.get(), POLLIN, 0 },
         { ConnectionNumber(mDisplay), POLLIN, 0 },
       };
       const int ready = poll(descriptors, 2, kPollTimeoutMs);
@@ -834,7 +837,7 @@ class X11Clipboard final : public Clipboard {
       }
       if ((descriptors[0].revents & POLLIN) != 0) {
         char buffer[64];
-        (void)!read(mPipe[0], buffer, sizeof(buffer));
+        (void)!read(mPipeRead.get(), buffer, sizeof(buffer));
         bool readRequest = false;
         bool pendingOwner = false;
         bool pendingPrimaryOwner = false;
@@ -886,7 +889,8 @@ class X11Clipboard final : public Clipboard {
   Atom mProperty = None;
   Atom mIncr = None;
   int mXfixesEventBase = 0;
-  int mPipe[2] = { -1, -1 };
+  linuxdetail::UniqueFileDescriptor mPipeRead;
+  linuxdetail::UniqueFileDescriptor mPipeWrite;
   mutable std::mutex mMutex;
   mutable std::condition_variable mCv;
   mutable std::map<std::string, Atom> mAtoms;

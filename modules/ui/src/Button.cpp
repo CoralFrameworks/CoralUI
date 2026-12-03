@@ -77,6 +77,10 @@ Size Button::measure(const Size& available) {
   return measuredSize();
 }
 
+Size Button::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void Button::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   // A named style replaces the theme copy for every state; without one the control keeps its own

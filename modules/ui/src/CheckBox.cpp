@@ -90,6 +90,10 @@ Size CheckBox::measure(const Size& available) {
   return measuredSize();
 }
 
+Size CheckBox::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void CheckBox::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   const float boxSize = std::min(18.0f, bounds().getHeight() - 4.0f);

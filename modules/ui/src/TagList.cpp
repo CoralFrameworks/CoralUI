@@ -68,7 +68,7 @@ void TagList::layout() {
   const int visible = std::min(mMaxVisible, static_cast<int>(mTags.size()));
   for (int index = 0; index < visible; ++index) {
     auto& chip = mChips[static_cast<size_t>(index)];
-    const Size size = chip->measure({});
+    const Size size = chip->layoutSize();
     chip->setBounds(Rect::MakeXYWH(left, bounds().getTop(), size.width, size.height));
     chip->layout();
     left += size.width + mGap;

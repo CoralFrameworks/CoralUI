@@ -57,6 +57,16 @@ class ComboBox final : public Layer {
   void setPlaceholder(std::string placeholder);
   void setText(std::string text);
   [[nodiscard]] std::string text() const;
+  /**
+   * The floor the field will not measure below; the default is 100.
+   *
+   * The field sizes to its widest option (or typed text) and only uses this as a minimum, so a long
+   * label is not clipped and a short one does not force a wide control.
+   */
+  void setMinimumWidth(float width);
+  [[nodiscard]] float minimumWidth() const noexcept {
+    return mMinimumWidth;
+  }
   void setSelectedIndex(int index);
   [[nodiscard]] int selectedIndex() const noexcept {
     return mSelected;
@@ -73,6 +83,7 @@ class ComboBox final : public Layer {
   }
 
   Size measure(const Size& available) override;
+  [[nodiscard]] Size minimumSize() const override;
   void layout() override;
   void drawSelf(RenderContext& context) override;
   bool onPointerDown(const PointerEvent& event) override;
@@ -114,6 +125,8 @@ class ComboBox final : public Layer {
   Color mForeground = Color::MakeRGBA8(226, 232, 240, 255);
   float mPadding = 6.0f;
   float mRadius = 4.0f;
+  /** Default floor for the measured width; the content can widen the field past it. */
+  float mMinimumWidth = 100.0f;
   int mSelected = -1;
   bool mFocused = false;
 };

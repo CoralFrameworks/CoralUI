@@ -25,11 +25,15 @@ namespace coral::ui::detail {
 namespace {
 
 class HeadlessPlatform final : public WindowPlatform {
- public:
-  HeadlessPlatform(int width, int height, RendererApi api, backend::Device* sharedDevice,
-      bool deferSurface)
-      : mWidth(width), mHeight(height), mApi(api), mSharedDevice(sharedDevice),
-        mDeferSurface(deferSurface) {}
+public:
+  HeadlessPlatform(const int width, const int height, const RendererApi api, backend::Device* sharedDevice,
+    const bool deferSurface) noexcept
+    : mWidth(width),
+      mHeight(height),
+      mApi(api),
+      mSharedDevice(sharedDevice),
+      mDeferSurface(deferSurface) {
+  }
 
   bool initialize(std::string* diagnostics) {
     if (mDeferSurface) {
@@ -57,7 +61,9 @@ class HeadlessPlatform final : public WindowPlatform {
       }
     }
     if (mSurface == nullptr) {
-      if (diagnostics != nullptr) *diagnostics = "the headless GPU surface could not be created";
+      if (diagnostics != nullptr) {
+        *diagnostics = "the headless GPU surface could not be created";
+      }
       return false;
     }
     return true;
@@ -66,69 +72,93 @@ class HeadlessPlatform final : public WindowPlatform {
   [[nodiscard]] Window::NativePlatform kind() const override {
     return Window::NativePlatform::Auto;
   }
+
   [[nodiscard]] bool headless() const override {
     return true;
   }
+
   [[nodiscard]] int width() const override {
     return mWidth;
   }
+
   [[nodiscard]] int height() const override {
     return mHeight;
   }
+
   [[nodiscard]] float dpiScale() const override {
     return 1.0f;
   }
 
   bool pump(WindowHost& host) override {
-    (void)host;
+    (void) host;
     return true;
   }
+
   [[nodiscard]] graphics::Canvas* beginFrame() override {
     return mSurface != nullptr ? mSurface->beginFrame() : nullptr;
   }
+
   /** The offscreen surface reports its render time directly; the window surfaces go through `FrameStages`. */
   [[nodiscard]] FrameRenderTiming lastFrameRenderTiming() const override {
     if (mSurface == nullptr) return {};
     const double render = mSurface->lastFrameRenderMilliseconds();
-    return FrameRenderTiming{ render, 0.0, mSurface->lastFrameGpuMilliseconds(), render,
-      mSurface->residentBytes() };
+    return {
+      .record = render,
+      .execute = 0.0,
+      .gpu = mSurface->lastFrameGpuMilliseconds(),
+      .total = render,
+      .residentBytes = mSurface->residentBytes()
+    };
   }
 
   [[nodiscard]] bool outputIsHdr() const override { return false; }
+
   bool present() override {
     return mSurface != nullptr && mSurface->submit();
   }
+
   [[nodiscard]] bool supportsBoundarySubmission() const override {
     return mSurface != nullptr;
   }
+
   bool presentBoundaries(const std::vector<graphics::gpu::Surface::ListItem>& items) override {
     return mSurface != nullptr && mSurface->submitLists(items);
   }
+
   [[nodiscard]] uint32_t lastFrameCommandBuffers() const override {
     return mSurface != nullptr ? mSurface->lastFrameSubmitCount() : 0;
   }
+
   [[nodiscard]] graphics::gpu::FrameStages lastFrameStages() const override {
     return mSurface != nullptr ? mSurface->lastFrameStages() : graphics::gpu::FrameStages{};
   }
+
   [[nodiscard]] uint32_t lastFrameDrawCalls() const override {
     return mSurface != nullptr ? mSurface->lastFrameDrawCallCount() : 0;
   }
+
   [[nodiscard]] uint32_t lastFrameBatches() const override {
     return mSurface != nullptr ? mSurface->lastFrameBatchCount() : 0;
   }
+
   [[nodiscard]] bool supportsRetainedFrames() const override { return true; }
+
   bool presentRetained() override {
     return mSurface != nullptr && mSurface->submitRetained();
   }
+
   [[nodiscard]] bool supportsDamageRects() const override { return true; }
+
   bool presentDamage(const Rect& damage) override {
     return mSurface != nullptr && mSurface->submitDamage(damage);
   }
+
   [[nodiscard]] bool snapshot(graphics::Bitmap* out) override {
     if (mSurface == nullptr || out == nullptr) return false;
     *out = mSurface->snapshot();
     return !out->isEmpty();
   }
+
   bool resize(uint32_t width, uint32_t height) override {
     if (width == 0 || height == 0) return false;
     if (mDeferSurface) {
@@ -144,8 +174,8 @@ class HeadlessPlatform final : public WindowPlatform {
     configuration.label = "ui-headless";
     backend::Device* device = mSharedDevice != nullptr ? mSharedDevice : mDeviceOwner.get();
     auto replacement = device != nullptr
-      ? graphics::gpu::Surface::makeOn(device, configuration)
-      : graphics::gpu::Surface::make(configuration);
+                         ? graphics::gpu::Surface::makeOn(device, configuration)
+                         : graphics::gpu::Surface::make(configuration);
     if (replacement == nullptr) {
       mDiagnostics = "the headless GPU surface could not be resized";
       return false;
@@ -155,12 +185,15 @@ class HeadlessPlatform final : public WindowPlatform {
     mHeight = static_cast<int>(height);
     return true;
   }
+
   bool recreate() override {
     return resize(static_cast<uint32_t>(mWidth), static_cast<uint32_t>(mHeight));
   }
+
   [[nodiscard]] std::string diagnostics() const override {
     return mDiagnostics;
   }
+
   [[nodiscard]] graphics::gpu::NativeDisplay nativeDisplay() const override {
     return {};
   }
@@ -184,7 +217,7 @@ class HeadlessPlatform final : public WindowPlatform {
     return mSurface != nullptr ? mSurface->sampleCount() : 1;
   }
 
- private:
+private:
   int mWidth = 0;
   int mHeight = 0;
   RendererApi mApi = RendererApi::Auto;
@@ -195,10 +228,10 @@ class HeadlessPlatform final : public WindowPlatform {
   std::string mDiagnostics;
 };
 
-} // namespace
+} // namespace anonymous
 
 std::unique_ptr<WindowPlatform> createHeadlessPlatform(const Window::Options& options,
-    backend::Device* sharedDevice, std::string* diagnostics) {
+  backend::Device* sharedDevice, std::string* diagnostics) {
   auto platform = std::make_unique<HeadlessPlatform>(options.width, options.height,
     options.rendererApi, sharedDevice, options.renderHost == RenderHostKind::RenderThread);
   if (!platform->initialize(diagnostics)) return nullptr;
@@ -206,4 +239,3 @@ std::unique_ptr<WindowPlatform> createHeadlessPlatform(const Window::Options& op
 }
 
 } // namespace coral::ui::detail
-

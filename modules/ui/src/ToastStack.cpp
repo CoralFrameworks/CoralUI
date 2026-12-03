@@ -86,7 +86,7 @@ void ToastStack::layout() {
   float top = bounds().getTop();
   for (const auto& toast: mToasts) {
     if (toast == nullptr) continue;
-    const Size size = toast->measure({ bounds().getWidth(), 0.0f });
+    const Size size = toast->layoutSize();
     toast->setBounds(Rect::MakeXYWH(bounds().getLeft(), top, bounds().getWidth(), size.height));
     toast->layout();
     top += size.height + mGap;

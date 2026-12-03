@@ -652,6 +652,40 @@ class WaylandPlatform final : public WindowPlatform {
     mSurface.reset();
     return createSurface();
   }
+
+  bool takeStaleFrameRetry() override {
+    if (mSurface == nullptr) return false;
+    if (mSurface->lastPresentResult() != backend::Result::OutOfDate) return false;
+    const bool debug = std::getenv("CORAL_UI_PRESENT_DEBUG") != nullptr;
+    if (debug) {
+      std::fprintf(stderr, "coral: stale swapchain, surface %ux%u platform %dx%d configured=%d\n",
+        mSurface->width(), mSurface->height(), mWidth, mHeight, mConfigured ? 1 : 0);
+    }
+    // The compositor reconfigured the surface between the acquire and the swap -- on this backend the
+    // first buffer commit itself can return a configure with the real size. Deliver it before
+    // rebuilding: sizing the new swapchain from the stale width/height would present OutOfDate again.
+    if (mDisplay != nullptr) {
+      wl_display_dispatch_pending(mDisplay);
+      wl_display_roundtrip(mDisplay);
+    }
+    // `resize` keeps the surface and rebuilds its swapchain; when the compositor still refuses that
+    // (WSLg does, until it has configured the window), fall back to a fresh surface.
+    const bool resized = mSurface->resize(static_cast<uint32_t>(std::max(1, mWidth)),
+      static_cast<uint32_t>(std::max(1, mHeight)));
+    if (!resized) {
+      mSurface.reset();
+      const bool rebuilt = createSurface();
+      if (debug) std::fprintf(stderr, "coral: surface recreated=%d diag=%s\n", rebuilt ? 1 : 0,
+        mSurface != nullptr ? mSurface->diagnostics().c_str() : "no surface");
+      return rebuilt;
+    }
+    const bool rebuilt = true;
+    if (debug) {
+      std::fprintf(stderr, "coral: swapchain rebuild=%d surface=%ux%u diag=%s\n", rebuilt ? 1 : 0,
+        mSurface->width(), mSurface->height(), mSurface->diagnostics().c_str());
+    }
+    return rebuilt;
+  }
   [[nodiscard]] std::string diagnostics() const override {
     return mDiagnostics;
   }

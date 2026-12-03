@@ -74,6 +74,10 @@ Size Toggle::measure(const Size& available) {
   return measuredSize();
 }
 
+Size Toggle::minimumSize() const {
+  return fixedContentMinimum();
+}
+
 void Toggle::drawSelf(RenderContext& context) {
   auto& canvas = context.canvas();
   const float height = std::min(22.0f, bounds().getHeight() - 2.0f);

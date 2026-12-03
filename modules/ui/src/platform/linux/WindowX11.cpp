@@ -509,6 +509,20 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     mSurface.reset();
     return createSurface();
   }
+
+  bool takeStaleFrameRetry() override {
+    if (mSurface == nullptr) return false;
+    if (mSurface->lastPresentResult() != backend::Result::OutOfDate) return false;
+    // The compositor reconfigured the surface between the acquire and the swap. Rebuild the
+    // swapchain for the size the platform currently reports; the window renders the frame again.
+    // When even that is refused, start from a fresh surface rather than ending the run.
+    if (mSurface->resize(static_cast<uint32_t>(std::max(1, mWidth)),
+          static_cast<uint32_t>(std::max(1, mHeight)))) {
+      return true;
+    }
+    mSurface.reset();
+    return createSurface();
+  }
   [[nodiscard]] std::string diagnostics() const override {
     return mDiagnostics;
   }

@@ -61,7 +61,7 @@ Size RadioGroup::measure(const Size& available) {
 void RadioGroup::layout() {
   float top = bounds().getTop();
   for (const auto& button: mButtons) {
-    const Size size = button->measure({});
+    const Size size = button->layoutSize();
     button->setBounds(Rect::MakeXYWH(bounds().getLeft(), top, bounds().getWidth(), size.height));
     button->layout();
     top += size.height + mGap;

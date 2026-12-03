@@ -21,6 +21,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "Win32Handles.h"
 #include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -95,29 +96,7 @@ private:
 };
 
 /** Frees an HGLOBAL unless ownership was transferred to the clipboard. */
-class GlobalFreeScope final {
-public:
-  explicit GlobalFreeScope(const HGLOBAL handle) : mHandle(handle) {
-  }
-
-  ~GlobalFreeScope() {
-    if (mHandle != nullptr) {
-      GlobalFree(mHandle);
-    }
-  }
-
-  GlobalFreeScope(const GlobalFreeScope&) = delete;
-  GlobalFreeScope& operator=(const GlobalFreeScope&) = delete;
-
-  [[nodiscard]] HGLOBAL release() noexcept {
-    const HGLOBAL handle = mHandle;
-    mHandle = nullptr;
-    return handle;
-  }
-
-private:
-  HGLOBAL mHandle;
-};
+using GlobalFreeScope = win32detail::UniqueGlobalMemory;
 
 std::string utf16ToUtf8(const wchar_t* text, const size_t length) {
   if (text == nullptr || length == 0) {

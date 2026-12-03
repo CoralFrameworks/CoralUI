@@ -124,7 +124,7 @@ void TextLayer::setText(std::string text) {
   }
   if (accessibleName() == mText) setAccessibleName(text);
   mText = std::move(text);
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -134,7 +134,7 @@ void TextLayer::setFont(std::shared_ptr<const graphics::Font> font) {
   mFont = std::move(font);
   markFontChanged();
   if (mSystemFallback) mFallback = systemFontFallback(mFont);
-  mLayout = TextLayout{};
+  invalidateLayout();
   mPainters.clear();
   mRunPainters.clear();
   setNeedsLayout();
@@ -149,7 +149,7 @@ void TextLayer::setSystemFontFallback(const bool enabled) {
 
 void TextLayer::setFontFallback(std::shared_ptr<const graphics::FontFallback> fallback) {
   mFallback = std::move(fallback);
-  mLayout = TextLayout{};
+  invalidateLayout();
   mPainters.clear();
   mRunPainters.clear();
   setNeedsLayout();
@@ -180,7 +180,7 @@ bool TextLayer::setFontVariations(std::vector<graphics::FontVariation> variation
 
 void TextLayer::setFontFeatures(std::vector<graphics::FontFeature> features) {
   mFontFeatures = std::move(features);
-  mLayout = TextLayout{};
+  invalidateLayout();
   mPainters.clear();
   mRunPainters.clear();
   mHyphenPainter.reset();
@@ -385,6 +385,36 @@ void TextLayer::buildLayoutAt(const float wrap) {
   mRunPainters.clear();
 }
 
+void TextLayer::invalidateLayout() {
+  mLayout = TextLayout{};
+  // Derived from the text, not from the current wrap width, but a content or style change can move
+  // the widest unbreakable run, so it goes with the layout.
+  mMinimumContentWidth = -1.0f;
+}
+
+float TextLayer::minimumContentWidth() const {
+  if (mMinimumContentWidth >= 0.0f) return mMinimumContentWidth;
+  if (mFont == nullptr) {
+    mMinimumContentWidth = 0.0f;
+    return mMinimumContentWidth;
+  }
+  // Wrap at the narrowest width there is: every break opportunity gets taken, so the widest line is
+  // the widest run the text cannot break inside.
+  TextLayoutOptions options;
+  options.maxWidth = 1.0f;
+  options.policy = mPolicy;
+  options.tabSize = mTabSize;
+  options.orientation = mOrientation;
+  options.direction = mDirection;
+  const TextLayout tight = mFallback != nullptr
+                             ? layoutText(mText, *mFont, *mFallback, options)
+                             : layoutText(mText, *mFont, options);
+  float width = 0.0f;
+  for (const LineRef& line: tight.lines) width = std::max(width, line.width);
+  mMinimumContentWidth = width;
+  return width;
+}
+
 namespace {
 
 /**
@@ -432,7 +462,7 @@ void TextLayer::setLineBreakPolicy(const LineBreakPolicy& policy) {
   mPolicyExplicit = true;
   if (mPolicy == policy) return;
   mPolicy = policy;
-  mLayout = TextLayout{};
+  invalidateLayout();
   mPainters.clear();
   mRunPainters.clear();
   setNeedsLayout();
@@ -442,7 +472,7 @@ void TextLayer::setLineBreakPolicy(const LineBreakPolicy& policy) {
 void TextLayer::setTabSize(const uint32_t spaces) {
   if (mTabSize == spaces) return;
   mTabSize = spaces;
-  mLayout = TextLayout{};
+  invalidateLayout();
   mPainters.clear();
   mRunPainters.clear();
   setNeedsLayout();
@@ -453,7 +483,7 @@ void TextLayer::applyTheme(const Theme& theme) {
   if (mPolicyExplicit) return;
   if (mPolicy == theme.lineBreakPolicy) return;
   mPolicy = theme.lineBreakPolicy;
-  mLayout = TextLayout{};
+  invalidateLayout();
   mPainters.clear();
   mRunPainters.clear();
   setNeedsLayout();
@@ -578,7 +608,7 @@ void TextLayer::setMaxLines(const int lines) {
   const int next = std::max(0, lines);
   if (mMaxLines == next) return;
   mMaxLines = next;
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -586,7 +616,7 @@ void TextLayer::setMaxLines(const int lines) {
 void TextLayer::setEllipsis(const bool ellipsis) {
   if (mEllipsis == ellipsis) return;
   mEllipsis = ellipsis;
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -594,7 +624,7 @@ void TextLayer::setEllipsis(const bool ellipsis) {
 void TextLayer::setTextAlign(const TextAlign align) {
   if (mAlign == align) return;
   mAlign = align;
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -603,7 +633,7 @@ void TextLayer::setLineHeight(const float height) {
   const float next = std::max(0.0f, height);
   if (mConfiguredLineHeight == next) return;
   mConfiguredLineHeight = next;
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -611,7 +641,7 @@ void TextLayer::setLineHeight(const float height) {
 void TextLayer::setOrientation(const TextOrientation orientation) {
   if (mOrientation == orientation) return;
   mOrientation = orientation;
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -619,7 +649,7 @@ void TextLayer::setOrientation(const TextOrientation orientation) {
 void TextLayer::setDirection(const TextDirectionMode direction) {
   if (mDirection == direction) return;
   mDirection = direction;
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
@@ -629,14 +659,14 @@ void TextLayer::setWrapWidth(const float width) {
     return;
   }
   mWrapWidth = std::max(0.0f, width);
-  mLayout = TextLayout{};
+  invalidateLayout();
   setNeedsLayout();
   setNeedsPaint();
 }
 
 Size TextLayer::measure(const Size& available) {
   if (mFont == nullptr) {
-    mLayout = TextLayout{};
+    invalidateLayout();
     setMeasuredSize({ 0.0f, 0.0f });
     return measuredSize();
   }
@@ -951,6 +981,14 @@ Size TextLayer::intrinsicSize() const {
   }
   return Size{ mFont->measureWidth(mText),
     mFont->metrics().ascent + mFont->metrics().descent };
+}
+
+Size TextLayer::minimumSize() const {
+  if (mFont == nullptr) return Size{ -1.0f, -1.0f };
+  // Truncation *is* the text's answer to a box narrower than its content, so a line that ends in an
+  // ellipsis has no floor to hold. Text that is laid out in full keeps its widest unbreakable run.
+  if (mEllipsis && mMaxLines > 0) return Size{ 0.0f, -1.0f };
+  return Size{ minimumContentWidth(), -1.0f };
 }
 
 float TextLayer::baselineOffset() const {

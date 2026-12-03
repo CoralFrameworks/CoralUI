@@ -21,6 +21,8 @@
 
 #include <dbus/dbus.h>
 
+#include "../DBusHandles.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -62,29 +64,29 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
   ~WaylandTrayIconBackend() override {
     running.store(false, std::memory_order_release);
     if (thread.joinable()) thread.join();
-    if (connection != nullptr) {
-      dbus_connection_unregister_object_path(connection, kObjectPath);
-      dbus_connection_unregister_object_path(connection, kMenuPath);
-      dbus_bus_release_name(connection, serviceName.c_str(), nullptr);
-      dbus_connection_close(connection);
-      dbus_connection_unref(connection);
+    // The dispatch thread is joined above; the wrapper closes and unrefs the private connection.
+    if (connection) {
+      dbus_connection_unregister_object_path(connection.get(), kObjectPath);
+      dbus_connection_unregister_object_path(connection.get(), kMenuPath);
+      dbus_bus_release_name(connection.get(), serviceName.c_str(), nullptr);
     }
+    connection.reset();
   }
 
   bool initialize() {
     loadIcon();
     DBusError error;
     dbus_error_init(&error);
-    connection = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
-    if (connection == nullptr) {
+    connection.reset(dbus_bus_get_private(DBUS_BUS_SESSION, &error));
+    if (!connection) {
       if (dbus_error_is_set(&error)) dbus_error_free(&error);
       return false;
     }
-    dbus_connection_set_exit_on_disconnect(connection, FALSE);
+    dbus_connection_set_exit_on_disconnect(connection.get(), FALSE);
     static std::atomic<uint32_t> sequence{ 0 };
     serviceName = "org.kde.StatusNotifierItem-" + std::to_string(::getpid()) + "-" +
       std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
-    const int result = dbus_bus_request_name(connection, serviceName.c_str(),
+    const int result = dbus_bus_request_name(connection.get(), serviceName.c_str(),
       DBUS_NAME_FLAG_DO_NOT_QUEUE, &error);
     if (result != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER) {
       if (dbus_error_is_set(&error)) dbus_error_free(&error);
@@ -92,17 +94,17 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
     }
     DBusObjectPathVTable vtable{};
     vtable.message_function = &WaylandTrayIconBackend::handle;
-    if (!dbus_connection_register_object_path(connection, kObjectPath, &vtable, this)) {
+    if (!dbus_connection_register_object_path(connection.get(), kObjectPath, &vtable, this)) {
       return false;
     }
-    if (!dbus_connection_register_object_path(connection, kMenuPath, &vtable, this)) {
+    if (!dbus_connection_register_object_path(connection.get(), kMenuPath, &vtable, this)) {
       return false;
     }
     if (!registerWithWatcher()) return false;
     running.store(true, std::memory_order_release);
     thread = std::thread([this] {
       while (running.load(std::memory_order_acquire)) {
-        dbus_connection_read_write_dispatch(connection, 100);
+        dbus_connection_read_write_dispatch(connection.get(), 100);
       }
     });
     return true;
@@ -152,7 +154,7 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
     emitSignal("NewStatus");
   }
 
-  [[nodiscard]] bool startedSuccessfully() const { return connection != nullptr; }
+  [[nodiscard]] bool startedSuccessfully() const { return static_cast<bool>(connection); }
 
  private:
   static DBusHandlerResult handle(DBusConnection* connection, DBusMessage* message, void* data) {
@@ -181,10 +183,9 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
         callback = self->clickHandler;
       }
       if (callback) callback();
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply != nullptr) {
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (reply) {
+        dbus_connection_send(connection, reply.get(), nullptr);
       }
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -193,23 +194,22 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
 
   DBusHandlerResult handleMenu(DBusMessage* message, const std::string_view member) {
     if (member == "GetLayout") {
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
       DBusMessageIter root;
-      dbus_message_iter_init_append(reply, &root);
+      dbus_message_iter_init_append(reply.get(), &root);
       const dbus_uint32_t revision = menuRevision;
       dbus_message_iter_append_basic(&root, DBUS_TYPE_UINT32, &revision);
       appendLayout(&root, 0);
-      dbus_connection_send(connection, reply, nullptr);
-      dbus_message_unref(reply);
+      dbus_connection_send(connection.get(), reply.get(), nullptr);
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (member == "GetGroupProperties") {
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
       DBusMessageIter root;
       DBusMessageIter array;
-      dbus_message_iter_init_append(reply, &root);
+      dbus_message_iter_init_append(reply.get(), &root);
       dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "(ia{sv})", &array);
       const std::lock_guard lock(mutex);
       for (std::size_t index = 0; index < menu.size(); ++index) {
@@ -221,8 +221,7 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
         dbus_message_iter_close_container(&array, &entry);
       }
       dbus_message_iter_close_container(&root, &array);
-      dbus_connection_send(connection, reply, nullptr);
-      dbus_message_unref(reply);
+      dbus_connection_send(connection.get(), reply.get(), nullptr);
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (member == "GetProperty") {
@@ -232,15 +231,14 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
             DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID) || name == nullptr) {
         return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
       }
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
       DBusMessageIter root;
-      dbus_message_iter_init_append(reply, &root);
+      dbus_message_iter_init_append(reply.get(), &root);
       const std::lock_guard lock(mutex);
       const auto* item = itemForId(id);
       appendMenuProperty(&root, item, name);
-      dbus_connection_send(connection, reply, nullptr);
-      dbus_message_unref(reply);
+      dbus_connection_send(connection.get(), reply.get(), nullptr);
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (member == "Event" || member == "EventGroup") {
@@ -270,37 +268,34 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
           if (callback) callback(userItem);
         }
       }
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply != nullptr) {
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (reply) {
+        dbus_connection_send(connection.get(), reply.get(), nullptr);
       }
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (member == "AboutToShow") {
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply != nullptr) {
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (reply) {
         DBusMessageIter root;
-        dbus_message_iter_init_append(reply, &root);
+        dbus_message_iter_init_append(reply.get(), &root);
         const dbus_bool_t needed = FALSE;
         dbus_message_iter_append_basic(&root, DBUS_TYPE_BOOLEAN, &needed);
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+        dbus_connection_send(connection.get(), reply.get(), nullptr);
       }
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (member == "AboutToShowGroup") {
-      DBusMessage* reply = dbus_message_new_method_return(message);
-      if (reply != nullptr) {
+      linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+      if (reply) {
         DBusMessageIter root;
-        dbus_message_iter_init_append(reply, &root);
+        dbus_message_iter_init_append(reply.get(), &root);
         for (int index = 0; index < 2; ++index) {
           DBusMessageIter array;
           dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "i", &array);
           dbus_message_iter_close_container(&root, &array);
         }
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+        dbus_connection_send(connection.get(), reply.get(), nullptr);
       }
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -414,10 +409,10 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
           DBUS_TYPE_STRING, &property, DBUS_TYPE_INVALID) || property == nullptr) {
       return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     }
-    DBusMessage* reply = dbus_message_new_method_return(message);
-    if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+    linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+    if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
     DBusMessageIter root;
-    dbus_message_iter_init_append(reply, &root);
+    dbus_message_iter_init_append(reply.get(), &root);
     DBusMessageIter variant;
     if (std::string_view(property) == "Version") {
       dbus_message_iter_open_container(&root, DBUS_TYPE_VARIANT, "u", &variant);
@@ -435,17 +430,16 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
       dbus_message_iter_open_container(&root, DBUS_TYPE_VARIANT, "as", &variant);
     }
     dbus_message_iter_close_container(&root, &variant);
-    dbus_connection_send(connection, reply, nullptr);
-    dbus_message_unref(reply);
+    dbus_connection_send(connection.get(), reply.get(), nullptr);
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
   DBusHandlerResult handleMenuGetAll(DBusMessage* message) {
-    DBusMessage* reply = dbus_message_new_method_return(message);
-    if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+    linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+    if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
     DBusMessageIter root;
     DBusMessageIter dict;
-    dbus_message_iter_init_append(reply, &root);
+    dbus_message_iter_init_append(reply.get(), &root);
     dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict);
     for (const char* property: { "Version", "TextDirection", "Status", "IconThemePath" }) {
       DBusMessageIter entry;
@@ -471,8 +465,7 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
       dbus_message_iter_close_container(&dict, &entry);
     }
     dbus_message_iter_close_container(&root, &dict);
-    dbus_connection_send(connection, reply, nullptr);
-    dbus_message_unref(reply);
+    dbus_connection_send(connection.get(), reply.get(), nullptr);
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   DBusHandlerResult handleGet(DBusMessage* message) {
@@ -483,22 +476,21 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
         property == nullptr) {
       return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     }
-    DBusMessage* reply = dbus_message_new_method_return(message);
-    if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+    linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+    if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
     DBusMessageIter root;
-    dbus_message_iter_init_append(reply, &root);
+    dbus_message_iter_init_append(reply.get(), &root);
     appendProperty(&root, property);
-    dbus_connection_send(connection, reply, nullptr);
-    dbus_message_unref(reply);
+    dbus_connection_send(connection.get(), reply.get(), nullptr);
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
   DBusHandlerResult handleGetAll(DBusMessage* message) {
-    DBusMessage* reply = dbus_message_new_method_return(message);
-    if (reply == nullptr) return DBUS_HANDLER_RESULT_HANDLED;
+    linuxdetail::UniqueDBusMessage reply(dbus_message_new_method_return(message));
+    if (!reply) return DBUS_HANDLER_RESULT_HANDLED;
     DBusMessageIter root;
     DBusMessageIter dict;
-    dbus_message_iter_init_append(reply, &root);
+    dbus_message_iter_init_append(reply.get(), &root);
     dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict);
     for (const char* property: { "Category", "Id", "Title", "Status", "IconName", "IconPixmap",
            "ToolTip", "ItemIsMenu", "Menu" }) {
@@ -513,8 +505,7 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
       dbus_message_iter_close_container(&dict, &entry);
     }
     dbus_message_iter_close_container(&root, &dict);
-    dbus_connection_send(connection, reply, nullptr);
-    dbus_message_unref(reply);
+    dbus_connection_send(connection.get(), reply.get(), nullptr);
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -608,43 +599,39 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
   }
 
   bool registerWithWatcher() {
-    DBusMessage* call = dbus_message_new_method_call("org.kde.StatusNotifierWatcher",
-      "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
-      "RegisterStatusNotifierItem");
-    if (call == nullptr) return false;
+    linuxdetail::UniqueDBusMessage call(dbus_message_new_method_call("org.kde.StatusNotifierWatcher",
+      "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem"));
+    if (!call) return false;
     const char* service = serviceName.c_str();
-    dbus_message_append_args(call, DBUS_TYPE_STRING, &service, DBUS_TYPE_INVALID);
-    DBusMessage* reply = dbus_connection_send_with_reply_and_block(connection, call, 1000,
-      nullptr);
-    dbus_message_unref(call);
-    if (reply != nullptr) dbus_message_unref(reply);
-    return reply != nullptr;
+    dbus_message_append_args(call.get(), DBUS_TYPE_STRING, &service, DBUS_TYPE_INVALID);
+    linuxdetail::UniqueDBusMessage reply(dbus_connection_send_with_reply_and_block(connection.get(),
+      call.get(), 1000, nullptr));
+    return static_cast<bool>(reply);
   }
 
   void emitMenuLayoutUpdated() {
-    if (connection == nullptr) return;
-    DBusMessage* signal = dbus_message_new_signal(kMenuPath, kMenuInterface, "LayoutUpdated");
-    if (signal == nullptr) return;
+    if (!connection) return;
+    linuxdetail::UniqueDBusMessage signal(dbus_message_new_signal(kMenuPath, kMenuInterface,
+      "LayoutUpdated"));
+    if (!signal) return;
     dbus_uint32_t revision = 0;
     {
       const std::lock_guard lock(mutex);
       revision = menuRevision;
     }
     const dbus_int32_t parent = 0;
-    dbus_message_append_args(signal, DBUS_TYPE_UINT32, &revision, DBUS_TYPE_INT32, &parent,
+    dbus_message_append_args(signal.get(), DBUS_TYPE_UINT32, &revision, DBUS_TYPE_INT32, &parent,
       DBUS_TYPE_INVALID);
-    dbus_connection_send(connection, signal, nullptr);
-    dbus_connection_flush(connection);
-    dbus_message_unref(signal);
+    dbus_connection_send(connection.get(), signal.get(), nullptr);
+    dbus_connection_flush(connection.get());
   }
 
   void emitSignal(const char* name) {
-    if (connection == nullptr) return;
-    DBusMessage* signal = dbus_message_new_signal(kObjectPath, kInterface, name);
-    if (signal == nullptr) return;
-    dbus_connection_send(connection, signal, nullptr);
-    dbus_connection_flush(connection);
-    dbus_message_unref(signal);
+    if (!connection) return;
+    linuxdetail::UniqueDBusMessage signal(dbus_message_new_signal(kObjectPath, kInterface, name));
+    if (!signal) return;
+    dbus_connection_send(connection.get(), signal.get(), nullptr);
+    dbus_connection_flush(connection.get());
   }
 
   void loadIcon() {
@@ -667,7 +654,7 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
     }
   }
 
-  DBusConnection* connection = nullptr;
+  linuxdetail::UniqueDBusConnection connection;
   std::string serviceName;
   std::string iconPath;
   std::string tooltip;

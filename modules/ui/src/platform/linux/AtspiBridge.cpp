@@ -18,6 +18,8 @@
 
 #include <ui/AccessibilityAtSpi.h>
 
+#include "DBusHandles.h"
+
 #include <dbus/dbus.h>
 
 #include <algorithm>
@@ -590,16 +592,16 @@ class Server {
   }
 
   void pump() {
-    if (mConnection == nullptr) return;
+    if (!mConnection) return;
     // One non-blocking batch: a `while` here spun forever because the a11y bus keeps the connection
     // readable, starving the window loop and every test that follows.
-    (void)dbus_connection_read_write_dispatch(mConnection, 0);
+    (void)dbus_connection_read_write_dispatch(mConnection.get(), 0);
   }
 
   [[nodiscard]] const std::string& busName() const { return mBusName; }
 
   void emitFocus(WindowBridge* window) {
-    if (window == nullptr || mConnection == nullptr) return;
+    if (window == nullptr || !mConnection) return;
     Snapshot snapshot;
     snapshot.root = window->provider()();
     std::string relative;
@@ -612,7 +614,7 @@ class Server {
 
   void emitProperty(WindowBridge* window, const std::string_view relativePath,
       const AccessibilityEvent event) {
-    if (window == nullptr || mConnection == nullptr) return;
+    if (window == nullptr || !mConnection) return;
     Snapshot snapshot;
     snapshot.root = window->provider()();
     const std::string path = relativePath.empty()
@@ -659,19 +661,19 @@ class Server {
 
   bool ensureStarted() {
     if (std::getenv("CORAL_UI_ATSPI_DISABLE") != nullptr) return false;
-    if (mStarted) return mConnection != nullptr;
+    if (mStarted) return static_cast<bool>(mConnection);
     mStarted = true;
     DBusError error;
     dbus_error_init(&error);
-    mSession = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
-    if (mSession == nullptr) {
+    mSession.reset(dbus_bus_get_private(DBUS_BUS_SESSION, &error));
+    if (!mSession) {
       dbus_error_free(&error);
       return false;
     }
     DBusMessage* call = dbus_message_new_method_call("org.a11y.Bus", "/org/a11y/bus",
       "org.a11y.Bus", "GetAddress");
     DBusMessage* reply = call != nullptr
-      ? dbus_connection_send_with_reply_and_block(mSession, call, 3000, &error) : nullptr;
+      ? dbus_connection_send_with_reply_and_block(mSession.get(), call, 3000, &error) : nullptr;
     if (call != nullptr) dbus_message_unref(call);
     const char* address = nullptr;
     if (reply != nullptr) {
@@ -687,28 +689,28 @@ class Server {
       stop();
       return false;
     }
-    mConnection = dbus_connection_open_private(address, &error);
-    if (mConnection == nullptr) {
+    mConnection.reset(dbus_connection_open_private(address, &error));
+    if (!mConnection) {
       dbus_error_free(&error);
       stop();
       return false;
     }
-    dbus_connection_set_exit_on_disconnect(mConnection, FALSE);
-    if (!dbus_bus_register(mConnection, &error)) {
+    dbus_connection_set_exit_on_disconnect(mConnection.get(), FALSE);
+    if (!dbus_bus_register(mConnection.get(), &error)) {
       dbus_error_free(&error);
       stop();
       return false;
     }
-    const char* unique = dbus_bus_get_unique_name(mConnection);
+    const char* unique = dbus_bus_get_unique_name(mConnection.get());
     mBusName = unique != nullptr ? unique : "";
     if (std::getenv("CORAL_UI_ATSPI_DEBUG") != nullptr) {
       std::fprintf(stderr, "coral atspi: bus=%s session=%s root=%s connected=%d\n",
-        mBusName.c_str(), dbus_bus_get_unique_name(mSession), kAppPath,
-        mConnection != nullptr && dbus_connection_get_is_connected(mConnection));
+        mBusName.c_str(), dbus_bus_get_unique_name(mSession.get()), kAppPath,
+        mConnection && dbus_connection_get_is_connected(mConnection.get()));
     }
     DBusObjectPathVTable vtable{};
     vtable.message_function = &Server::messageThunk;
-    if (!dbus_connection_register_fallback(mConnection, kAccessiblePrefix, &vtable, this)) {
+    if (!dbus_connection_register_fallback(mConnection.get(), kAccessiblePrefix, &vtable, this)) {
       stop();
       return false;
     }
@@ -734,8 +736,8 @@ class Server {
     dbus_message_iter_append_basic(&structure, DBUS_TYPE_STRING, &name);
     dbus_message_iter_append_basic(&structure, DBUS_TYPE_OBJECT_PATH, &path);
     dbus_message_iter_close_container(&iter, &structure);
-    DBusMessage* reply = dbus_connection_send_with_reply_and_block(mConnection, message, 3000,
-      &error);
+    DBusMessage* reply = dbus_connection_send_with_reply_and_block(mConnection.get(), message,
+      3000, &error);
     dbus_message_unref(message);
     const bool ok = reply != nullptr;
     if (reply != nullptr) dbus_message_unref(reply);
@@ -748,16 +750,9 @@ class Server {
 
   void stop() {
     mWindows.clear();
-    if (mConnection != nullptr) {
-      dbus_connection_close(mConnection);
-      dbus_connection_unref(mConnection);
-      mConnection = nullptr;
-    }
-    if (mSession != nullptr) {
-      dbus_connection_close(mSession);
-      dbus_connection_unref(mSession);
-      mSession = nullptr;
-    }
+    // Private connections: the wrapper closes and unrefs each one exactly once.
+    mConnection.reset();
+    mSession.reset();
     mBusName.clear();
   }
 
@@ -775,7 +770,7 @@ class Server {
 
  public:
   void emitAnnouncement(WindowBridge* window, const std::string& message) {
-    if (window == nullptr || mConnection == nullptr) return;
+    if (window == nullptr || !mConnection) return;
     DBusMessage* signal = dbus_message_new_signal(pathForWindow(window->id()).c_str(),
       "org.a11y.atspi.Event.Object", "Announcement");
     if (signal == nullptr) return;
@@ -795,8 +790,8 @@ class Server {
     DBusMessageIter properties;
     dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &properties);
     dbus_message_iter_close_container(&iter, &properties);
-    dbus_connection_send(mConnection, signal, nullptr);
-    dbus_connection_flush(mConnection);
+    dbus_connection_send(mConnection.get(), signal, nullptr);
+    dbus_connection_flush(mConnection.get());
     dbus_message_unref(signal);
   }
 
@@ -820,8 +815,8 @@ class Server {
     DBusMessageIter properties;
     dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &properties);
     dbus_message_iter_close_container(&iter, &properties);
-    dbus_connection_send(mConnection, signal, nullptr);
-    dbus_connection_flush(mConnection);
+    dbus_connection_send(mConnection.get(), signal, nullptr);
+    dbus_connection_flush(mConnection.get());
     dbus_message_unref(signal);
   }
 
@@ -845,8 +840,8 @@ class Server {
     DBusMessageIter properties;
     dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &properties);
     dbus_message_iter_close_container(&iter, &properties);
-    dbus_connection_send(mConnection, signal, nullptr);
-    dbus_connection_flush(mConnection);
+    dbus_connection_send(mConnection.get(), signal, nullptr);
+    dbus_connection_flush(mConnection.get());
     dbus_message_unref(signal);
   }
 
@@ -869,8 +864,8 @@ class Server {
     DBusMessageIter properties;
     dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &properties);
     dbus_message_iter_close_container(&iter, &properties);
-    dbus_connection_send(mConnection, signal, nullptr);
-    dbus_connection_flush(mConnection);
+    dbus_connection_send(mConnection.get(), signal, nullptr);
+    dbus_connection_flush(mConnection.get());
     dbus_message_unref(signal);
   }
 
@@ -879,8 +874,8 @@ class Server {
     return server != nullptr ? server->handle(message) : DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
   }
 
-  DBusConnection* mSession = nullptr;
-  DBusConnection* mConnection = nullptr;
+  linuxdetail::UniqueDBusConnection mSession;
+  linuxdetail::UniqueDBusConnection mConnection;
   bool mStarted = false;
   std::string mBusName;
   std::atomic<uint64_t> mNextId{1};
@@ -1144,14 +1139,14 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       appendCacheChildren(&array, mBusName, window->id(), std::string(), snapshot.root);
     }
     dbus_message_iter_close_container(&reply.iter, &array);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Introspectable", "Introspect")) {
     Reply reply(message);
     const char* xml = kIntrospectionXml;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &xml);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Cache", "GetItems")) {
@@ -1160,7 +1155,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY,
       "((so)(so)(so)iiassusau)", &array);
     dbus_message_iter_close_container(&reply.iter, &array);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   const std::string objectPath(path);
@@ -1187,7 +1182,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
   Snapshot snapshot;
   Located located;
   if (!appRoot && !getNode(window, relative, &snapshot, &located)) {
-    sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs", "no such accessible");
+    sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs", "no such accessible");
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1197,7 +1192,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const char* interfaceName = nullptr;
     if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_STRING, &interfaceName,
         DBUS_TYPE_INVALID) || interfaceName == nullptr) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "Properties.GetAll needs an interface name");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -1216,7 +1211,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       dbus_message_iter_close_container(&dict, &variant);
     }
     dbus_message_iter_close_container(&reply.iter, &dict);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Properties", "Get")) {
@@ -1225,7 +1220,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_STRING, &interfaceName,
         DBUS_TYPE_STRING, &propertyName, DBUS_TYPE_INVALID) || interfaceName == nullptr ||
         propertyName == nullptr) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "Properties.Get needs interface and property names");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -1240,10 +1235,10 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
         property.signature.c_str(), &variant);
       property.append(&variant);
       dbus_message_iter_close_container(&reply.iter, &variant);
-      reply.send(mConnection);
+      reply.send(mConnection.get());
       return DBUS_HANDLER_RESULT_HANDLED;
     }
-    sendError(mConnection, message, "org.freedesktop.DBus.Error.UnknownProperty",
+    sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.UnknownProperty",
       "the property does not exist on this accessible");
     return DBUS_HANDLER_RESULT_HANDLED;
   }
@@ -1253,21 +1248,21 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const char* propertyName = nullptr;
     if (!dbus_message_iter_init(message, &iter) ||
         dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "Properties.Set needs interface, property and value");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     dbus_message_iter_get_basic(&iter, &interfaceName);
     if (!dbus_message_iter_next(&iter) ||
         dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "Properties.Set needs interface, property and value");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     dbus_message_iter_get_basic(&iter, &propertyName);
     if (!dbus_message_iter_next(&iter) ||
         dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_VARIANT) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "Properties.Set needs interface, property and value");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -1286,12 +1281,12 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     } else if (!appRoot && interfaceName != nullptr && propertyName != nullptr &&
         std::string_view(interfaceName) == "org.a11y.atspi.Text" &&
         std::string_view(propertyName) == "CaretOffset") {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.NotSupported",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.NotSupported",
         "CaretOffset is read-only");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     Reply reply(message);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1307,7 +1302,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     } else {
       appendChildren(reply, window->id(), relative, *located.node, mBusName);
     }
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetChildCount")) {
@@ -1319,14 +1314,14 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       count = static_cast<int>(located.node->children.size());
     }
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &count);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetChildAtIndex")) {
     int index = -1;
     if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &index, DBUS_TYPE_INVALID) ||
         index < 0) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs", "bad index");
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs", "bad index");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     Reply reply(message);
@@ -1342,14 +1337,14 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     } else {
       appendObjectRef(&reply.iter, mBusName, kNullPath);
     }
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetIndexInParent")) {
     Reply reply(message);
     int index = appRoot ? -1 : located.index;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &index);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetRole")) {
@@ -1359,7 +1354,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       role = relative.empty() ? 23u /* frame */ : roleNumber(located.node->role);
     }
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_UINT32, &role);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetRoleName") ||
@@ -1370,7 +1365,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const std::string name = roleName(role);
     const char* text = name.c_str();
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetName")) {
@@ -1386,7 +1381,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     const char* text = name.c_str();
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetDescription")) {
@@ -1394,26 +1389,26 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const std::string description = appRoot ? "" : located.node->description;
     const char* text = description.c_str();
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetState")) {
     Reply reply(message);
     appendState(reply, appRoot ? AccessibilityNode{} : *located.node, relative.empty());
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetInterfaces")) {
     Reply reply(message);
     const AccessibilityNode node = appRoot ? AccessibilityNode{} : *located.node;
     appendInterfaces(reply, node, appRoot, relative.empty());
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetApplication")) {
     Reply reply(message);
     appendObjectRef(&reply.iter, mBusName, kAppPath);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetParent")) {
@@ -1427,7 +1422,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     } else {
       appendObjectRef(&reply.iter, mBusName, referencePath(window->id(), located.parent));
     }
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Accessible", "GetAttributes") ||
@@ -1443,7 +1438,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "(ua(so))", &array);
       dbus_message_iter_close_container(&reply.iter, &array);
     }
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1457,7 +1452,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       static_cast<int>(bounds.getWidth()), static_cast<int>(bounds.getHeight()) };
     for (const int value: values) dbus_message_iter_append_basic(&structure, DBUS_TYPE_INT32, &value);
     dbus_message_iter_close_container(&reply.iter, &structure);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Component", "GetPosition")) {
@@ -1467,7 +1462,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const int y = static_cast<int>(bounds.getTop());
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &x);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &y);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Component", "GetSize")) {
@@ -1477,7 +1472,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const int height = static_cast<int>(bounds.getHeight());
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &width);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &height);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Component", "Contains")) {
@@ -1495,13 +1490,13 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &inside);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Component", "GetAccessibleAtPoint")) {
     Reply reply(message);
     appendObjectRef(&reply.iter, mBusName, appRoot ? kAppPath : referencePath(window->id(), relative));
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Component", "GetLayer") ||
@@ -1523,7 +1518,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       const double alpha = 1.0;
       dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_DOUBLE, &alpha);
     }
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1546,7 +1541,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       dbus_message_iter_close_container(&array, &structure);
     }
     dbus_message_iter_close_container(&reply.iter, &array);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Action", "DoAction")) {
@@ -1561,7 +1556,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetName") ||
@@ -1572,7 +1567,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const char* text = dbus_message_is_method_call(message, "org.a11y.atspi.Action", "GetName")
       ? "click" : "";
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1582,14 +1577,14 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     int endOffset = 0;
     if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &startOffset,
         DBUS_TYPE_INT32, &endOffset, DBUS_TYPE_INVALID)) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "GetText needs start and end offsets");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
     Reply reply(message);
     appendString(&reply.iter, utf16ToUtf8(textSlice(appRoot ? AccessibilityNode{} : *located.node,
       startOffset, endOffset)));
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetStringAtOffset") ||
@@ -1598,7 +1593,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     uint32_t granularity = 0;
     if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &offset,
         DBUS_TYPE_UINT32, &granularity, DBUS_TYPE_INVALID)) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "the text range needs an offset and a granularity");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -1616,7 +1611,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     appendString(&reply.iter, range.text);
     appendInt(&reply.iter, range.start);
     appendInt(&reply.iter, range.end);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetTextBeforeOffset") ||
@@ -1625,7 +1620,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     uint32_t granularity = 0;
     if (!dbus_message_get_args(message, nullptr, DBUS_TYPE_INT32, &offset,
         DBUS_TYPE_UINT32, &granularity, DBUS_TYPE_INVALID)) {
-      sendError(mConnection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+      sendError(mConnection.get(), message, "org.freedesktop.DBus.Error.InvalidArgs",
         "the text range needs an offset and a granularity");
       return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -1640,7 +1635,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     appendString(&reply.iter, range.text);
     appendInt(&reply.iter, range.start);
     appendInt(&reply.iter, range.end);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetCharacterAtOffset")) {
@@ -1663,13 +1658,13 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     Reply reply(message);
     const dbus_int32_t value = static_cast<dbus_int32_t>(codePoint);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_INT32, &value);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetAttributeValue")) {
     Reply reply(message);
     appendString(&reply.iter, "");
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetAttributes") ||
@@ -1680,7 +1675,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     dbus_message_iter_close_container(&reply.iter, &dict);
     appendInt(&reply.iter, 0);
     appendInt(&reply.iter, appRoot ? 0 : textLength(*located.node));
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetDefaultAttributes") ||
@@ -1689,7 +1684,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     DBusMessageIter dict;
     dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "{ss}", &dict);
     dbus_message_iter_close_container(&reply.iter, &dict);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetCharacterExtents") ||
@@ -1704,13 +1699,13 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     appendInt(&reply.iter, y);
     appendInt(&reply.iter, width);
     appendInt(&reply.iter, height);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetOffsetAtPoint")) {
     Reply reply(message);
     appendInt(&reply.iter, 0);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetNSelections")) {
@@ -1718,7 +1713,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const bool selected = !appRoot && located.node->textSelection.has_value() &&
       located.node->textSelection->start != located.node->textSelection->end;
     appendInt(&reply.iter, selected ? 1 : 0);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetSelection")) {
@@ -1728,7 +1723,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     const bool selected = !appRoot && selection == 0 && located.node->textSelection.has_value();
     appendInt(&reply.iter, selected ? located.node->textSelection->start : 0);
     appendInt(&reply.iter, selected ? located.node->textSelection->end : 0);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "AddSelection") ||
@@ -1739,7 +1734,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     Reply reply(message);
     const dbus_bool_t done = FALSE;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "GetBoundedRanges")) {
@@ -1747,14 +1742,14 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     DBusMessageIter array;
     dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "(iisv)", &array);
     dbus_message_iter_close_container(&reply.iter, &array);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Text", "SetCaretOffset")) {
     Reply reply(message);
     const dbus_bool_t done = FALSE;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1769,7 +1764,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "InsertText") ||
@@ -1810,19 +1805,19 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "CopyText")) {
     Reply reply(message);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.EditableText", "PasteText")) {
     Reply reply(message);
     const dbus_bool_t done = FALSE;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1844,7 +1839,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     appendObjectRef(&reply.iter, mBusName, childPath.empty() ? kNullPath : childPath);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "IsChildSelected")) {
@@ -1858,7 +1853,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &selected);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "SelectChild") ||
@@ -1882,7 +1877,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Selection", "DeselectSelectedChild") ||
@@ -1891,7 +1886,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     Reply reply(message);
     const dbus_bool_t done = FALSE;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -1921,7 +1916,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     } else {
       appendInt(&reply.iter, index);
     }
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowAtIndex") ||
@@ -1938,28 +1933,28 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     }
     Reply reply(message);
     appendInt(&reply.iter, value);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowDescription") ||
       dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnDescription")) {
     Reply reply(message);
     appendString(&reply.iter, "");
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowExtentAt") ||
       dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnExtentAt")) {
     Reply reply(message);
     appendInt(&reply.iter, 1);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetRowHeader") ||
       dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetColumnHeader")) {
     Reply reply(message);
     appendObjectRef(&reply.iter, mBusName, kNullPath);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "GetSelectedRows") ||
@@ -1968,7 +1963,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     DBusMessageIter array;
     dbus_message_iter_open_container(&reply.iter, DBUS_TYPE_ARRAY, "i", &array);
     dbus_message_iter_close_container(&reply.iter, &array);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "IsRowSelected") ||
@@ -1977,7 +1972,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     Reply reply(message);
     const dbus_bool_t selected = FALSE;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &selected);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table", "AddRowSelection") ||
@@ -1987,7 +1982,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     Reply reply(message);
     const dbus_bool_t done = FALSE;
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &done);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Table",
@@ -2017,7 +2012,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     appendInt(&reply.iter, 1);
     appendInt(&reply.iter, 1);
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_BOOLEAN, &selected);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
@@ -2026,7 +2021,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
     Reply reply(message);
     const char* text = mBusName.c_str();
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
   if (dbus_message_is_method_call(message, "org.a11y.atspi.Application", "GetVersion") ||
@@ -2041,7 +2036,7 @@ DBusHandlerResult Server::handle(DBusMessage* message) {
       text = "C";
     }
     dbus_message_iter_append_basic(&reply.iter, DBUS_TYPE_STRING, &text);
-    reply.send(mConnection);
+    reply.send(mConnection.get());
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 

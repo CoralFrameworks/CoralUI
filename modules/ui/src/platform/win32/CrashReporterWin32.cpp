@@ -22,6 +22,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "Win32Handles.h"
 #include <dbghelp.h>
 
 #include <filesystem>
@@ -41,16 +42,16 @@ LONG WINAPI handleUnhandledException(EXCEPTION_POINTERS* info) {
   }
   if (options.writeMiniDump) {
     const std::string path = crashReportPath(".dmp");
-    const HANDLE file = ::CreateFileW(std::filesystem::u8path(path).wstring().c_str(),
-      GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file != INVALID_HANDLE_VALUE) {
+    const win32detail::UniqueKernelHandle file(::CreateFileW(
+      std::filesystem::u8path(path).wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+      FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file) {
       MINIDUMP_EXCEPTION_INFORMATION exceptionInfo{};
       exceptionInfo.ThreadId = ::GetCurrentThreadId();
       exceptionInfo.ExceptionPointers = info;
       exceptionInfo.ClientPointers = FALSE;
-      ::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), file, MiniDumpNormal,
+      ::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), file.get(), MiniDumpNormal,
         info != nullptr ? &exceptionInfo : nullptr, nullptr, nullptr);
-      ::CloseHandle(file);
     }
   }
   if (options.writeTextReport) writeCrashTextReport(crashReportPath(".txt"));

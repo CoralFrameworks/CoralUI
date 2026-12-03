@@ -193,6 +193,14 @@ class TextLayer final : public Layer {
 
   Size measure(const Size& available) override;
   [[nodiscard]] Size intrinsicSize() const override;
+  /**
+   * The min-content width: the widest line once every break opportunity has been taken.
+   *
+   * Text reflows, so it has no fixed floor -- but it cannot be squeezed below the width of its
+   * longest unbreakable run either. A line that truncates with an ellipsis has no floor at all,
+   * because the truncation is exactly the answer to "too narrow".
+   */
+  [[nodiscard]] Size minimumSize() const override;
   [[nodiscard]] float baselineOffset() const override;
   void drawSelf(RenderContext& context) override;
   void drawSelfContent(RenderContext& context);
@@ -217,6 +225,10 @@ class TextLayer final : public Layer {
   void ensureLayout();
   /** Lays the text out at @p wrap and records the width used, so a later pass can tell it is stale. */
   void buildLayoutAt(float wrap);
+  /** The widest unbreakable run, shaped once per content change and cached; < 0 means "not asked". */
+  [[nodiscard]] float minimumContentWidth() const;
+  /** Clears the shaped layout and everything derived from it. */
+  void invalidateLayout();
   /** A parent assigned a new width: re-wrap at it instead of keeping the measurement width. */
   void onBoundsSizeChanged() override;
   std::string mText;
@@ -242,6 +254,8 @@ class TextLayer final : public Layer {
   float mWrapWidth = 0.0f;
   /** The wrap width the current `mLayout` was built for; -1 means "nothing laid out yet". */
   float mLayoutWrapWidth = -1.0f;
+  /** Cached min-content width; negative means it has to be recomputed from the text. */
+  mutable float mMinimumContentWidth = -1.0f;
   int mMaxLines = 0;
   bool mEllipsis = false;
   TextAlign mAlign = TextAlign::Left;
