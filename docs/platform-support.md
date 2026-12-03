@@ -130,8 +130,10 @@ macOS (deferred until a macOS environment is available):
   removes the frame while keeping the traffic lights;
 - no left inset for the traffic lights: `safeAreaInsets()` reports the top only, so an application has
   to hard-code the ~78 px the three buttons occupy;
-- `TitleBar` is Windows-shaped: on macOS it would draw its own minimize/maximize/close buttons instead
-  of leaving that space to the native ones;
+- `TitleBar` now hides its own minimize/maximize/close controls whenever the window is system-decorated
+  (`Decorations::System`, which is what macOS maps to), so it no longer draws a second set next to the
+  traffic lights; what it still cannot do on macOS is leave room for them, because the framework does
+  not report where they are;
 - an in-window menu at the far left is wrong on macOS by design: the menu belongs to the screen-wide
   menu bar (`setNativeMenusEnabled(true)`).
 

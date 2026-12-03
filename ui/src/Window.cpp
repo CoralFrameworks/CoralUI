@@ -2899,6 +2899,9 @@ void Window::setDecorations(const Decorations decorations) {
   if (mImpl == nullptr || mImpl->decorations == decorations) return;
   mImpl->decorations = decorations;
   if (mImpl->platform != nullptr) mImpl->platform->setDecorations(decorations);
+  // A title bar reacts to the change (a system frame already draws the window buttons, a client frame
+  // does not), so the layer tree has to lay out again instead of only repainting.
+  if (mImpl->root != nullptr) mImpl->root->setNeedsLayout();
   mImpl->damageAll();
   mImpl->markFrameNeeded();
 }

@@ -57,6 +57,37 @@ class TitleBar final : public Layer {
   void setShowMaximize(bool show);
   void setShowClose(bool show);
 
+  /**
+   * Height of the bar, in logical units. Keep it equal to `WindowChromeMetrics::titleBarHeight` so
+   * the caption band the window hit-tests is the band this widget draws.
+   */
+  void setHeight(float height);
+  [[nodiscard]] float height() const noexcept;
+
+  /**
+   * Width of each window control. Keep it equal to `WindowChromeMetrics::buttonWidth`: the three
+   * native button zones are that wide, and a bar whose controls are a different size either leaves
+   * dead space or overlaps the zones.
+   */
+  void setButtonWidth(float width);
+  [[nodiscard]] float buttonWidth() const noexcept;
+
+  /**
+   * Whether the window is maximized, so the middle control shows the restore glyph instead of the
+   * maximize one. Feed it from `Window::setStateChangedHandler()`. The labels themselves come from
+   * `setGlyphs()`, because the font the bar was built with decides which characters exist.
+   */
+  void setMaximized(bool maximized);
+  [[nodiscard]] bool maximized() const noexcept;
+
+  /**
+   * The four labels, in the order minimize, maximize, restore, close.
+   *
+   * The defaults are `"-"`, `"[]"`, `"[]"` and `"x"`: they exist in any font, and a product with an
+   * icon font passes its own glyphs here. The close button is the one most products want to restyle.
+   */
+  void setGlyphs(std::string minimize, std::string maximize, std::string restore, std::string close);
+
   Size measure(const Size& available) override;
   void layout() override;
 
@@ -68,11 +99,25 @@ class TitleBar final : public Layer {
   void applyTheme(const Theme& theme) override;
 
  private:
+  /** Shows or hides a control, unless the window draws the buttons itself (system decorations). */
+  void applyVisibility();
+
   std::shared_ptr<Flex> mBar;
   std::shared_ptr<TextLayer> mTitle;
   std::shared_ptr<Button> mMinimize;
   std::shared_ptr<Button> mMaximize;
   std::shared_ptr<Button> mClose;
+
+  float mHeight = 40.0f;
+  float mButtonWidth = 46.0f;
+  bool mMaximized = false;
+  bool mShowMinimize = true;
+  bool mShowMaximize = true;
+  bool mShowClose = true;
+  std::string mMinimizeGlyph = "-";
+  std::string mMaximizeGlyph = "[]";
+  std::string mRestoreGlyph = "[]";
+  std::string mCloseGlyph = "x";
 };
 
 } // namespace coral::ui

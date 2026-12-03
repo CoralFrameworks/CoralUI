@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <coral/ui/Button.h>
 #include <coral/ui/TitleBar.h>
 #include <coral/ui/Window.h>
 
@@ -23,6 +24,7 @@
 #include <coral/graphics/Typeface.h>
 
 #include <memory>
+#include <vector>
 #include <string>
 
 namespace {
@@ -32,6 +34,72 @@ std::shared_ptr<const graphics::Font> testFont() {
     std::string(CORAL_ASSETS_DIR) + "/fonts/NotoSansSC-Regular.otf");
   if (typeface == nullptr) return nullptr;
   return graphics::Font::create(typeface, 14.0f);
+}
+
+TEST(UiTitleBar, HeightAndButtonWidthAreConfigurable) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  coral::ui::TitleBar bar("Coral Player", font);
+  EXPECT_FLOAT_EQ(bar.height(), 40.0f);
+  EXPECT_FLOAT_EQ(bar.buttonWidth(), 46.0f);
+  bar.setHeight(48.0f);
+  bar.setButtonWidth(52.0f);
+  EXPECT_FLOAT_EQ(bar.height(), 48.0f);
+  EXPECT_FLOAT_EQ(bar.buttonWidth(), 52.0f);
+  EXPECT_FLOAT_EQ(bar.measure(coral::ui::Size{ 400.0f, 200.0f }).height, 48.0f);
+}
+
+TEST(UiTitleBar, TheMiddleControlShowsTheRestoreGlyphWhenMaximized) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  coral::ui::TitleBar bar("Coral Player", font);
+  bar.setGlyphs("-", "max", "restore", "x");
+  std::vector<std::string> labels;
+  const auto collect = [&labels](auto&& self, coral::ui::Layer& layer) -> void {
+    if (auto* button = dynamic_cast<coral::ui::Button*>(&layer)) labels.push_back(button->label());
+    for (const auto& child : layer.children()) self(self, *child);
+  };
+  collect(collect, bar);
+  ASSERT_EQ(labels.size(), 3U);
+  EXPECT_EQ(labels[0], "-");
+  EXPECT_EQ(labels[1], "max");
+  EXPECT_EQ(labels[2], "x");
+
+  bar.setMaximized(true);
+  EXPECT_TRUE(bar.maximized());
+  labels.clear();
+  collect(collect, bar);
+  EXPECT_EQ(labels[1], "restore");
+}
+
+TEST(UiTitleBar, AWindowWithSystemDecorationsDoesNotDrawASecondSetOfButtons) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  coral::ui::Window::Options options;
+  options.headless = true;
+  options.rendererBackend = coral::ui::RendererBackend::Raster;
+  options.width = 400;
+  options.height = 200;
+  auto window = coral::ui::Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no raster window is available";
+  auto bar = std::make_shared<coral::ui::TitleBar>("Title", font);
+  window->setRoot(bar);
+  window->renderFrame();
+
+  const auto buttonsVisible = [&bar] {
+    size_t visible = 0;
+    const auto walk = [&visible](auto&& self, coral::ui::Layer& layer) -> void {
+      if (dynamic_cast<coral::ui::Button*>(&layer) != nullptr && layer.visible()) ++visible;
+      for (const auto& child : layer.children()) self(self, *child);
+    };
+    walk(walk, *bar);
+    return visible;
+  };
+  // The native frame draws them.
+  EXPECT_EQ(buttonsVisible(), 0U);
+  window->setDecorations(coral::ui::Window::Decorations::Client);
+  window->renderFrame();
+  EXPECT_EQ(buttonsVisible(), 3U);
 }
 
 } // namespace
