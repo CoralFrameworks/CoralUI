@@ -42,30 +42,33 @@ set_target_properties(${TARGET} PROPERTIES FOLDER Libs)
 # `mvvm` and its only dependency (`observer`) are INTERFACE targets, so a downstream project can
 # consume them with find_package(CoralMVVM) without the graphics/platform stack.
 # ==================================================================================================
-install(TARGETS ${TARGET} EXPORT CoralMVVMTargets)
+install(TARGETS ${TARGET})
 install(DIRECTORY ${PUBLIC_HDR_DIR}/coral/mvvm DESTINATION include/coral)
 
-include(CMakePackageConfigHelpers)
-set(CORAL_MVVM_CMAKE_DIR "lib/cmake/CoralMVVM")
-install(EXPORT CoralMVVMTargets
-  NAMESPACE Coral::
-  DESTINATION ${CORAL_MVVM_CMAKE_DIR}
-)
-configure_package_config_file(
-  ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CoralMVVMConfig.cmake.in
-  ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfig.cmake
-  INSTALL_DESTINATION ${CORAL_MVVM_CMAKE_DIR}
-)
-write_basic_package_version_file(
-  ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfigVersion.cmake
-  VERSION ${CORAL_VERSION}
-  COMPATIBILITY SameMajorVersion
-)
-install(FILES
-  ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfig.cmake
-  ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfigVersion.cmake
-  DESTINATION ${CORAL_MVVM_CMAKE_DIR}
-)
+if (CORAL_INSTALL_CMAKE_PACKAGE)
+  include(CMakePackageConfigHelpers)
+  set(CORAL_MVVM_CMAKE_DIR "lib/cmake/CoralMVVM")
+  install(TARGETS ${TARGET} EXPORT CoralMVVMTargets)
+  install(EXPORT CoralMVVMTargets
+    NAMESPACE Coral::
+    DESTINATION ${CORAL_MVVM_CMAKE_DIR}
+  )
+  configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CoralMVVMConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfig.cmake
+    INSTALL_DESTINATION ${CORAL_MVVM_CMAKE_DIR}
+  )
+  write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfigVersion.cmake
+    VERSION ${CORAL_VERSION}
+    COMPATIBILITY SameMajorVersion
+  )
+  install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/CoralMVVMConfigVersion.cmake
+    DESTINATION ${CORAL_MVVM_CMAKE_DIR}
+  )
+endif ()
 
 # ==================================================================================================
 # Tests
