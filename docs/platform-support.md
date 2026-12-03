@@ -107,6 +107,13 @@ application, even inside the caption band; a press on a *passive* layer (the bar
 title text, an icon) falls through to the geometric caption/border test. `Layer::passive()` defaults
 to `false` -- every widget that handles pointer input is therefore actionable by default -- and
 `Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider` and `Icon` override it to `true`.
+`TitleBar` reports itself as an accessibility group named after its title, and its three controls are
+buttons named `Minimize`, `Maximize` (or `Restore` while the window is maximized) and `Close`: the
+visible labels are glyphs, so a screen reader that announced `"x"` would be useless. An application
+that draws its own caption does the same for its own controls; `examples/ui/ui_editor_header.cpp` is
+the worked example -- a client-decorated editor shell with a flat caption style, the window controls
+wired to `minimize()` / `maximize()` / `restore()` / `requestClose()`, and the maximize glyph driven by
+`setStateChangedHandler()`.
 
 `Window::state()` / `setStateChangedHandler()` report the state the platform observes (`Normal`,
 `Maximized`, `Minimized`, `Fullscreen`; fullscreen dominates). Windows now feeds it from `WM_SIZE`, so

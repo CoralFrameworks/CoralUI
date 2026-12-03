@@ -72,6 +72,33 @@ TEST(UiTitleBar, TheMiddleControlShowsTheRestoreGlyphWhenMaximized) {
   EXPECT_EQ(labels[1], "restore");
 }
 
+TEST(UiTitleBar, TheControlsCarryAccessibleNamesInsteadOfGlyphs) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  coral::ui::TitleBar bar("Coral Cut", font);
+  EXPECT_EQ(bar.accessibleName(), "Coral Cut");
+  EXPECT_EQ(bar.accessibleRole(), coral::ui::AccessibilityRole::Group);
+
+  std::vector<std::string> names;
+  const auto collect = [&names](auto&& self, coral::ui::Layer& layer) -> void {
+    if (dynamic_cast<coral::ui::Button*>(&layer) != nullptr) names.push_back(layer.accessibleName());
+    for (const auto& child : layer.children()) self(self, *child);
+  };
+  collect(collect, bar);
+  ASSERT_EQ(names.size(), 3U);
+  EXPECT_EQ(names[0], "Minimize");
+  EXPECT_EQ(names[1], "Maximize");
+  EXPECT_EQ(names[2], "Close");
+
+  bar.setMaximized(true);
+  names.clear();
+  collect(collect, bar);
+  EXPECT_EQ(names[1], "Restore");
+
+  bar.setTitle("Renamed");
+  EXPECT_EQ(bar.accessibleName(), "Renamed");
+}
+
 TEST(UiTitleBar, AWindowWithSystemDecorationsDoesNotDrawASecondSetOfButtons) {
   const auto font = testFont();
   if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";

@@ -48,6 +48,8 @@ bool nativeWindowButtons(const Layer& bar) {
 } // namespace
 
 TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Color titleColor) {
+  setAccessibleRole(AccessibilityRole::Group);
+  setAccessibleName(title);
   mBar = std::make_shared<Flex>(Axis::Row);
   mBar->setPadding({ 12.0f, 0.0f, 0.0f, 0.0f });
   mBar->setGap(4.0f);
@@ -68,6 +70,11 @@ TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Co
   mMinimize = std::make_shared<Button>(mMinimizeGlyph, mTitle->font());
   mMaximize = std::make_shared<Button>(mMaximizeGlyph, mTitle->font());
   mClose = std::make_shared<Button>(mCloseGlyph, mTitle->font());
+  // The labels are glyphs, so the accessible names have to say what the controls do; a screen reader
+  // announcing "x" would be useless.
+  mMinimize->setAccessibleName("Minimize");
+  mMaximize->setAccessibleName("Maximize");
+  mClose->setAccessibleName("Close");
   for (const auto& control : { mMinimize, mMaximize, mClose }) {
     control->setLayoutParams(controlLayout(mButtonWidth, mHeight));
   }
@@ -81,6 +88,7 @@ TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Co
 }
 
 void TitleBar::setTitle(std::string title) {
+  setAccessibleName(title);
   if (mTitle != nullptr) mTitle->setText(std::move(title));
 }
 
@@ -156,7 +164,10 @@ float TitleBar::buttonWidth() const noexcept {
 void TitleBar::setMaximized(const bool maximized) {
   if (mMaximized == maximized) return;
   mMaximized = maximized;
-  if (mMaximize != nullptr) mMaximize->setLabel(maximized ? mRestoreGlyph : mMaximizeGlyph);
+  if (mMaximize != nullptr) {
+    mMaximize->setLabel(maximized ? mRestoreGlyph : mMaximizeGlyph);
+    mMaximize->setAccessibleName(maximized ? "Restore" : "Maximize");
+  }
 }
 
 bool TitleBar::maximized() const noexcept {

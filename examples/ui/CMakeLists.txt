@@ -41,6 +41,13 @@ target_compile_definitions(ui_dsl_gallery PRIVATE CORAL_ASSETS_DIR="${CORALUI_EX
 # The DSL benchmark is a baseline, not a timing gate: it reports the cost of a rebuild/layout/paint
 # cycle and an Element-content popup. The CTest invocation keeps the path exercised in CI without
 # turning a shared-runner scheduling hiccup into a failure.
+# The editor shell: a client-decorated window whose caption is drawn by the application. It is the
+# reference for `Window::Decorations::Client` + `WindowChromeMetrics` + `TitleBar` behaviour (drag,
+# resize, the three window controls and the maximize/restore state), and it writes a PNG headless.
+add_executable(ui_editor_header ui_editor_header.cpp)
+target_link_libraries(ui_editor_header PRIVATE coral-ui minilog)
+target_compile_definitions(ui_editor_header PRIVATE CORAL_ASSETS_DIR="${CORALUI_EXAMPLE_ASSETS}")
+
 add_executable(ui_dsl_bench ui_dsl_bench.cpp)
 target_link_libraries(ui_dsl_bench PRIVATE coral-ui minilog)
 
@@ -160,6 +167,13 @@ if (EXISTS "${CORALUI_EXAMPLE_ASSETS}/fonts/NotoSansSC-Regular.otf")
       COMMAND $<TARGET_FILE:ui_mvvm_demo> --frames 1
           --out "${CMAKE_CURRENT_BINARY_DIR}/ui_mvvm_demo.png")
   set_tests_properties(example_ui_mvvm_headless PROPERTIES LABELS examples)
+  # The editor shell draws a client-decorated caption, so its headless check also proves that the
+  # chrome-metrics-based header lays out (the three controls at `buttonWidth`, the header at
+  # `titleBarHeight`) without a display.
+  add_test(NAME example_ui_editor_header_headless
+      COMMAND $<TARGET_FILE:ui_editor_header>
+          --out "${CMAKE_CURRENT_BINARY_DIR}/ui_editor_header.png")
+  set_tests_properties(example_ui_editor_header_headless PROPERTIES LABELS examples)
 
   # One check per declarative gallery page: each page is an independent Element tree, so a broken
   # page fails only its own test. The self-check additionally drives every page and asserts that the

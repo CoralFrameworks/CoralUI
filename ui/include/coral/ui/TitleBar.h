@@ -83,7 +83,7 @@ class TitleBar final : public Layer {
   /**
    * The four labels, in the order minimize, maximize, restore, close.
    *
-   * The defaults are `"-"`, `"[]"`, `"[]"` and `"x"`: they exist in any font, and a product with an
+   * The defaults are `"-"`, `"[]"`, `"[ ]"` and `"x"`: they exist in any font, and a product with an
    * icon font passes its own glyphs here. The close button is the one most products want to restyle.
    */
   void setGlyphs(std::string minimize, std::string maximize, std::string restore, std::string close);
@@ -116,7 +116,7 @@ class TitleBar final : public Layer {
   bool mShowClose = true;
   std::string mMinimizeGlyph = "-";
   std::string mMaximizeGlyph = "[]";
-  std::string mRestoreGlyph = "[]";
+  std::string mRestoreGlyph = "[ ]";
   std::string mCloseGlyph = "x";
 };
 
