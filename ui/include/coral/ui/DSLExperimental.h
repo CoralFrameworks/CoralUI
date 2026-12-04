@@ -18,111 +18,15 @@
 #define CORAL_UI_DSLEXPERIMENTAL_H
 
 /**
- * Experimental DSL component forwarders.
+ * Compatibility shim: the forwarders moved to `dsl::alpha` (`DSLAlpha.h`).
  *
- * These names expose the existing component factory signatures and are not covered by the stable
- * API contract. Promote a name into DSLCore.h only after it has a theme-aware DSL signature and a
- * compile test.
+ * `dsl::experimental` stays available as an alias so existing gallery and page code keeps compiling;
+ * new code should use `dsl::alpha` (or the stable `dsl::` core).
  */
-#include <coral/ui/DSLCore.h>
-#include <coral/ui/Element.h>
-
-#include <functional>
-#include <memory>
-#include <string>
-#include <utility>
+#include <coral/ui/DSLAlpha.h>
 
 namespace coral::ui::dsl::experimental {
-// Thin forwarding names for the controls that already have a stable component factory. The DSL
-// layout/theme helpers above are the new surface; these keep page code in one namespace without
-// wrapping every control a second time.
-using components::Avatar;
-using components::AvatarGroup;
-using components::Badge;
-using components::Banner;
-using components::Breadcrumb;
-using components::CheckBox;
-using components::CheckBoxGroup;
-using components::Chip;
-using components::ColorButton;
-using components::ColorInput;
-using components::ColorPicker;
-using components::ComboBox;
-using components::Divider;
-using components::Dock;
-using components::EmptyState;
-using components::Expander;
-using components::IconButton;
-using components::Kbd;
-using components::Link;
-using components::ListView;
-using components::Meter;
-using components::MultiSelect;
-using components::NumberField;
-using components::Pagination;
-using components::PasswordField;
-using components::ProgressBar;
-using components::ProgressRing;
-using components::PropertyRow;
-using components::RadioButton;
-using components::RadioGroup;
-using components::RangeSlider;
-using components::Rating;
-using components::RecyclingList;
-using components::Scroll;
-using components::SearchField;
-using components::SegmentedControl;
-using components::Select;
-using components::Skeleton;
-using components::Slider;
-using components::Spinner;
-using components::SplitButton;
-using components::SplitView;
-using components::Stat;
-using components::StatusBar;
-using components::StatusIndicator;
-using components::StepIndicator;
-using components::Stepper;
-using components::StyledText;
-using components::TabBar;
-using components::Table;
-using components::TagInput;
-using components::TagList;
-using components::TextInput;
-using components::Timeline;
-using components::Toggle;
-using components::ToggleButton;
-using components::ToggleGroup;
-using components::Toolbar;
-using components::WithProps;
-
-/** Raw layer host, kept as `dsl::Layer` for escape-hatch code. */
-using components::Layer;
-
-/** Component-signature Button for callers that still need an explicit font. */
-[[nodiscard]] inline ElementPtr Button(std::string label,
-    std::shared_ptr<const graphics::Font> font, std::function<void()> onClick = {},
-    std::string key = {}, const bool enabled = true) {
-  return components::Button(std::move(label), std::move(font), std::move(onClick),
-    std::move(key), enabled);
-}
-
-
-/** Component-signature FormField. */
-[[nodiscard]] inline ElementPtr FormField(std::string label,
-    std::shared_ptr<const graphics::Font> font, ElementPtr content, std::string help = {},
-    std::string error = {}, std::string key = {}) {
-  return components::FormField(std::move(label), std::move(font), std::move(content),
-    std::move(help), std::move(error), std::move(key));
-}
-
-/** Component-signature SectionHeader. */
-[[nodiscard]] inline ElementPtr SectionHeader(std::string title,
-    std::shared_ptr<const graphics::Font> font, std::string subtitle = {}, ElementPtr action = {},
-    std::string key = {}) {
-  return components::SectionHeader(std::move(title), std::move(font), std::move(subtitle),
-    std::move(action), std::move(key));
-}
+using namespace alpha;
 } // namespace coral::ui::dsl::experimental
 
 #endif // CORAL_UI_DSLEXPERIMENTAL_H

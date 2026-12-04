@@ -1,6 +1,6 @@
 # Declarative DSL
 
-Status: **Production Candidate (P3)**. `DSLCore.h` is the stable API; `dsl::experimental` is not.
+Status: **Stable (`dsl::kStage == Stage::Stable`)**. `DSLCore.h` is the stable API; `dsl::alpha` (the old `dsl::experimental`) is one step below it.
 
 This document describes the concise C++ façade over the existing `Element` / `Reconciler` / Layer
 architecture. It is not a second renderer and does not change the reconciliation semantics. The stable

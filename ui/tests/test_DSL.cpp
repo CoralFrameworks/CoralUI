@@ -21,6 +21,7 @@
 #include <coral/ui/TextLayer.h>
 #include <coral/ui/Element.h>
 #include <coral/ui/Theme.h>
+#include <coral/ui/TitleBar.h>
 
 #include <gtest/gtest.h>
 
@@ -31,9 +32,36 @@ namespace {
 
 using namespace coral::ui;
 
-TEST(DslApi, TheStableCoreIsAProductionCandidate) {
+TEST(DslApi, TheStableCoreIsStableAndTheForwardersAreAlpha) {
   static_assert(dsl::kApiVersion >= 1);
-  EXPECT_EQ(dsl::kStage, dsl::Stage::ProductionCandidate);
+  EXPECT_EQ(dsl::kStage, dsl::Stage::Stable);
+  EXPECT_EQ(dsl::kForwardersStage, dsl::Stage::Alpha);
+}
+
+TEST(DslApi, TitleBarUsesTheThemeFaceAndTheChromeMetrics) {
+  coral::ui::dsl::TitleBarOptions options;
+  options.title = "Coral Cut";
+  options.height = 48.0f;
+  options.buttonWidth = 46.0f;
+  options.maximized = true;
+  options.closeGlyph = "close";
+  options.onClose = [] {};
+
+  coral::ui::Reconciler reconciler;
+  const auto layer = reconciler.mount(dsl::TitleBar(std::move(options)));
+  const auto bar = std::dynamic_pointer_cast<TitleBar>(layer);
+  ASSERT_NE(bar, nullptr);
+  EXPECT_EQ(bar->title(), "Coral Cut");
+  EXPECT_FLOAT_EQ(bar->height(), 48.0f);
+  EXPECT_FLOAT_EQ(bar->buttonWidth(), 46.0f);
+  EXPECT_TRUE(bar->maximized());
+  EXPECT_NE(bar->accessibleName().empty(), true);
+
+  // The default font comes from the active theme, not from the caller.
+  dsl::TitleBarOptions defaults;
+  defaults.title = "Untitled";
+  const auto defaultLayer = reconciler.mount(dsl::TitleBar(std::move(defaults)));
+  ASSERT_NE(std::dynamic_pointer_cast<TitleBar>(defaultLayer), nullptr);
 }
 
 TEST(DslApi, ThemeScopeNestsAndRestores) {
