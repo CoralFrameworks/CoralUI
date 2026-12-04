@@ -369,9 +369,18 @@ public:
    * layer (the bar's background, the title text) drags the window; a press on a control belongs to the
    * control.
    *
-   * The macOS backend keeps the native frame: `Client` is accepted but maps to `System`, because the
-   * window server owns drag, edge resize and zoom there. Use `fullSizeContentView` with
-   * `titlebarVisible(false)` and `windowButtonsVisible(true)` for the macOS equivalent.
+   * The macOS backend keeps the native frame: `Client` is accepted but the window reports `System`,
+   * because the window server owns drag, edge resize, zoom and the traffic lights. The backend
+   * applies the macOS equivalent of a custom caption when `Client` is requested -- a full-size
+   * content view under a transparent titlebar with the native title hidden and the traffic lights
+   * kept -- and `safeAreaInsets()` reports both the titlebar height and the width the traffic
+   * lights occupy. `fullSizeContentView` with `titlebarVisible(false)` and
+   * `windowButtonsVisible(true)` is the same layout requested explicitly.
+   *
+   * A control the application draws in the macOS titlebar band is still clickable: the backend
+   * routes a press on a non-passive layer to the layer tree, while passive band areas remain a
+   * native window drag and the traffic lights keep their own handling. Keep such a toolbar to the
+   * right of `safeAreaInsets().left`; a native toolbar or titlebar accessory owns the band instead.
    */
   enum class Decorations : uint8_t { System, Client };
   struct Options {
@@ -505,8 +514,9 @@ public:
     /**
      * macOS only: extend the content view under a transparent titlebar
      * (NSWindowStyleMaskFullSizeContentView). Use `safeAreaInsets().top` to keep content clear of
-     * the traffic lights. In native fullscreen the inset is also reported without this option,
-     * because the titlebar/toolbar overlays the content.
+     * the titlebar and `safeAreaInsets().left` to keep it clear of the traffic lights. In native
+     * fullscreen the inset is also reported without this option, because the titlebar/toolbar
+     * overlays the content. Requesting `Decorations::Client` turns this layout on implicitly.
      */
     bool fullSizeContentView = false;
     /** macOS only: default newly attached Menu/ContextMenu layers to native NSMenu presentation. */
@@ -515,9 +525,15 @@ public:
     ToolbarStyle toolbarStyle = ToolbarStyle::Automatic;
     /** macOS only: hide the native toolbar in full screen until the pointer reaches the top edge. */
     bool fullscreenToolbarAutoHide = true;
-    /** macOS only: show the title in the titlebar. */
+    /**
+     * macOS only: show the title in the titlebar. A client caption draws its own, so it stays
+     * hidden.
+     */
     bool titlebarVisible = true;
-    /** macOS only: show the close/minimize/zoom buttons. */
+    /**
+     * macOS only: show the close/minimize/zoom buttons. A client caption keeps them shown by
+     * default.
+     */
     bool windowButtonsVisible = true;
 
     /**
@@ -668,6 +684,12 @@ public:
   void removeNativeView(void* nativeView);
 
   void setDecorations(Decorations decorations);
+  /**
+   * Whether the OS (system) or the framework (client) draws the title bar and border.
+   *
+   * This is the mode the window actually has. A backend that cannot remove its system frame --
+   * macOS -- reports `System` even after `Client` was requested; see the enum documentation.
+   */
   [[nodiscard]] Decorations decorations() const noexcept;
 
   /**
@@ -740,6 +762,10 @@ public:
   /**
    * Called when the macOS titlebar/toolbar safe area changes (fullscreen toolbar reveal/hide,
    * titlebar visibility). Use it to offset a fixed content root.
+   *
+   * On macOS the `left` inset is the width the window controls occupy under full-size content: a
+   * title or toolbar laid out from the content view's leading edge starts after it, which is what
+   * `TitleBar` does so its title does not run under the traffic lights.
    */
   void setSafeAreaChangedHandler(std::function<void(Insets)> handler);
 

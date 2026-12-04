@@ -2109,6 +2109,54 @@ private:
         host.dispatchPointer(event, 0);
         return 0;
       }
+      case WM_NCMOUSEMOVE: {
+        // ## Caption hover
+        //
+        // Win32 sends WM_NCMOUSEMOVE, not WM_MOUSEMOVE, while the pointer is over a non-client
+        // answer. In a client-decorated window the caption band and the three native button zones
+        // are that non-client area, so an application that leaves them empty would never learn the
+        // pointer is there and could not draw a hover state. Forward the position to the layer tree
+        // exactly like a normal move; a caption that draws its own controls is HTCLIENT there and
+        // receives the ordinary WM_MOUSEMOVE path instead, so the native press is never stolen.
+        if (!platform->mClientDecorations) break;
+        if (wParam == HTCAPTION || wParam == HTMINBUTTON || wParam == HTMAXBUTTON ||
+            wParam == HTCLOSE) {
+          POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+          ScreenToClient(hwnd, &point);
+          PointerEvent event;
+          event.position = { static_cast<float>(point.x), static_cast<float>(point.y) };
+          platform->mLastNcPointer = event.position;
+          host.dispatchPointer(event, 0);
+        }
+        if (!platform->mNcTrackingLeave) {
+          // TME_NONCLIENT asks for WM_NCMOUSELEAVE instead of WM_MOUSELEAVE, which is the message
+          // that tells the window the pointer left the caption/button area.
+          TRACKMOUSEEVENT tracking{ sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT, hwnd, 0 };
+          if (TrackMouseEvent(&tracking) != FALSE) platform->mNcTrackingLeave = true;
+        }
+        return 0;
+      }
+      case WM_NCMOUSELEAVE: {
+        platform->mNcTrackingLeave = false;
+        if (!platform->mClientDecorations) break;
+        // The pointer may have crossed into the client area, where the ordinary WM_MOUSEMOVE path
+        // owns hover. Only clear it when the cursor is really outside the client rectangle.
+        POINT point{};
+        RECT client{};
+        if (GetCursorPos(&point) != FALSE && ScreenToClient(hwnd, &point) != FALSE &&
+            GetClientRect(hwnd, &client) != FALSE && PtInRect(&client, point)) {
+          PointerEvent event;
+          event.position = { static_cast<float>(point.x), static_cast<float>(point.y) };
+          platform->mLastPointer = event.position;
+          host.dispatchPointer(event, 0);
+          return 0;
+        }
+        PointerEvent event;
+        event.position = platform->mLastNcPointer;
+        event.inside = false;
+        host.dispatchPointer(event, 0);
+        return 0;
+      }
       case WM_MOUSEWHEEL:
       case WM_MOUSEHWHEEL: {
         POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -2328,6 +2376,10 @@ private:
   int mHeight = 0;
   bool mTrackingLeave = false;
   Point mLastPointer{};
+  /** True while the non-client area asked for WM_NCMOUSELEAVE. */
+  bool mNcTrackingLeave = false;
+  /** Last non-client pointer position, in client pixels, for the leave event. */
+  Point mLastNcPointer{};
   wchar_t mHighSurrogate = 0;
   int mMinWidth = 0;
   int mMinHeight = 0;

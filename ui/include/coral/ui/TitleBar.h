@@ -39,6 +39,13 @@ class TextLayer;
  * `Window::setChromeMetrics({.titleBarHeight = 40, ...})`; the window's hit test then treats the
  * caption and the three buttons exactly like a native frame, while the buttons deliver their own
  * clicks to the callbacks.
+ *
+ * A window whose platform draws the controls itself (a system-decorated window, and every macOS
+ * window because the window server owns the traffic lights) hides the three controls this bar would
+ * otherwise draw, and indents its title by `Window::safeAreaInsets().left` so it starts after the
+ * native controls instead of underneath them. The bar stays passive in the macOS titlebar band, so
+ * an application toolbar placed beside it in the band is clickable while the bar's own background
+ * keeps dragging the window.
  */
 class TitleBar final : public Layer {
  public:
@@ -98,6 +105,14 @@ class TitleBar final : public Layer {
   Size measure(const Size& available) override;
   void layout() override;
 
+  /**
+   * The bar is a decoration: its empty area and its title drag the window, while the controls
+   * inside stay actionable because they keep the default `false` and win the layer-first hit test.
+   */
+  [[nodiscard]] bool passive() const override {
+    return true;
+  }
+
   [[nodiscard]] const char* defaultStyleName() const override {
     return "titlebar";
   }
@@ -109,6 +124,15 @@ class TitleBar final : public Layer {
   /** Shows or hides a control, unless the window draws the buttons itself (system decorations). */
   void applyVisibility();
 
+  /**
+   * Indents the bar past whatever native window controls the platform draws.
+   *
+   * Called from measure/layout rather than only from the setters, because the window (and therefore
+   * its safe area) is only known once the bar is attached; the applied value is cached so a layout
+   * pass that changes nothing does not schedule another.
+   */
+  void applyChromeInsets();
+
   std::shared_ptr<Flex> mBar;
   std::shared_ptr<TextLayer> mTitle;
   std::shared_ptr<Button> mMinimize;
@@ -117,6 +141,8 @@ class TitleBar final : public Layer {
 
   float mHeight = 40.0f;
   float mButtonWidth = 46.0f;
+  /** The leading inset last applied to the bar, so the padding is only touched when it changes. */
+  float mAppliedLeadingInset = -1.0f;
   bool mMaximized = false;
   bool mShowMinimize = true;
   bool mShowMaximize = true;

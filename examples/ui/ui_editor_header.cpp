@@ -19,16 +19,24 @@
  *
  * A player/editor shell whose title bar is drawn by the application:
  *
- *   [ mark  Coral Cut   File  Edit  View ]            [ -  [ ]  x ]
+ *   [ (o o o)  mark  Coral Cut   File  Edit  View ]     [ Export  Inspector ]
  *   +----------------+--------------------------+---------------+
  *   | media          | preview                  | inspector     |
+ *   +----------------+--------------------------+---------------+
  *
  * The window is client-decorated (`Window::Options::decorations`), so the framework stops painting the
  * non-client area and answers the platform hit test from the layer tree: the header's empty area drags
- * the window and resizes it at the edges, the menu buttons and the three window controls receive
- * ordinary pointer events, and a right-click on the header opens the window menu. The controls keep
+ * the window and resizes it at the edges, the menu buttons and the window controls receive ordinary
+ * pointer events, and a right-click on the header opens the window menu. The window controls keep
  * exactly `WindowChromeMetrics::buttonWidth` so they line up with the native zones, and the middle one
  * follows `Window::state()` through `setStateChangedHandler()`.
+ *
+ * macOS keeps the window server's frame (`Window::decorations()` reports `System` there) and draws
+ * the traffic lights itself. The framework applies the macOS equivalent of this caption --
+ * full-size content under a transparent titlebar -- so the header still runs to the top edge. The
+ * native traffic lights replace the three window-control glyphs, and the app actions (`Export` /
+ * `Inspector`) sit in the titlebar band on the right; the framework routes a press on them to the
+ * layer tree while the empty band still drags the window, which is the CapCut-style layout.
  *
  * Headless by default so it can run in CI:
  *
@@ -157,7 +165,8 @@ int main(int argc, char** argv) {
   options.width = 1280;
   options.height = 800;
   options.title = "Coral Cut";
-  // The one line that turns the OS title bar off; the header below is the whole caption.
+  // Ask for a client-drawn caption. On macOS this becomes the platform equivalent: full-size
+  // content under a transparent titlebar with the native traffic lights kept.
   options.decorations = Window::Decorations::Client;
   options.chromeMetrics.titleBarHeight = kHeaderHeight;
   options.chromeMetrics.resizeBorder = 6.0f;
@@ -174,12 +183,26 @@ int main(int argc, char** argv) {
   const Color panelColor = Color::MakeRGBA8(24, 25, 28, 255);
   const Color previewColor = Color::MakeRGBA8(10, 10, 12, 255);
 
+  // A platform that keeps its own frame (macOS) draws the window controls itself, so the example
+  // leaves the window-control glyphs to the native traffic lights but keeps its own toolbar of
+  // application actions in the titlebar band on the right. Empty header background still drags the
+  // window; the framework routes clicks on the controls in the band to the layer tree. On
+  // Windows/Linux the header owns the whole caption and the three window controls sit at its right
+  // edge, lined up with the native button zones.
+  const bool nativeWindowButtons = window->decorations() == Window::Decorations::System;
+  const Insets safeArea = window->safeAreaInsets();
+  const float leadingInset = nativeWindowButtons ? safeArea.left : 0.0f;
+
   /** Caption controls that get the flat colours once the window theme has been applied. */
   std::vector<std::shared_ptr<Button>> flatButtons;
 
   // ---- header ------------------------------------------------------------------------------------
   auto header = std::make_shared<Flex>(Axis::Row);
-  header->setPadding({ 12.0f, 0.0f, 0.0f, 0.0f });
+  // The leading inset clears the traffic lights on macOS; on the other platforms it is zero. The
+  // trailing padding gives the app actions a margin when the native frame draws the window buttons;
+  // with client-drawn buttons the controls fill the edge so they line up with the native button
+  // zones.
+  header->setPadding({ 12.0f + leadingInset, 0.0f, nativeWindowButtons ? 12.0f : 0.0f, 0.0f });
   header->setCrossAlign(Align::Center);
   header->setJustify(Justify::SpaceBetween);
   header->setBackgroundColor(headerColor);
@@ -205,6 +228,21 @@ int main(int argc, char** argv) {
   }
   header->addChild(identity);
 
+  // App actions live in the titlebar band on every platform. On macOS this is the CapCut-style
+  // row on the right: the framework routes the press to these buttons even though the native
+  // titlebar owns the band.
+  auto trailing = makeRow(0.0f);
+  trailing->setCrossAlign(Align::Center);
+  auto exportButton = makeButton(font, "Export", "Export", [] {});
+  auto inspectorButton = makeButton(font, "Inspector", "Toggle inspector", [] {});
+  for (const auto& action : { exportButton, inspectorButton }) {
+    setFixedWidthAndHeight(*action, 72.0f, 30.0f);
+    flatButtons.push_back(action);
+    trailing->addChild(action);
+  }
+
+  // Where the platform draws its own window buttons (macOS traffic lights), the caption leaves the
+  // three glyph controls to it; a press on the empty header background is still a native drag.
   auto controls = makeRow(0.0f);
   controls->setCrossAlign(Align::Stretch);
   auto minimize = makeButton(font, "-", "Minimize window",
@@ -214,12 +252,18 @@ int main(int argc, char** argv) {
   auto close = makeButton(font, "x", "Close window",
     [window] { window->requestClose(); });
   close->setColors(Color::MakeRGBA8(0, 0, 0, 0), textColor);
-  for (const auto& control : { minimize, maximize, close }) {
-    setFixedWidthAndHeight(*control, kButtonWidth, kHeaderHeight);
-    flatButtons.push_back(control);
-    controls->addChild(control);
+  if (!nativeWindowButtons) {
+    auto spacer = std::make_shared<Flex>(Axis::Row);
+    setFixedWidth(*spacer, 8.0f);
+    trailing->addChild(spacer);
+    for (const auto& control : { minimize, maximize, close }) {
+      setFixedWidthAndHeight(*control, kButtonWidth, kHeaderHeight);
+      flatButtons.push_back(control);
+      controls->addChild(control);
+    }
+    trailing->addChild(controls);
   }
-  header->addChild(controls);
+  header->addChild(trailing);
 
   // ---- content -----------------------------------------------------------------------------------
   auto content = std::make_shared<Flex>(Axis::Row);

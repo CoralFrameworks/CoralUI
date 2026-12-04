@@ -293,6 +293,8 @@ uint32_t argbFromColor(NSColor* color) {
 
 /** A borderless window still has to accept key/main status, or client-decorated windows lose input. */
 @interface CoralWindow : NSWindow
+/** The backend that owns this window, for titlebar-band mouse routing. */
+@property(nonatomic, assign) void* platform;
 @end
 
 /** Process-wide AppKit delegate. Window delegates stay per-window; this one owns the application. */
@@ -468,6 +470,9 @@ struct CocoaSheetState {
 
 class CocoaPlatform final : public WindowPlatform {
  public:
+  /** The button whose press was handed to the layer tree from the titlebar band. */
+  enum class CaptionMouseButton : uint8_t { None, Left, Right };
+
   /** True when every open Cocoa window's close interceptor allows closing. */
   [[nodiscard]] static bool canCloseAllWindows();
   /** @return true when the quit was started, false when a window vetoed it. */
@@ -481,6 +486,8 @@ class CocoaPlatform final : public WindowPlatform {
   }
 
   ~CocoaPlatform() override {
+    // A late event must not reach a platform that is being torn down.
+    if (mWindow != nil) ((CoralWindow*)mWindow).platform = nullptr;
     for (id token in mPowerObservers) {
       [[NSNotificationCenter defaultCenter] removeObserver:token];
       [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:token];
@@ -593,6 +600,11 @@ class CocoaPlatform final : public WindowPlatform {
     mBackingScale = screen != nil ? static_cast<float>(screen.backingScaleFactor) : 1.0f;
     if (mBackingScale <= 0.0f) mBackingScale = 1.0f;
     mDpiScale = mBackingScale;
+    // The window server owns the frame and the traffic lights, so `Client` is a request for the
+    // macOS equivalent of a custom caption (full-size content under a transparent titlebar), not
+    // for a borderless window. Remember the request: `Window::decorations()` reports the system
+    // frame.
+    mRequestedDecorations = mOptions.decorations;
 
     // `Window::Options::width`/`height` are the client size. macOS window geometry is expressed in
     // points, so a 960x540 request opens a 960x540-point window and reports 1920x1080 backing pixels
@@ -603,7 +615,7 @@ class CocoaPlatform final : public WindowPlatform {
       static_cast<CGFloat>(mHeight));
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-    if (mOptions.fullSizeContentView) style |= NSWindowStyleMaskFullSizeContentView;
+    if (wantsFullSizeContent()) style |= NSWindowStyleMaskFullSizeContentView;
     mWindow = [[CoralWindow alloc] initWithContentRect:NSMakeRect(0, 0, contentPoints.width,
                                                           contentPoints.height)
                                              styleMask:style
@@ -615,6 +627,7 @@ class CocoaPlatform final : public WindowPlatform {
       return false;
     }
     mWindow.releasedWhenClosed = NO;
+    ((CoralWindow*)mWindow).platform = this;
     mWindow.title = [NSString stringWithUTF8String:mOptions.title.c_str()];
     if (!mOptions.restorationIdentifier.empty()) {
       mWindow.restorable = YES;
@@ -704,6 +717,8 @@ class CocoaPlatform final : public WindowPlatform {
     mSplitController.platform = this;
     [mSplitController addSplitViewItem:[NSSplitViewItem splitViewItemWithViewController:content]];
     mWindow.contentViewController = mSplitController;
+    // Before the first order-front, so a client caption never flashes the native titlebar/title.
+    applyWindowChromeStyle();
     [mWindow makeFirstResponder:mView];
     [mWindow makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -1847,7 +1862,12 @@ class CocoaPlatform final : public WindowPlatform {
 
   void setTitlebarVisible(const bool visible) override {
     mOptions.titlebarVisible = visible;
-    if (mWindow != nil) mWindow.titleVisibility = visible ? NSWindowTitleVisible : NSWindowTitleHidden;
+    if (mWindow != nil) {
+      // A client caption draws its own title; the native one stays hidden even when asked for.
+      const bool showTitle = visible &&
+        mRequestedDecorations != Window::Decorations::Client;
+      mWindow.titleVisibility = showTitle ? NSWindowTitleVisible : NSWindowTitleHidden;
+    }
     notifySafeAreaChanged();
   }
 
@@ -1858,6 +1878,8 @@ class CocoaPlatform final : public WindowPlatform {
              NSWindowZoomButton }) {
       [mWindow standardWindowButton:button].hidden = visible ? NO : YES;
     }
+    // The traffic lights decide the leading safe-area inset.
+    notifySafeAreaChanged();
   }
 
   void showNativePopover(void* nativeView, const Rect anchor) override {
@@ -2225,29 +2247,165 @@ class CocoaPlatform final : public WindowPlatform {
     (void)captured;
   }
 
-  void setDecorations(Window::Decorations decorations) override {
-    (void)decorations;
+  /**
+   * True when the content view has to extend under the titlebar.
+   *
+   * `fullSizeContentView` asks for it directly; requesting `Decorations::Client` asks for it
+   * implicitly, because a macOS window cannot drop the frame without losing drag, resize and the
+   * traffic lights. Keeping the frame and extending the content under it is the platform's own
+   * version of an application-drawn caption.
+   */
+  [[nodiscard]] bool wantsFullSizeContent() const {
+    return mOptions.fullSizeContentView ||
+      mRequestedDecorations == Window::Decorations::Client;
+  }
+
+  /** Applies the style the current decoration request needs; called before the window is shown. */
+  void applyWindowChromeStyle() {
     if (mWindow == nil) return;
-    // ## macOS always uses system chrome
-    //
-    // The window server owns the drag, live resize, zoom, Spaces and the edge hit testing of a
-    // standard titled NSWindow. A borderless window that draws its own caption has to reimplement
-    // those paths and never quite matches them: edges become hard to grab and the window can stop
-    // following the pointer. CoralUI therefore keeps the standard frame here and puts the custom
-    // layer tree in the content view. `Decorations::Client` is accepted for API compatibility but
-    // maps to the system frame on this backend.
-    NSWindowStyleMask desired = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+    const bool clientCaption = mRequestedDecorations == Window::Decorations::Client;
+    NSWindowStyleMask desired = mWindow.styleMask;
+    desired |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-    if (mOptions.fullSizeContentView) desired |= NSWindowStyleMaskFullSizeContentView;
+    if (wantsFullSizeContent()) {
+      desired |= NSWindowStyleMaskFullSizeContentView;
+    } else {
+      desired &= ~NSWindowStyleMaskFullSizeContentView;
+    }
     if (mWindow.styleMask != desired) {
       mWindow.styleMask = desired;
     }
-    mWindow.titleVisibility = mOptions.titlebarVisible ? NSWindowTitleVisible : NSWindowTitleHidden;
-    mWindow.titlebarAppearsTransparent = mOptions.fullSizeContentView ? YES : NO;
+    // A client caption draws its own title, so the native one would only draw a second copy over
+    // it.
+    mWindow.titleVisibility = (mOptions.titlebarVisible && !clientCaption)
+                                ? NSWindowTitleVisible
+                                : NSWindowTitleHidden;
+    mWindow.titlebarAppearsTransparent = wantsFullSizeContent() ? YES : NO;
+    // A client caption draws the whole band itself; the hairline a titled window draws under the
+    // titlebar would cut across it.
+    if (clientCaption) {
+      mWindow.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    } else {
+      mWindow.titlebarSeparatorStyle = NSTitlebarSeparatorStyleAutomatic;
+    }
     for (NSWindowButton button: { NSWindowCloseButton, NSWindowMiniaturizeButton,
              NSWindowZoomButton }) {
       [mWindow standardWindowButton:button].hidden = mOptions.windowButtonsVisible ? NO : YES;
     }
+    refreshContentLayout();
+    updateBackingSize(true);
+    notifySafeAreaChanged();
+  }
+
+  /** The native frame owns the caption here; `Window::decorations()` reports `System`. */
+  [[nodiscard]] bool supportsClientDecorations() const override {
+    return false;
+  }
+
+  /**
+   * Routes a mouse event that landed on an application control in the full-size titlebar band.
+   *
+   * A window with `NSWindowStyleMaskFullSizeContentView` lets content reach the top edge, but
+   * AppKit still gives the whole band to the window server: the titlebar view owns the drag, so a
+   * press on a control drawn there never reaches the view. This backend asks the layer tree
+   * whether the point
+   * is on a non-passive control and, if it is, delivers the gesture to the content view itself
+   * (press, drags and release, because bypassing AppKit's dispatch means AppKit will not keep the
+   * view as the gesture target). Everything else -- the native drag, the traffic lights, a native
+   * toolbar or titlebar accessory -- keeps AppKit's own handling.
+   *
+   * @return true when the event was consumed by the application control.
+   */
+  bool routeCaptionMouseEvent(NSEvent* event) {
+    if (mView == nil || mHost == nullptr) return false;
+    // A press already handed to the layer tree owns the rest of its gesture, wherever the pointer
+    // goes next. A fresh press always starts a new gesture.
+    if (mCaptionMouseButton != CaptionMouseButton::None) {
+      const bool left = mCaptionMouseButton == CaptionMouseButton::Left;
+      switch (event.type) {
+        case NSEventTypeLeftMouseDragged:
+          if (left) {
+            [mView mouseDragged:event];
+            return true;
+          }
+          return false;
+        case NSEventTypeRightMouseDragged:
+          if (!left) {
+            [mView rightMouseDragged:event];
+            return true;
+          }
+          return false;
+        case NSEventTypeLeftMouseUp:
+          if (left) {
+            [mView mouseUp:event];
+            mCaptionMouseButton = CaptionMouseButton::None;
+            return true;
+          }
+          return false;
+        case NSEventTypeRightMouseUp:
+          if (!left) {
+            [mView rightMouseUp:event];
+            mCaptionMouseButton = CaptionMouseButton::None;
+            return true;
+          }
+          return false;
+        case NSEventTypeLeftMouseDown:
+        case NSEventTypeRightMouseDown:
+          // A lost release (a drag-out session, a modal alert) must not eat the next click.
+          mCaptionMouseButton = CaptionMouseButton::None;
+          break;
+        default:
+          return false;
+      }
+    }
+    if (mRequestedDecorations != Window::Decorations::Client) return false;
+    if (event.type != NSEventTypeLeftMouseDown && event.type != NSEventTypeRightMouseDown &&
+        event.type != NSEventTypeMouseMoved) {
+      return false;
+    }
+    // A native toolbar or accessory owns the band; do not take its clicks.
+    if (mTitlebarAccessory != nil) return false;
+    if (mWindow.toolbar != nil && mWindow.toolbar.visible) return false;
+    const Insets insets = safeAreaInsets();
+    if (insets.top <= 0.0f) return false;
+    // Work in the layer tree's own logical space: the band is the top `insets.top` units of the
+    // content view, which is the same space the chrome metrics and the layers use.
+    const Point device = devicePointForEvent(event);
+    const float scale = mDpiScale > 0.0f ? mDpiScale : 1.0f;
+    const Point logical{ device.x / scale, device.y / scale };
+    if (logical.y < 0.0f || logical.y >= insets.top) return false;
+    if (event.type == NSEventTypeMouseMoved) {
+      // Every move in the band reaches the layer tree so a control gains and loses hover; AppKit
+      // still processes the event for the traffic lights' own tracking.
+      [mView mouseMoved:event];
+      return false;
+    }
+    // The traffic lights and the space after them stay the window server's.
+    if (logical.x < insets.left) return false;
+    if (!mHost->dispatchCaptionControlAt(device)) return false;
+    mCaptionMouseButton = event.type == NSEventTypeLeftMouseDown
+                            ? CaptionMouseButton::Left
+                            : CaptionMouseButton::Right;
+    if (mCaptionMouseButton == CaptionMouseButton::Left) [mView mouseDown:event];
+    else [mView rightMouseDown:event];
+    return true;
+  }
+
+  void setDecorations(const Window::Decorations decorations) override {
+    if (mWindow == nil) return;
+    if (mRequestedDecorations == decorations) return;
+    mRequestedDecorations = decorations;
+    // ## macOS keeps the window server's frame
+    //
+    // The window server owns the drag, live resize, zoom, Spaces and the edge hit testing of a
+    // standard titled NSWindow. A borderless window that draws its own caption has to reimplement
+    // those paths and never quite matches them: edges become hard to grab and the window can stop
+    // following the pointer. CoralUI therefore keeps the standard frame here and applies the macOS
+    // equivalent of a custom caption instead -- full-size content under a transparent titlebar
+    // with the native title hidden and the traffic lights kept. `Window::decorations()` reports
+    // `System`, and `safeAreaInsets()` reports the titlebar and traffic-light insets the
+    // application needs.
+    applyWindowChromeStyle();
   }
   bool setCaptureExclusion(const bool enabled) override {
     if (mWindow == nil) return false;
@@ -2482,11 +2640,23 @@ class CocoaPlatform final : public WindowPlatform {
 
   [[nodiscard]] Insets safeAreaInsets() const override {
     if (mWindow == nil || mWindow.contentView == nil) return {};
-    if (!mOptions.fullSizeContentView && !mFullscreen) return {};
+    if (!wantsFullSizeContent() && !mFullscreen) return {};
     const NSRect content = [mWindow.contentView convertRect:mWindow.contentView.bounds toView:nil];
     const NSRect layout = mWindow.contentLayoutRect;
     const CGFloat top = std::max<CGFloat>(0.0, NSMaxY(content) - NSMaxY(layout));
-    return Insets{ 0.0f, static_cast<float>(top), 0.0f, 0.0f };
+    // Under full-size content the traffic lights float over the content view's leading edge. The
+    // widths are read from the buttons rather than hard-coded, so a different titlebar style or a
+    // localised button layout still reports where the application may start drawing.
+    CGFloat left = 0.0;
+    if (!mFullscreen && mOptions.windowButtonsVisible) {
+      NSButton* zoom = [mWindow standardWindowButton:NSWindowZoomButton];
+      if (zoom != nil && zoom.superview != nil && !zoom.hidden) {
+        const NSRect zoomFrame = [zoom.superview convertRect:zoom.frame toView:nil];
+        // 12 pt is the gap AppKit leaves between the last traffic light and a title.
+        left = std::max<CGFloat>(0.0, NSMaxX(zoomFrame) - NSMinX(content) + 12.0);
+      }
+    }
+    return Insets{ static_cast<float>(left), static_cast<float>(top), 0.0f, 0.0f };
   }
 
   [[nodiscard]] bool outputIsHdr() const override {
@@ -2796,6 +2966,8 @@ class CocoaPlatform final : public WindowPlatform {
   }
 
   void windowActiveChanged(const bool active) {
+    // A deactivation interrupts the click sequence; do not let the stale state eat the next press.
+    if (!active) mCaptionMouseButton = CaptionMouseButton::None;
     if (mHost != nullptr) mHost->platformActiveChanged(active);
   }
 
@@ -3353,6 +3525,10 @@ class CocoaPlatform final : public WindowPlatform {
   }
 
   Window::Options mOptions;
+  /** The decoration the application asked for; the effective mode is always `System` here. */
+  Window::Decorations mRequestedDecorations = Window::Decorations::System;
+  /** Non-None while a titlebar-band press is being forwarded to the content view. */
+  CaptionMouseButton mCaptionMouseButton = CaptionMouseButton::None;
   backend::Device* mSharedDevice = nullptr;
   int mWidth = 1;
   int mHeight = 1;
@@ -3708,6 +3884,22 @@ coral::ui::DragPayload payloadFromPasteboard(NSPasteboard* pasteboard) {
 } // namespace
 
 @implementation CoralWindow
+
+@synthesize platform = _platform;
+
+/**
+ * Routes a press that lands on an application-drawn control in the full-size-titlebar band.
+ *
+ * AppKit hands the whole top band to the window server: the titlebar view owns the drag, and a
+ * click on content placed under it would otherwise never reach the layer tree. The backend answers
+ * "is this an application control?" from the layer tree; if yes, the event is dispatched to the
+ * content view and the wheel keeps turning, if no the native titlebar/traffic lights/drag win.
+ */
+- (void)sendEvent:(NSEvent*)event {
+  auto* platform = static_cast<CocoaPlatform*>(self.platform);
+  if (platform != nullptr && platform->routeCaptionMouseEvent(event)) return;
+  [super sendEvent:event];
+}
 
 - (void)encodeRestorableStateWithCoder:(NSCoder*)coder {
   [super encodeRestorableStateWithCoder:coder];

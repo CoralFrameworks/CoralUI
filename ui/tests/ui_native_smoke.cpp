@@ -23,13 +23,18 @@
 
 #include <coral/ui/Button.h>
 #include <coral/ui/ColorLayer.h>
+#include <coral/ui/TextLayer.h>
+#include <coral/ui/TitleBar.h>
 #include <coral/ui/Window.h>
 
 #include <coral/graphics/Bitmap.h>
 #include <coral/graphics/Color.h>
+#include <coral/graphics/Font.h>
+#include <coral/graphics/Typeface.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 #include <coral/ui/WindowRestoration.h>
 #include <memory>
@@ -224,6 +229,70 @@ int main() {
         std::fprintf(stderr, "FAIL: full-size content did not report a titlebar safe area\n");
         return 1;
       }
+    }
+
+    // A client caption on macOS keeps the window server's frame and uses the platform equivalent:
+    // full-size content under a transparent titlebar, native traffic lights.
+    coral::ui::Window::Options clientCaption;
+    clientCaption.headless = false;
+    clientCaption.width = 480;
+    clientCaption.height = 320;
+    clientCaption.title = "Client caption";
+    clientCaption.decorations = coral::ui::Window::Decorations::Client;
+    auto clientWindow = coral::ui::Window::create(clientCaption);
+    if (clientWindow == nullptr) {
+      std::fprintf(stderr, "FAIL: client-caption window could not be created\n");
+      return 1;
+    }
+    if (clientWindow->decorations() != coral::ui::Window::Decorations::System) {
+      std::fprintf(stderr, "FAIL: Cocoa reported a client frame it cannot draw\n");
+      return 1;
+    }
+    const coral::ui::Insets clientInsets = clientWindow->safeAreaInsets();
+    if (!(clientInsets.top > 0.0f) || !(clientInsets.left > 0.0f)) {
+      std::fprintf(stderr,
+        "FAIL: client caption did not report its titlebar/traffic-light insets "
+        "(top=%.1f left=%.1f)\n",
+        static_cast<double>(clientInsets.top), static_cast<double>(clientInsets.left));
+      return 1;
+    }
+    if (!clientWindow->renderFrame()) {
+      std::fprintf(stderr, "FAIL: client-caption window did not render\n");
+      return 1;
+    }
+    std::printf("native caption: %dx%d decorations=%d insets(left=%.1f top=%.1f)\n",
+      clientWindow->width(), clientWindow->height(),
+      static_cast<int>(clientWindow->decorations()),
+      static_cast<double>(clientInsets.left), static_cast<double>(clientInsets.top));
+    const std::string captionFontPath =
+      std::string(CORAL_ASSETS_DIR) + "/fonts/NotoSansSC-Regular.otf";
+    if (const auto typeface = graphics::Typeface::fromFile(captionFontPath);
+        typeface != nullptr) {
+      const auto font = graphics::Font::create(typeface, 14.0f);
+      auto bar = std::make_shared<coral::ui::TitleBar>("Caption", font);
+      clientWindow->setRoot(bar);
+      clientWindow->renderFrame();
+      float titleLeft = -1.0f;
+      const auto findTitle = [&titleLeft](auto&& self, coral::ui::Layer& layer) -> void {
+        if (dynamic_cast<coral::ui::TextLayer*>(&layer) != nullptr) {
+          titleLeft = layer.bounds().getLeft();
+        }
+        for (const auto& child : layer.children()) self(self, *child);
+      };
+      findTitle(findTitle, *bar);
+      // The bar indents its title past the traffic lights: its own 12 pt plus the safe-area inset.
+      if (!(titleLeft >= clientInsets.left)) {
+        std::fprintf(stderr,
+          "FAIL: TitleBar title starts at %.1f, before the traffic-light inset %.1f\n",
+          static_cast<double>(titleLeft), static_cast<double>(clientInsets.left));
+        return 1;
+      }
+    }
+    // Dropping back to the system frame removes the full-size content and its insets.
+    clientWindow->setDecorations(coral::ui::Window::Decorations::System);
+    if (!(clientWindow->safeAreaInsets().left == 0.0f)) {
+      std::fprintf(stderr, "FAIL: the system frame kept the client caption's leading inset\n");
+      return 1;
     }
   }
 

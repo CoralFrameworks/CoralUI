@@ -22,6 +22,7 @@
 
 #include <coral/ui/ApplicationLifecycle.h>
 #include <coral/ui/Button.h>
+#include <coral/ui/ColorLayer.h>
 #include <coral/ui/ColorPanel.h>
 #include <coral/ui/DatePickerPanel.h>
 #include <coral/ui/Command.h>
@@ -1160,6 +1161,68 @@ int main() {
     }
     sheetParent->requestClose();
     sheet->requestClose();
+
+    // Titlebar-band routing: an application control drawn under the native titlebar (the
+    // CapCut-style layout) must receive its click instead of the titlebar starting a window drag.
+    {
+      coral::ui::Window::Options captionOptions;
+      captionOptions.headless = false;
+      captionOptions.width = 420;
+      captionOptions.height = 280;
+      captionOptions.decorations = coral::ui::Window::Decorations::Client;
+      auto captionWindow = coral::ui::Window::create(captionOptions);
+      if (captionWindow == nullptr) {
+        std::fprintf(stderr, "FAIL: titlebar-caption window could not be created\n");
+        return 1;
+      }
+      auto captionRoot = std::make_shared<coral::ui::ColorLayer>(
+        coral::ui::Color::MakeRGBA8(20, 20, 24, 255));
+      captionRoot->setBounds(coral::ui::Rect::MakeWH(420.0f, 280.0f));
+      auto exportButton = std::make_shared<coral::ui::Button>("Export", nullptr);
+      exportButton->setBounds(coral::ui::Rect::MakeLTRB(300.0f, 6.0f, 400.0f, 30.0f));
+      captionRoot->addChild(exportButton);
+      bool exportClicked = false;
+      exportButton->setOnClick([&exportClicked] { exportClicked = true; });
+      captionWindow->setRoot(captionRoot);
+      if (!captionWindow->renderFrame()) {
+        std::fprintf(stderr, "FAIL: titlebar-caption window did not render\n");
+        return 1;
+      }
+      captionWindow->pump();
+      NSWindow* nativeCaption = (__bridge NSWindow*)captionWindow->nativeWindowHandle();
+      NSView* coralView = findCoralContentView(nativeCaption.contentView);
+      const coral::ui::Insets insets = captionWindow->safeAreaInsets();
+      if (nativeCaption == nil || coralView == nil) {
+        std::fprintf(stderr, "FAIL: titlebar-caption window has no CoralUI content view\n");
+        return 1;
+      }
+      if (!(insets.top > 18.0f)) {
+        std::fprintf(stderr, "FAIL: titlebar band is too small for the routing fixture (%.1f)\n",
+          static_cast<double>(insets.top));
+        return 1;
+      }
+      // The event is expressed in the content view's own space, so it lands on the control whatever
+      // the window frame/titlebar offsets are.
+      const NSPoint viewPoint = NSMakePoint(350.0, coralView.bounds.size.height - 18.0);
+      const NSPoint location = [coralView convertPoint:viewPoint toView:nil];
+      const NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+      NSEvent* down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:location
+        modifierFlags:0 timestamp:now windowNumber:nativeCaption.windowNumber context:nil
+        eventNumber:1 clickCount:1 pressure:1.0];
+      NSEvent* up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:location
+        modifierFlags:0 timestamp:now windowNumber:nativeCaption.windowNumber context:nil
+        eventNumber:2 clickCount:1 pressure:0.0];
+      [nativeCaption sendEvent:down];
+      [nativeCaption sendEvent:up];
+      if (!exportClicked) {
+        std::fprintf(stderr,
+          "FAIL: a control in the titlebar band did not receive its click "
+          "(insets top=%.1f left=%.1f)\n",
+          static_cast<double>(insets.top), static_cast<double>(insets.left));
+        return 1;
+      }
+      captionWindow->requestClose();
+    }
 
     std::printf("native AX/IME/symbol/alert/lifecycle/spell smoke: roles, AXPress, IME commit, "
                 "%dx%d SF Symbol, native alerts, lifecycle, %zu spell issues, %zu suggestions, "

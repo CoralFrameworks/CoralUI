@@ -17,8 +17,10 @@
 #include <gtest/gtest.h>
 
 #include <coral/ui/Button.h>
+#include <coral/ui/ColorLayer.h>
 #include <coral/ui/TitleBar.h>
 #include <coral/ui/Window.h>
+#include <coral/ui/WindowChrome.h>
 
 #include <coral/graphics/Font.h>
 #include <coral/graphics/Typeface.h>
@@ -166,4 +168,34 @@ TEST(UiTitleBar, CloseButtonDispatchesItsCallbackThroughAWindow) {
   window->pointerDown(down);
   window->pointerUp(down);
   EXPECT_TRUE(closed);
+}
+
+TEST(UiTitleBar, TheEmptyBarDragsTheWindowWhileItsControlsWin) {
+  const auto font = testFont();
+  if (font == nullptr) GTEST_SKIP() << "the UI test font is not available";
+  coral::ui::Window::Options options;
+  options.headless = true;
+  options.rendererBackend = coral::ui::RendererBackend::Raster;
+  options.width = 400;
+  options.height = 200;
+  options.decorations = coral::ui::Window::Decorations::Client;
+  options.chromeMetrics.titleBarHeight = 40.0f;
+  options.chromeMetrics.buttonWidth = 46.0f;
+  auto window = coral::ui::Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no raster window is available";
+
+  auto root = std::make_shared<coral::ui::ColorLayer>(coral::ui::Color::MakeRGBA8(12, 12, 14, 255));
+  root->setBounds(coral::ui::Rect::MakeWH(400.0f, 200.0f));
+  auto bar = std::make_shared<coral::ui::TitleBar>("Title", font);
+  bar->setBounds(coral::ui::Rect::MakeWH(400.0f, 40.0f));
+  root->addChild(bar);
+  window->setRoot(root);
+  window->renderFrame();
+
+  // The bar's background and its title are passive: a press there is a native caption drag.
+  EXPECT_EQ(window->hitTest(coral::ui::Point{ 200.0f, 20.0f }), coral::ui::WindowHit::Caption);
+  EXPECT_EQ(window->hitTest(coral::ui::Point{ 20.0f, 20.0f }), coral::ui::WindowHit::Caption);
+  // A control keeps the press, including inside the native button zone it lines up with.
+  EXPECT_EQ(window->hitTest(coral::ui::Point{ 380.0f, 20.0f }), coral::ui::WindowHit::Client);
+  EXPECT_EQ(window->hitTest(coral::ui::Point{ 280.0f, 20.0f }), coral::ui::WindowHit::Client);
 }

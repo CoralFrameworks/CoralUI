@@ -96,6 +96,8 @@ set_tests_properties(unicode_perf_gate PROPERTIES LABELS unicode)
 # visible rather than hidden behind "no desktop on the runner".
 add_executable(ui_native_smoke ui_native_smoke.cpp)
 target_link_libraries(ui_native_smoke PRIVATE coral-ui)
+# The macOS caption checks lay out a real TitleBar, which needs the reference font.
+target_compile_definitions(ui_native_smoke PRIVATE CORAL_ASSETS_DIR="${CORAL_ASSETS_DIR}")
 add_test(NAME ui_native_smoke COMMAND ui_native_smoke)
 set_tests_properties(ui_native_smoke PROPERTIES LABELS native SKIP_RETURN_CODE 77)
 

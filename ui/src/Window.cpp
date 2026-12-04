@@ -149,6 +149,9 @@ struct WindowImpl final : detail::WindowHost {
   bool maximized = false;
   bool minimized = false;
   Window::Cursor cursor = Window::Cursor::Arrow;
+  /** What the application asked for; a backend may not be able to honour `Client`. */
+  Window::Decorations requestedDecorations = Window::Decorations::System;
+  /** What the window actually has, which is what `Window::decorations()` and the hit test use. */
   Window::Decorations decorations = Window::Decorations::System;
   WindowChromeMetrics chromeMetrics;
   float opacity = 1.0f;
@@ -1473,6 +1476,30 @@ struct WindowImpl final : detail::WindowHost {
     return resolveChromeHit(*this, Point{ point.x / ui, point.y / ui });
   }
 
+  bool dispatchCaptionControlAt(const Point point) override {
+    // Same layer-first rule as the chrome hit test, but without the geometric fallback and without
+    // looking at the effective decorations: macOS reports `System` while still letting an
+    // application draw controls in the titlebar band.
+    const float ui = uiScale > 0.0f ? uiScale : 1.0f;
+    return layerHandlesPoint(Point{ point.x / ui, point.y / ui });
+  }
+
+  /**
+   * Layer-first half of the chrome hit test: true when a layer that handles input owns the point.
+   *
+   * A press on a non-passive layer belongs to the application; only passive decoration falls
+   * through to the caption/border geometry. Shared by `dispatchHitTest` and the titlebar-overlay
+   * probe.
+   */
+  [[nodiscard]] bool layerHandlesPoint(const Point logical) const {
+    if (root == nullptr) return false;
+    for (Layer* layer = root->hitTest(logical); layer != nullptr; layer = layer->parent()) {
+      if (layer == root.get()) break;
+      if (!layer->passive()) return true;
+    }
+    return false;
+  }
+
   bool surroundingText(std::string* text, size_t* cursor, size_t* anchor) override {
     if (text == nullptr || cursor == nullptr || anchor == nullptr) return false;
     for (Layer* layer = focused; layer != nullptr; layer = layer->parent()) {
@@ -2294,6 +2321,21 @@ Window::~Window() {
 
 namespace {
 thread_local std::string gLastCreationError;
+
+/**
+ * The decoration mode the window can actually have.
+ *
+ * A backend without client decorations (Cocoa) keeps its system frame, so the window reports the
+ * mode it has rather than the one it was asked for. The backend still receives the request and
+ * applies its platform equivalent (a full-size content view under a transparent titlebar).
+ */
+Window::Decorations effectiveDecorations(const WindowImpl& impl,
+    const Window::Decorations requested) {
+  if (impl.platform != nullptr && !impl.platform->supportsClientDecorations()) {
+    return Window::Decorations::System;
+  }
+  return requested;
+}
 }
 
 std::string Window::lastCreationError() { return gLastCreationError; }
@@ -2308,7 +2350,9 @@ std::unique_ptr<Window> Window::create(const Options& options) {
   auto impl = std::make_unique<WindowImpl>(options);
   impl->policy = options.framePolicy;
   // Applied before `createWindowPlatform()` so the first visible frame already has the requested
-  // frame; the platform reads the same options when it creates its native window.
+  // frame; the platform reads the same options when it creates its native window. A backend that
+  // cannot draw a client caption reports the system frame instead (see `effectiveDecorations`).
+  impl->requestedDecorations = options.decorations;
   impl->decorations = options.decorations;
   impl->chromeMetrics = options.chromeMetrics;
   // The renderer's CPU stages are parallel across independent work and the whole window is one
@@ -2333,8 +2377,11 @@ std::unique_ptr<Window> Window::create(const Options& options) {
   // GWLP_USERDATA -- so a client-decorated window was created with a real title bar and kept it. Ask
   // the backend again now that it can answer; the window is still hidden, so the first visible frame is
   // the one the application drew.
-  if (impl->decorations != Window::Decorations::System) {
-    impl->platform->setDecorations(impl->decorations);
+  impl->decorations = effectiveDecorations(*impl, options.decorations);
+  if (options.decorations != Window::Decorations::System) {
+    // The backend receives the *request*: Cocoa needs it to apply its full-size/transparent
+    // equivalent even though the window keeps its system frame.
+    impl->platform->setDecorations(options.decorations);
   }
 
   impl->platform->setAccessibilityTreeProvider(
@@ -2904,9 +2951,14 @@ void Window::setToolbarActionHandler(std::function<void(std::string_view)> handl
 }
 
 void Window::setDecorations(const Decorations decorations) {
-  if (mImpl == nullptr || mImpl->decorations == decorations) return;
-  mImpl->decorations = decorations;
-  if (mImpl->platform != nullptr) mImpl->platform->setDecorations(decorations);
+  if (mImpl == nullptr || mImpl->requestedDecorations == decorations) return;
+  mImpl->requestedDecorations = decorations;
+  mImpl->decorations = effectiveDecorations(*mImpl, decorations);
+  if (mImpl->platform != nullptr) {
+    // The backend receives the request, not the effective mode: Cocoa uses `Client` to switch to
+    // its full-size/transparent caption equivalent while the window keeps the system frame.
+    mImpl->platform->setDecorations(decorations);
+  }
   // A title bar reacts to the change (a system frame already draws the window buttons, a client frame
   // does not), so the layer tree has to lay out again instead of only repainting.
   if (mImpl->root != nullptr) mImpl->root->setNeedsLayout();
@@ -2946,12 +2998,7 @@ WindowHit resolveChromeHit(const WindowImpl& impl, const Point logical) {
   if (impl.fullscreen) return WindowHit::Client;
 
   // A control inside the caption band owns the press; anything passive is part of the drag band.
-  if (impl.root != nullptr) {
-    for (Layer* layer = impl.root->hitTest(logical); layer != nullptr; layer = layer->parent()) {
-      if (layer == impl.root.get()) break;
-      if (!layer->passive()) return WindowHit::Client;
-    }
-  }
+  if (impl.layerHandlesPoint(logical)) return WindowHit::Client;
   return hitTestWindowChrome(Size{ logicalWidth, logicalHeight }, logical, impl.chromeMetrics);
 }
 

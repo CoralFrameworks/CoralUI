@@ -329,6 +329,11 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     const Atom version = 4;
     XChangeProperty(mDisplay, mWindow, mXdndAware, XA_ATOM, 32, PropModeReplace,
       reinterpret_cast<const unsigned char*>(&version), 1);
+    // The window manager reads _MOTIF_WM_HINTS before the window is mapped; applying the requested
+    // decorations here is what keeps the native frame from flashing on the first visible frame.
+    if (mOptions.decorations == Window::Decorations::Client) {
+      setDecorations(Window::Decorations::Client);
+    }
     XMapWindow(mDisplay, mWindow);
     XFlush(mDisplay);
     if (mOptions.renderHost != RenderHostKind::RenderThread && !createSurface()) {

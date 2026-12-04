@@ -173,6 +173,20 @@ class WindowHost {
     (void)point;
     return WindowHit::Client;
   }
+  /**
+   * True when a non-passive layer owns a window-local point in **device pixels**.
+   *
+   * A full-size-content window on macOS keeps the window server's titlebar band, which swallows
+   * mouse events before the layer tree sees them. The backend asks this to tell a press on an
+   * application-drawn control from a press on empty caption chrome: a control is forwarded to the
+   * layer tree, everything else is left to AppKit (window drag and the native traffic lights).
+   * This is the layer-first half of `dispatchHitTest` without the geometric fallback, so it does
+   * not depend on the effective decorations.
+   */
+  virtual bool dispatchCaptionControlAt(const Point point) {
+    (void)point;
+    return false;
+  }
 };
 
 /**
@@ -204,6 +218,17 @@ class WindowPlatform {
   [[nodiscard]] virtual int width() const = 0;
   [[nodiscard]] virtual int height() const = 0;
   [[nodiscard]] virtual float dpiScale() const = 0;
+
+  /**
+   * True when this backend can give the window a client-drawn caption.
+   *
+   * A backend that answers false still receives `Window::Decorations::Client` in
+   * `setDecorations()`, but `Window::decorations()` reports the mode the window actually has.
+   * Cocoa is the one such backend: the window server owns the frame, drag and traffic lights, so
+   * the closest client-caption equivalent is a full-size content view under a transparent
+   * titlebar, which the backend applies when the application asks for `Client`.
+   */
+  [[nodiscard]] virtual bool supportsClientDecorations() const { return true; }
   /**
    * True while the window manager is delivering live-resize updates.
    *

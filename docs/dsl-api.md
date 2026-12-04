@@ -65,9 +65,12 @@ The theme's font-size scale is exposed through Tokens, pending dedicated faces o
 
 `TitleBar` is the client-decorated caption: `height`/`buttonWidth` mirror `WindowChromeMetrics`,
 `maximized` swaps to the restore glyph, and `font` falls back to the active theme's title face. Use it
-with `Window::Options::decorations == Decorations::Client`. An application that draws menus, a document
-name and tools in its caption builds that row itself; `TitleBar` is the "title plus three controls"
-widget.
+with `Window::Options::decorations == Decorations::Client`. On macOS the window keeps its system frame,
+so the bar hides its own controls and indents the title by `safeAreaInsets().left` (the traffic
+lights); the application still draws the rest of the caption under the transparent titlebar, and a
+non-passive control placed in that band is clickable (the framework routes the press to the layer
+tree). An application that draws menus, a document name and tools in its caption builds that row
+itself; `TitleBar` is the "title plus three controls" widget.
 
 ### Default-styled controls
 

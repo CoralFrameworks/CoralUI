@@ -618,9 +618,13 @@ class WaylandPlatform final : public WindowPlatform {
         },
       };
       zxdg_toplevel_decoration_v1_add_listener(mDecoration, &kDecorationListener, this);
-      // A window starts system-decorated; `Window::setDecorations(Client)` flips it after creation.
+      // Apply the requested mode before the first commit: the compositor decides the frame from the
+      // decoration state the toplevel has when it is mapped, so flipping it after creation would
+      // flash the native frame for a frame.
       zxdg_toplevel_decoration_v1_set_mode(mDecoration,
-        ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+        mOptions.decorations == Window::Decorations::Client
+          ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+          : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
     }
 #endif
     xdg_toplevel_set_title(mToplevel, mOptions.title.c_str());

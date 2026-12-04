@@ -90,23 +90,40 @@ A player or an editor draws its own header and asks the framework to stop painti
 area: `Window::Options::decorations = Decorations::Client` (or `Window::setDecorations()`), with
 `WindowChromeMetrics` describing the bar (`titleBarHeight`, `resizeBorder`, `buttonWidth`) and a
 `TitleBar` widget or the application's own header placed at y = 0. Setting it in `Options` applies the
-frame before the window is first shown, so the native frame never flashes.
+frame before the window is first shown on every backend -- Win32 answers the creation-time
+`WM_NCCALCSIZE`, X11 writes `_MOTIF_WM_HINTS` before mapping, Wayland sets the decoration mode before
+the first commit, and Cocoa applies its caption style before ordering the window front -- so the
+native frame never flashes.
+
+`Window::decorations()` reports the mode the window actually has. Windows and Linux report `Client`.
+Cocoa reports `System`, because the window server owns the frame, drag, live resize and the traffic
+lights; a `Client` request is not ignored there, but applied as the macOS equivalent of a custom
+caption: full-size content under a transparent titlebar with the native title hidden and the traffic
+lights kept. `fullSizeContentView` with `titlebarVisible(false)` and `windowButtonsVisible(true)`
+requests the same layout explicitly.
+
+On macOS the titlebar band is still window-server owned, so the framework probes the layer tree for
+each press there: a press on a non-passive control is delivered to that control (the CapCut-style
+toolbar at the right of the titlebar), while a press on passive header background, the traffic
+lights, a native toolbar or a titlebar accessory keeps AppKit's own drag/click handling. A control
+placed in the band must therefore be a real control (`passive()` false) and must start after
+`safeAreaInsets().left`, the traffic-light zone.
 
 | Behaviour | Windows | macOS | Linux X11 | Linux Wayland |
 |---|---|---|---|---|
-| Frameless window that keeps the system frame styles | keeps the `WS_CAPTION` bit so DWM animates minimize/maximize, `WM_NCCALCSIZE` returns 0 and the non-client painting is suppressed; snap and double-click maximization keep working | `Decorations::Client` maps to `System` (see the gaps below) | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
-| Dragging from the caption band | `HTCAPTION` | native titlebar drag | `_NET_WM_MOVERESIZE` | `xdg_toplevel_move` |
+| Frameless window that keeps the system frame styles | keeps the `WS_CAPTION` bit so DWM animates minimize/maximize, `WM_NCCALCSIZE` returns 0 and the non-client painting is suppressed; snap and double-click maximization keep working | keeps the titled frame and applies the caption equivalent: full-size content, transparent titlebar, native title hidden, traffic lights kept | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
+| Dragging from the caption band | `HTCAPTION` | native titlebar drag on the passive part of the band | `_NET_WM_MOVERESIZE` | `xdg_toplevel_move` |
 | Eight-direction edge resize | `HTLEFT` … `HTBOTTOMRIGHT` | native | `_NET_WM_MOVERESIZE` directions 0-7 | `xdg_toplevel_resize` edges |
-| Controls inside the band | layer-first hit test | native titlebar owns the band | layer-first hit test | layer-first hit test |
+| Controls inside the band | layer-first hit test | layer-first hit test in the band; passive band areas stay a native drag | layer-first hit test | layer-first hit test |
 | Native button zones (minimize / maximize / close) | `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE`; Windows 11 Snap Layouts | native traffic lights | application-drawn | application-drawn |
 | Maximized client rect | compensated by `SM_CXSIZEFRAME` + `SM_CXPADDEDBORDER` | n/a | n/a | n/a |
-| Fullscreen | chrome hit test is skipped | native | chrome hit test is skipped | chrome hit test is skipped |
+| Fullscreen | chrome hit test is skipped | chrome hit test is skipped | chrome hit test is skipped | chrome hit test is skipped |
 
 The hit test asks the layer tree first: a press on a layer that handles input belongs to the
 application, even inside the caption band; a press on a *passive* layer (the bar's background, its
 title text, an icon) falls through to the geometric caption/border test. `Layer::passive()` defaults
 to `false` -- every widget that handles pointer input is therefore actionable by default -- and
-`Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider` and `Icon` override it to `true`.
+`Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider`, `Icon` and `TitleBar` override it to `true`.
 On Windows the backend passes the platform through `lpCreateParams` and adopts it in `WM_NCCREATE`,
 because the first `WM_NCCALCSIZE` arrives inside `CreateWindowExW` -- before the usual `GWLP_USERDATA`
 store and before the first pump attaches the host. A client-decorated window keeps the `WS_CAPTION`
@@ -115,13 +132,41 @@ bit, because DWM only animates minimize/maximize for a window it treats as stand
 `WM_NCPAINT` / `WM_NCACTIVATE` / `WM_NCUAHDRAWCAPTION` / `WM_NCUAHDRAWFRAME` are answered in
 `clientFrameMessage()` so no title bar or frame is ever painted.
 
+Win32 sends `WM_NCMOUSEMOVE`, not `WM_MOUSEMOVE`, while the pointer is over the caption band or one of
+the three native button zones. The backend forwards that position to the layer tree like a normal
+move, so an application that leaves those zones empty can still draw their hover state;
+`WM_NCMOUSELEAVE` (registered with `TME_NONCLIENT`) clears the hover, or hands it to the client path
+when the pointer crossed into the content. A caption that draws its own controls is `HTCLIENT` there
+and receives ordinary client pointer events, hover included, so the native press is never stolen.
+
+On macOS, `safeAreaInsets()` reports both the titlebar height (`top`) and the width the traffic lights
+occupy (`left`) when the content extends under the titlebar. `TitleBar` hides its own
+minimize/maximize/close controls whenever the window is system-decorated -- the native frame or the
+traffic lights already draw them -- and indents its title by that `left` inset so it starts after the
+traffic lights instead of underneath them. An application that draws its own header does the same
+with `safeAreaInsets()`.
+
+A press in the titlebar band goes through the same layer-first rule on macOS. The titlebar view would
+otherwise swallow it, so the backend intercepts the press at the window level (`NSWindow
+sendEvent:`), asks the layer tree whether a non-passive layer owns the point, and either delivers the
+whole gesture -- press, drags and release -- to the content view or leaves it to AppKit. That is what
+makes a CapCut-style toolbar at the right of the titlebar clickable while the empty band still drags
+the window and the traffic lights keep their native behaviour. `Window::hitTest()` itself still
+reports `Client` on macOS, because the window's actual mode is `System`; the router uses the
+layer-first probe directly. A native `NSToolbar` or titlebar accessory owns the band, so the router
+steps aside when one is installed; `Window::setTitlebarAccessoryItems` / `setTitlebarAccessoryView`
+are the AppKit-native way to put a small set of controls there without drawing them in the layer
+tree.
+
 `TitleBar` reports itself as an accessibility group named after its title, and its three controls are
 buttons named `Minimize`, `Maximize` (or `Restore` while the window is maximized) and `Close`: the
 visible labels are glyphs, so a screen reader that announced `"x"` would be useless. An application
 that draws its own caption does the same for its own controls; `examples/ui/ui_editor_header.cpp` is
 the worked example -- a client-decorated editor shell with a flat caption style, the window controls
 wired to `minimize()` / `maximize()` / `restore()` / `requestClose()`, and the maximize glyph driven by
-`setStateChangedHandler()`.
+`setStateChangedHandler()`. On macOS the same example keeps its header at y = 0 and puts its app
+actions (`Export` / `Inspector`) in the titlebar band, while the native traffic lights draw the window
+buttons.
 
 `Window::state()` / `setStateChangedHandler()` report the state the platform observes (`Normal`,
 `Maximized`, `Minimized`, `Fullscreen`; fullscreen dominates). Windows now feeds it from `WM_SIZE`, so
@@ -132,23 +177,12 @@ X11 and Wayland already derived it from `_NET_WM_STATE` and the toplevel configu
 
 #### Remaining gaps
 
-Windows:
+macOS:
 
-- caption hover: `WM_NCMOUSEMOVE` is not forwarded to the layer tree. This only affects an application
-  that leaves the three native button zones empty and wants to draw a hover state there; a caption
-  that draws its own buttons keeps them actionable (they win the hit test and receive ordinary client
-  pointer events, hover included).
-
-macOS (deferred until a macOS environment is available):
-
-- `Decorations::Client` is accepted but maps to `System`; there is no `NSWindowStyleMask` path that
-  removes the frame while keeping the traffic lights;
-- no left inset for the traffic lights: `safeAreaInsets()` reports the top only, so an application has
-  to hard-code the ~78 px the three buttons occupy;
-- `TitleBar` now hides its own minimize/maximize/close controls whenever the window is system-decorated
-  (`Decorations::System`, which is what macOS maps to), so it no longer draws a second set next to the
-  traffic lights; what it still cannot do on macOS is leave room for them, because the framework does
-  not report where they are;
+- there is no `NSWindowStyleMask` path that removes the frame while keeping the traffic lights, so a
+  macOS client caption keeps the titled frame. The band's drag, zoom and resize stay the window
+  server's; the application draws under it and receives presses on its controls through the router,
+  not as ordinary content events;
 - an in-window menu at the far left is wrong on macOS by design: the menu belongs to the screen-wide
   menu bar (`setNativeMenusEnabled(true)`).
 
@@ -292,15 +326,19 @@ controls unless an airspace overlay is unavoidable. Linux has no cross-client em
 | Platform | Status | Verification |
 |---|---|---|
 | Windows | Product-level general GUI implementation; build and native suite previously passed (833 tests, 831 passed, 2 skipped in the recorded audit) | Windows CI script and native suite |
-| macOS | Local Debug build, `test_ui`, `ui_native_smoke`, `ui_native_ax_smoke` pass; hosted CI is the final gate | macOS workflow + manual WindowServer checks |
+| macOS | Local Debug build, `test_ui`, `ui_native_smoke`, `ui_native_ax_smoke` pass, including the client-caption equivalent, its traffic-light inset and titlebar-band click routing; hosted CI is the final gate | macOS workflow + manual WindowServer checks |
 | Linux | Builds and runs under Xorg; 837 tests, 829 passed, 8 skipped in the recorded audit (`scripts/build-linux.sh`); no Linux CI workflow | Xorg + `scripts/build-linux.sh --native`/manual WindowServer checks |
 
 Known verification gaps:
 
 - macOS: full VoiceOver/keyboard focus matrix, Cmd+Q termination path and some AppKit material
-  behavior still need a real desktop session.
+  behavior still need a real desktop session. The client-caption look (transparent titlebar, traffic
+  lights over the application's header) is checked structurally by `ui_native_smoke`; titlebar-band
+  click routing is covered by `ui_native_ax_smoke` with a synthesized `mouseDown`/`mouseUp` pair, and a
+  visual comparison on more than one display scale is still manual.
 - Windows: TSF candidate-window/commit edge cases and some notification identity paths need a real
-  desktop IME/session.
+  desktop IME/session. Caption hover (`WM_NCMOUSEMOVE` forwarding) is exercised by a real pointer on
+  a client-decorated window, so it is a manual check rather than an automated one.
 - Linux: no CI workflow, AT-SPI nested relation events, input-source change monitoring, native
   colour/font panels, virtual-file promises, and external Wayland window capture through the
   ScreenCast portal. `WindowCapture::capture(const Window&)` only names a CoralUI window, so it can

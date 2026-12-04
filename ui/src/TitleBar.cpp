@@ -28,6 +28,9 @@ namespace coral::ui {
 
 namespace {
 
+/** The bar's own leading padding, before the native window controls claim their width. */
+constexpr float kLeadingPadding = 12.0f;
+
 /** A control that fills the bar's height and keeps exactly `width` on the main axis. */
 coral::ui::LayoutParams controlLayout(const float width, const float height) {
   coral::ui::LayoutParams params;
@@ -45,13 +48,26 @@ bool nativeWindowButtons(const Layer& bar) {
   return window != nullptr && window->decorations() == Window::Decorations::System;
 }
 
-} // namespace
+/**
+ * The leading space the native window controls occupy.
+ *
+ * Only a system-decorated window has them, and only macOS reports a non-zero inset for the traffic
+ * lights (under full-size content). Windows and Linux native captions keep the controls inside the
+ * non-client area, so the content starts at the leading edge and the inset is zero.
+ */
+float nativeLeadingInset(const Layer& bar) {
+  const Window* window = bar.window();
+  if (window == nullptr || !nativeWindowButtons(bar)) return 0.0f;
+  return std::max(0.0f, window->safeAreaInsets().left);
+}
+
+} // namespace anonymous
 
 TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Color titleColor) {
   setAccessibleRole(AccessibilityRole::Group);
   setAccessibleName(title);
   mBar = std::make_shared<Flex>(Axis::Row);
-  mBar->setPadding({ 12.0f, 0.0f, 0.0f, 0.0f });
+  mBar->setPadding({ kLeadingPadding, 0.0f, 0.0f, 0.0f });
   mBar->setGap(4.0f);
   mBar->setCrossAlign(Align::Center);
   mBar->setJustify(Justify::SpaceBetween);
@@ -205,16 +221,25 @@ void TitleBar::applyVisibility() {
   if (mClose != nullptr) mClose->setVisible(!native && mShowClose);
 }
 
+void TitleBar::applyChromeInsets() {
+  const float leading = kLeadingPadding + nativeLeadingInset(*this);
+  if (mAppliedLeadingInset == leading) return;
+  mAppliedLeadingInset = leading;
+  if (mBar != nullptr) mBar->setPadding({ leading, 0.0f, 0.0f, 0.0f });
+}
+
 Size TitleBar::measure(const Size& available) {
   // Visibility first: a control that was hidden last frame would otherwise measure as zero and keep
   // its zero bounds for a frame after the window becomes client-decorated.
   applyVisibility();
+  applyChromeInsets();
   if (mBar != nullptr) mBar->measure(Size{ available.width, mHeight });
   return Size{ available.width, mHeight };
 }
 
 void TitleBar::layout() {
   applyVisibility();
+  applyChromeInsets();
   if (mBar != nullptr) {
     mBar->setBounds(Rect::MakeWH(bounds().getWidth(), mHeight));
     mBar->layout();
