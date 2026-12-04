@@ -94,7 +94,7 @@ frame before the window is first shown, so the native frame never flashes.
 
 | Behaviour | Windows | macOS | Linux X11 | Linux Wayland |
 |---|---|---|---|---|
-| Frameless window that keeps the system frame styles | `WM_NCCALCSIZE` returns 0, snap and double-click maximization keep working | `Decorations::Client` maps to `System` (see the gaps below) | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
+| Frameless window that keeps the system frame styles | created without `WS_CAPTION`, `WM_NCCALCSIZE` returns 0; snap and double-click maximization keep working | `Decorations::Client` maps to `System` (see the gaps below) | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
 | Dragging from the caption band | `HTCAPTION` | native titlebar drag | `_NET_WM_MOVERESIZE` | `xdg_toplevel_move` |
 | Eight-direction edge resize | `HTLEFT` … `HTBOTTOMRIGHT` | native | `_NET_WM_MOVERESIZE` directions 0-7 | `xdg_toplevel_resize` edges |
 | Controls inside the band | layer-first hit test | native titlebar owns the band | layer-first hit test | layer-first hit test |
@@ -107,6 +107,12 @@ application, even inside the caption band; a press on a *passive* layer (the bar
 title text, an icon) falls through to the geometric caption/border test. `Layer::passive()` defaults
 to `false` -- every widget that handles pointer input is therefore actionable by default -- and
 `Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider` and `Icon` override it to `true`.
+On Windows the backend passes the platform through `lpCreateParams` and adopts it in `WM_NCCREATE`,
+because the first `WM_NCCALCSIZE` arrives inside `CreateWindowExW` -- before the usual `GWLP_USERDATA`
+store and before the first pump attaches the host. A client-decorated window is also created without
+`WS_CAPTION` (and without `AdjustWindowRectEx`, which would reserve a title bar), so its client is the
+requested size from the first visible frame instead of growing after a frame-change pass.
+
 `TitleBar` reports itself as an accessibility group named after its title, and its three controls are
 buttons named `Minimize`, `Maximize` (or `Restore` while the window is maximized) and `Close`: the
 visible labels are glyphs, so a screen reader that announced `"x"` would be useless. An application

@@ -2328,6 +2328,14 @@ std::unique_ptr<Window> Window::create(const Options& options) {
     gLastCreationError = impl->diagnostics;
     return nullptr;
   }
+  // A backend computes its native frame while it creates the window, and Win32 answers the first
+  // WM_NCCALCSIZE inside CreateWindowExW -- before its window procedure can find the platform through
+  // GWLP_USERDATA -- so a client-decorated window was created with a real title bar and kept it. Ask
+  // the backend again now that it can answer; the window is still hidden, so the first visible frame is
+  // the one the application drew.
+  if (impl->decorations != Window::Decorations::System) {
+    impl->platform->setDecorations(impl->decorations);
+  }
 
   impl->platform->setAccessibilityTreeProvider(
     [impl = impl.get()] {

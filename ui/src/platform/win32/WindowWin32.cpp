@@ -561,10 +561,15 @@ public:
       }
       registered = true;
     }
+    // A client-decorated window carries no WS_CAPTION: AdjustWindowRectEx would reserve a title bar,
+    // DWM would treat the window as captioned, and the application's header would start below an
+    // invisible caption strip. WS_THICKFRAME alone keeps the resize border, snap and the frame shadow.
+    DWORD style = WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
     RECT rectangle{ 0, 0, mOptions.width, mOptions.height };
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
-                        WS_THICKFRAME | WS_MAXIMIZEBOX;
-    AdjustWindowRectEx(&rectangle, style, FALSE, 0);
+    if (!mClientDecorations) {
+      style |= WS_CAPTION;
+      AdjustWindowRectEx(&rectangle, style, FALSE, 0);
+    }
     const std::wstring title = utf8ToUtf16(mOptions.title);
     // A borderless-HDR acceptance run has to open on the HDR display, so the position is honoured when
     // the caller names one; CW_USEDEFAULT keeps the previous behaviour for every other window.
@@ -572,7 +577,7 @@ public:
     const int windowY = mOptions.position.has_value() ? static_cast<int>(mOptions.position->y) : CW_USEDEFAULT;
     mHwnd = CreateWindowExW(0, kWindowClass, title.c_str(), style, windowX, windowY,
       rectangle.right - rectangle.left, rectangle.bottom - rectangle.top, nullptr, nullptr,
-      GetModuleHandleW(nullptr), nullptr);
+      GetModuleHandleW(nullptr), this);
     if (mHwnd == nullptr) {
       if (diagnostics != nullptr) *diagnostics = "the UI window could not be created";
       return false;
@@ -1230,7 +1235,16 @@ public:
   void setDecorations(Window::Decorations decorations) override {
     mClientDecorations = decorations == Window::Decorations::Client;
     if (mHwnd == nullptr) return;
-    // Recompute the non-client area: WM_NCCALCSIZE then makes the client cover the whole window.
+    // Keep the style honest: a client-decorated window has no caption bit, a system-decorated one
+    // does. Then recompute the non-client area so the client covers the whole window (or the caption
+    // comes back).
+    LONG_PTR style = GetWindowLongPtrW(mHwnd, GWL_STYLE);
+    if (mClientDecorations) {
+      style &= ~static_cast<LONG_PTR>(WS_CAPTION);
+    } else {
+      style |= static_cast<LONG_PTR>(WS_CAPTION);
+    }
+    SetWindowLongPtrW(mHwnd, GWL_STYLE, style);
     SetWindowPos(mHwnd, nullptr, 0, 0, 0, 0,
       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   }
@@ -1753,8 +1767,47 @@ private:
     }
   }
 
+  /**
+   * The frame geometry, answered before the host exists.
+   *
+   * Win32 asks for the non-client area while `CreateWindowExW` runs and again for every
+   * `SWP_FRAMECHANGED`; neither needs the layer tree, and at that point the window procedure cannot even
+   * see the platform during creation. Answering here is what makes a client-decorated window keep the
+   * frame the application asked for instead of the native title bar DefWindowProc computed.
+   */
+  [[nodiscard]] static std::optional<LRESULT> clientFrameMessage(Win32Platform* platform, HWND hwnd,
+      const UINT message, const WPARAM wParam, const LPARAM lParam) {
+    if (platform == nullptr || message != WM_NCCALCSIZE || !platform->mClientDecorations ||
+        wParam == FALSE) {
+      return std::nullopt;
+    }
+    // A maximized window is inflated by the resize border on every side, so a client area that covers
+    // the whole window loses those pixels off-screen. Inflate the client rect back by the border, which
+    // is what every custom-chrome application does.
+    if (IsZoomed(hwnd)) {
+      auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+      const int borderX = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+      const int borderY = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+      params->rgrc[0].left += borderX;
+      params->rgrc[0].right -= borderX;
+      params->rgrc[0].top += borderY;
+      params->rgrc[0].bottom -= borderY;
+    }
+    return 0;
+  }
+
   static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    // Adopt the platform from the creation parameter before any other message: the first
+    // WM_NCCALCSIZE arrives inside CreateWindowExW, before the creation call returns and before the
+    // explicit GWLP_USERDATA store below it.
+    if (message == WM_NCCREATE) {
+      const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
     auto* platform = reinterpret_cast<Win32Platform*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (const auto frame = clientFrameMessage(platform, hwnd, message, wParam, lParam)) {
+      return *frame;
+    }
     if (platform == nullptr || platform->mHost == nullptr) {
       return DefWindowProcW(hwnd, message, wParam, lParam);
     }
@@ -2076,23 +2129,7 @@ private:
       case WM_CLIPBOARDUPDATE:
         Clipboard::notifySystemChanged();
         return 0;
-      case WM_NCCALCSIZE:
-        if (platform->mClientDecorations && wParam != FALSE) {
-          // A maximized window is inflated by the resize border on every side, so a client area that
-          // covers the whole window loses those pixels off-screen. Inflate the client rect back by
-          // the border, which is what every custom-chrome application does.
-          if (IsZoomed(platform->mHwnd)) {
-            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-            const int borderX = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-            const int borderY = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-            params->rgrc[0].left += borderX;
-            params->rgrc[0].right -= borderX;
-            params->rgrc[0].top += borderY;
-            params->rgrc[0].bottom -= borderY;
-          }
-          return 0;
-        }
-        break;
+
       case WM_NCHITTEST: {
         if (!platform->mClientDecorations) break;
         POINT client{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
