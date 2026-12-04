@@ -540,6 +540,24 @@ struct Reconciler::Impl {
         if (button.enabledProperty() == nullptr) buttonLayer.setEnabled(button.enabled());
         break;
       }
+      case ElementKind::IconButton: {
+        // The click handler is part of the element, not only of the update path: a control mounted
+        // for the first time must be able to activate before anything rebuilds it.
+        const auto& button = static_cast<const IconButtonElement&>(*element);
+        auto& buttonLayer = static_cast<IconButton&>(layer);
+        buttonLayer.setIcon(button.icon());
+        buttonLayer.setAccessibleName(button.accessibleName());
+        buttonLayer.setOnClick(button.onClick());
+        break;
+      }
+      case ElementKind::ColorButton: {
+        const auto& button = static_cast<const ColorButtonElement&>(*element);
+        auto& buttonLayer = static_cast<ColorButton&>(layer);
+        buttonLayer.setColor(button.color());
+        buttonLayer.setAccessibleName(button.accessibleName());
+        buttonLayer.setOnClick(button.onClick());
+        break;
+      }
       case ElementKind::Slider: {
         const auto& slider = static_cast<const SliderElement&>(*element);
         auto& view = static_cast<Slider&>(layer);
@@ -2278,18 +2296,6 @@ struct Reconciler::Impl {
     }
     if (next->kind() == ElementKind::Button) {
       attachButtonEnabled(node, std::static_pointer_cast<const ButtonElement>(next));
-    }
-    if (next->kind() == ElementKind::IconButton) {
-      const auto& button = static_cast<const IconButtonElement&>(*next);
-      auto& control = static_cast<IconButton&>(*node.layer);
-      control.setIcon(button.icon());
-      control.setOnClick(button.onClick());
-    }
-    if (next->kind() == ElementKind::ColorButton) {
-      const auto& button = static_cast<const ColorButtonElement&>(*next);
-      auto& control = static_cast<ColorButton&>(*node.layer);
-      control.setColor(button.color());
-      control.setOnClick(button.onClick());
     }
     if (next->kind() == ElementKind::Spinner) {
       const auto& spinner = static_cast<const SpinnerElement&>(*next);

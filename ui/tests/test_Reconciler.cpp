@@ -983,6 +983,16 @@ TEST(UiReconciler, MountsAndPatchesAnIconButton) {
   ASSERT_TRUE(button != nullptr) << "the icon button element creates an IconButton layer";
   EXPECT_EQ(button->icon(), nullptr);
 
+  // A freshly mounted IconButton must already carry the element's click handler. Attaching it only
+  // on the update path leaves the first frame's controls inert.
+  button->setBounds(Rect::MakeWH(32.0f, 32.0f));
+  PointerEvent press;
+  press.button = PointerButton::Primary;
+  press.position = { 16.0f, 16.0f };
+  button->onPointerDown(press);
+  button->onPointerUp(press);
+  EXPECT_EQ(button->activationCount(), 1) << "mount must attach the click handler";
+
   reconciler.update(components::IconButton(nullptr, "Pause", [] {}, "icon"));
   EXPECT_EQ(reconciler.root(), root) << "the icon button layer is patched in place";
 }
@@ -994,6 +1004,14 @@ TEST(UiReconciler, MountsAndPatchesAColorButton) {
   auto button = std::dynamic_pointer_cast<ColorButton>(root);
   ASSERT_TRUE(button != nullptr) << "the colour button element creates a ColorButton layer";
   EXPECT_EQ(button->color().toR8G8B8A8()[0], 10);
+
+  button->setBounds(Rect::MakeWH(32.0f, 32.0f));
+  PointerEvent press;
+  press.button = PointerButton::Primary;
+  press.position = { 16.0f, 16.0f };
+  button->onPointerDown(press);
+  button->onPointerUp(press);
+  EXPECT_EQ(button->activationCount(), 1) << "mount must attach the click handler";
 
   reconciler.update(components::ColorButton(Color::MakeRGBA8(40, 50, 60, 255), "Accent", [] {},
     "swatch"));
