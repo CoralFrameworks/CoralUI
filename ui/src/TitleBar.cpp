@@ -72,9 +72,9 @@ TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Co
   mClose = std::make_shared<Button>(mCloseGlyph, mTitle->font());
   // The labels are glyphs, so the accessible names have to say what the controls do; a screen reader
   // announcing "x" would be useless.
-  mMinimize->setAccessibleName("Minimize");
-  mMaximize->setAccessibleName("Maximize");
-  mClose->setAccessibleName("Close");
+  mMinimize->setAccessibleName(mMinimizeName);
+  mMaximize->setAccessibleName(mMaximizeName);
+  mClose->setAccessibleName(mCloseName);
   for (const auto& control : { mMinimize, mMaximize, mClose }) {
     control->setLayoutParams(controlLayout(mButtonWidth, mHeight));
   }
@@ -166,12 +166,23 @@ void TitleBar::setMaximized(const bool maximized) {
   mMaximized = maximized;
   if (mMaximize != nullptr) {
     mMaximize->setLabel(maximized ? mRestoreGlyph : mMaximizeGlyph);
-    mMaximize->setAccessibleName(maximized ? "Restore" : "Maximize");
+    mMaximize->setAccessibleName(maximized ? mRestoreName : mMaximizeName);
   }
 }
 
 bool TitleBar::maximized() const noexcept {
   return mMaximized;
+}
+
+void TitleBar::setControlNames(std::string minimize, std::string maximize, std::string restore,
+  std::string close) {
+  mMinimizeName = std::move(minimize);
+  mMaximizeName = std::move(maximize);
+  mRestoreName = std::move(restore);
+  mCloseName = std::move(close);
+  if (mMinimize != nullptr) mMinimize->setAccessibleName(mMinimizeName);
+  if (mMaximize != nullptr) mMaximize->setAccessibleName(mMaximized ? mRestoreName : mMaximizeName);
+  if (mClose != nullptr) mClose->setAccessibleName(mCloseName);
 }
 
 void TitleBar::setGlyphs(std::string minimize, std::string maximize, std::string restore,

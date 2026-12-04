@@ -197,6 +197,14 @@ struct ElementProps {
    */
   std::optional<std::string> styleName;
   /**
+   * Accessible name for the mounted layer; unset keeps the control's own name.
+   *
+   * A caption control's label is a glyph (or an icon), so the name is what a screen reader needs; the
+   * same field also names a group, a panel or any other layer that has no text of its own.
+   */
+  std::optional<std::string> accessibleName;
+
+  /**
    * Shared-element identity.
    *
    * When a tagged element leaves the tree its bounds are remembered; a new element with the same tag
@@ -290,6 +298,9 @@ inline bool sameElementProps(const ElementProps& left, const ElementProps& right
   if (left.shadow.has_value() && !sameShadow(*left.shadow, *right.shadow)) return false;
   if (left.styleName.has_value() != right.styleName.has_value()) return false;
   if (left.styleName.has_value() && *left.styleName != *right.styleName) return false;
+  if (left.accessibleName.has_value() != right.accessibleName.has_value()) return false;
+  if (left.accessibleName.has_value() && *left.accessibleName != *right.accessibleName) return false;
+
   return true;
 }
 
@@ -1028,43 +1039,89 @@ class BannerElement final : public Element {
 };
 
 /** A client-side window title bar. */
+/**
+ * Declarative options for a client-side title bar.
+ *
+ * The geometry mirrors `WindowChromeMetrics`: `height` is `titleBarHeight` and `buttonWidth` is
+ * `buttonWidth`, so the drawn bar and the caption band the window hit-tests are the same rectangle.
+ * `maximized` is the window state, fed back through `Window::setStateChangedHandler()`; a rebuild
+ * with the new value swaps the middle control to the restore glyph.
+ */
+struct TitleBarOptions {
+  std::string title;
+  std::shared_ptr<const graphics::Font> font;
+  std::function<void()> onMinimize;
+  std::function<void()> onMaximize;
+  std::function<void()> onClose;
+  bool showMinimize = true;
+  bool showMaximize = true;
+  bool showClose = true;
+  float height = 40.0f;
+  float buttonWidth = 46.0f;
+  bool maximized = false;
+  std::string minimizeGlyph = "-";
+  std::string maximizeGlyph = "[]";
+  std::string restoreGlyph = "[ ]";
+  std::string closeGlyph = "x";
+  std::string minimizeName = "Minimize";
+  std::string maximizeName = "Maximize";
+  std::string restoreName = "Restore";
+  std::string closeName = "Close";
+  std::string key;
+};
+
 class TitleBarElement final : public Element {
  public:
+  explicit TitleBarElement(TitleBarOptions options)
+    : Element(std::move(options.key)), mOptions(std::move(options)) {
+  }
+
   TitleBarElement(std::string title, std::shared_ptr<const graphics::Font> font,
     std::function<void()> onMinimize = {}, std::function<void()> onMaximize = {},
     std::function<void()> onClose = {}, bool showMinimize = true, bool showMaximize = true,
     bool showClose = true, std::string key = {})
-    : Element(std::move(key)), mTitle(std::move(title)), mFont(std::move(font)),
-      mOnMinimize(std::move(onMinimize)), mOnMaximize(std::move(onMaximize)),
-      mOnClose(std::move(onClose)), mShowMinimize(showMinimize), mShowMaximize(showMaximize),
-      mShowClose(showClose) {
+    : TitleBarElement(TitleBarOptions{ .title = std::move(title), .font = std::move(font),
+        .onMinimize = std::move(onMinimize), .onMaximize = std::move(onMaximize),
+        .onClose = std::move(onClose), .showMinimize = showMinimize, .showMaximize = showMaximize,
+        .showClose = showClose, .key = std::move(key) }) {
   }
 
   [[nodiscard]] ElementKind kind() const noexcept override { return ElementKind::TitleBar; }
   [[nodiscard]] bool measureEquivalent(const Element& other) const override {
     if (other.kind() != ElementKind::TitleBar || key() != other.key()) return false;
     const auto& bar = static_cast<const TitleBarElement&>(other);
-    return mTitle == bar.mTitle && mFont == bar.mFont && mShowMinimize == bar.mShowMinimize &&
-      mShowMaximize == bar.mShowMaximize && mShowClose == bar.mShowClose;
+    return mOptions.title == bar.mOptions.title && mOptions.font == bar.mOptions.font &&
+      mOptions.showMinimize == bar.mOptions.showMinimize &&
+      mOptions.showMaximize == bar.mOptions.showMaximize &&
+      mOptions.showClose == bar.mOptions.showClose && mOptions.height == bar.mOptions.height &&
+      mOptions.buttonWidth == bar.mOptions.buttonWidth &&
+      mOptions.maximized == bar.mOptions.maximized &&
+      mOptions.minimizeGlyph == bar.mOptions.minimizeGlyph &&
+      mOptions.maximizeGlyph == bar.mOptions.maximizeGlyph &&
+      mOptions.restoreGlyph == bar.mOptions.restoreGlyph &&
+      mOptions.closeGlyph == bar.mOptions.closeGlyph;
   }
-  [[nodiscard]] const std::string& title() const noexcept { return mTitle; }
-  [[nodiscard]] const std::shared_ptr<const graphics::Font>& font() const noexcept { return mFont; }
-  [[nodiscard]] const std::function<void()>& onMinimize() const noexcept { return mOnMinimize; }
-  [[nodiscard]] const std::function<void()>& onMaximize() const noexcept { return mOnMaximize; }
-  [[nodiscard]] const std::function<void()>& onClose() const noexcept { return mOnClose; }
-  [[nodiscard]] bool showMinimize() const noexcept { return mShowMinimize; }
-  [[nodiscard]] bool showMaximize() const noexcept { return mShowMaximize; }
-  [[nodiscard]] bool showClose() const noexcept { return mShowClose; }
+  [[nodiscard]] const TitleBarOptions& options() const noexcept { return mOptions; }
+  [[nodiscard]] const std::string& title() const noexcept { return mOptions.title; }
+  [[nodiscard]] const std::shared_ptr<const graphics::Font>& font() const noexcept {
+    return mOptions.font;
+  }
+  [[nodiscard]] const std::function<void()>& onMinimize() const noexcept {
+    return mOptions.onMinimize;
+  }
+  [[nodiscard]] const std::function<void()>& onMaximize() const noexcept {
+    return mOptions.onMaximize;
+  }
+  [[nodiscard]] const std::function<void()>& onClose() const noexcept { return mOptions.onClose; }
+  [[nodiscard]] bool showMinimize() const noexcept { return mOptions.showMinimize; }
+  [[nodiscard]] bool showMaximize() const noexcept { return mOptions.showMaximize; }
+  [[nodiscard]] bool showClose() const noexcept { return mOptions.showClose; }
+  [[nodiscard]] float height() const noexcept { return mOptions.height; }
+  [[nodiscard]] float buttonWidth() const noexcept { return mOptions.buttonWidth; }
+  [[nodiscard]] bool maximized() const noexcept { return mOptions.maximized; }
 
  private:
-  std::string mTitle;
-  std::shared_ptr<const graphics::Font> mFont;
-  std::function<void()> mOnMinimize;
-  std::function<void()> mOnMaximize;
-  std::function<void()> mOnClose;
-  bool mShowMinimize;
-  bool mShowMaximize;
-  bool mShowClose;
+  TitleBarOptions mOptions;
 };
 
 /** A primary action plus a dropdown of related options. */
@@ -3410,6 +3467,14 @@ template <class T, class Build>
   return std::make_shared<TitleBarElement>(std::move(title), std::move(font),
     std::move(onMinimize), std::move(onMaximize), std::move(onClose), showMinimize, showMaximize,
     showClose, std::move(key));
+}
+
+/**
+ * Builds a client-side title bar from the full option set: geometry that matches the window's
+ * `WindowChromeMetrics`, the maximize/restore state, custom glyphs and accessible names.
+ */
+[[nodiscard]] inline ElementPtr TitleBar(TitleBarOptions options) {
+  return std::make_shared<TitleBarElement>(std::move(options));
 }
 
 /** Builds a primary action with an options dropdown. */

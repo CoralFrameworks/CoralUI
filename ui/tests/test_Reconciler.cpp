@@ -105,6 +105,7 @@
 
 #include <coral/graphics/Typeface.h>
 
+#include <cstdio>
 #include <gtest/gtest.h>
 
 #include <functional>
@@ -127,6 +128,24 @@ std::shared_ptr<StackElement> stack(std::vector<ElementPtr> children) {
 }
 
 } // namespace
+
+TEST(UiReconciler, PropsApplyAnAccessibleName) {
+  Reconciler reconciler;
+  ElementProps props;
+  props.accessibleName = "Timeline";
+  const auto root = reconciler.mount(stack({ components::WithProps(
+    std::make_shared<ColorElement>(Color::Black(), "fill"), props, "wrap") }));
+  ASSERT_FALSE(root->children().empty());
+  const auto layer = root->children()[0];
+  ASSERT_NE(layer, nullptr);
+  EXPECT_EQ(layer->accessibleName(), "Timeline");
+
+  // Unset leaves the layer's own name alone.
+  ElementProps cleared;
+  reconciler.update(stack({ components::WithProps(
+    std::make_shared<ColorElement>(Color::Black(), "fill"), cleared, "wrap") }));
+  EXPECT_EQ(layer->accessibleName(), "Timeline");
+}
 
 TEST(UiReconciler, WhenSwitchesBranchesAndForEachKeepsKeys) {
   Reconciler reconciler;
@@ -1196,10 +1215,32 @@ TEST(UiReconciler, MountsEveryLayerProducingElementKind) {
     } });
   cases.push_back({ "Banner", components::Banner("Saved", font),
     [](const std::shared_ptr<Layer>& l) { return std::dynamic_pointer_cast<Banner>(l) != nullptr; } });
-  cases.push_back({ "TitleBar", components::TitleBar("Window", font),
-    [](const std::shared_ptr<Layer>& l) {
-      return std::dynamic_pointer_cast<TitleBar>(l) != nullptr;
-    } });
+  {
+    TitleBarOptions options;
+    options.title = "Window";
+    options.font = font;
+    options.height = 48.0f;
+    options.buttonWidth = 52.0f;
+    options.maximized = true;
+    options.maximizeGlyph = "max";
+    options.restoreGlyph = "restore";
+    options.closeName = "Close window";
+    cases.push_back({ "TitleBar", components::TitleBar(options),
+      [](const std::shared_ptr<Layer>& l) {
+        const auto bar = std::dynamic_pointer_cast<TitleBar>(l);
+        if (bar == nullptr) return false;
+        if (bar->height() != 48.0f || bar->buttonWidth() != 52.0f || !bar->maximized()) return false;
+        bool sawRestore = false;
+        const auto walk = [&sawRestore](auto&& self, Layer& layer) -> void {
+          if (auto* button = dynamic_cast<Button*>(&layer)) {
+            if (button->label() == "restore") sawRestore = true;
+          }
+          for (const auto& child : layer.children()) self(self, *child);
+        };
+        walk(walk, *bar);
+        return sawRestore;
+      } });
+  }
   cases.push_back({ "SplitButton", components::SplitButton("Run", font, { "Run all" }),
     [](const std::shared_ptr<Layer>& l) {
       return std::dynamic_pointer_cast<SplitButton>(l) != nullptr;
