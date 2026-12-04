@@ -164,7 +164,7 @@ These are the `ElementKind` values that create a layer. The wrapper factories ar
 | `ToggleButton` | `ToggleButtonElement` / `components::ToggleButton` | `ToggleButton` | selected + `onChanged` |
 | `Breadcrumb` | `BreadcrumbElement` / `components::Breadcrumb` | `Breadcrumb` | items, separator, current index, `onSelect` |
 | `Banner` | `BannerElement` / `components::Banner` | `Banner` | severity, action, dismiss, icon, `onDismiss` |
-| `TitleBar` | `TitleBarElement` / `components::TitleBar` | `TitleBar` | title, show flags, window callbacks; font is constructor-only |
+| `TitleBar` | `TitleBarElement` / `components::TitleBar` | `TitleBar` | `TitleBarOptions`: title, show flags, window callbacks, `height`/`buttonWidth` (mirror `WindowChromeMetrics`), `maximized` (restore glyph), glyphs and accessible names; font is constructor-only |
 | `SplitButton` | `SplitButtonElement` / `components::SplitButton` | `SplitButton` | options, `onClick`, `onOption` |
 | `DropZone` | `DropZoneElement` / `components::DropZone` | `DropZone` | file/text drop callbacks |
 | `Calendar` | `CalendarElement` / `components::Calendar` | `Calendar` | date, first weekday, `onSelect`/`onCancel`; month names and colours stay on the layer |
@@ -207,7 +207,7 @@ These are the `ElementKind` values that create a layer. The wrapper factories ar
 | `Layer` | `LayerElement` / `components::Layer` | the hosted layer | escape hatch, one place at a time |
 | `When` | `WhenElement` / `components::When` | the chosen branch | no extra layer for the branch node |
 | `Component` | `ComponentElement` / `components::Component` / `ChildComponent` | the built subtree | lifecycle + error boundary |
-| `Props` | `PropsElement` / `components::WithProps` | the child's layer | transparent wrapper; adds no node |
+| `Props` | `PropsElement` / `components::WithProps` | the child's layer | transparent wrapper; adds no node; props cover bounds/transition, layout, visibility/opacity/clip, background, corner radius, shadow, `styleName` and `accessibleName` |
 
 `components::ForEach` is a mapping helper, not a node; it returns a `std::vector<ElementPtr>` for a
 container's child list.

@@ -33,15 +33,27 @@ namespace coral::ui::dsl {
 /** The stable-core API revision. Additive changes keep the major value; removals require a bump. */
 inline constexpr int kApiVersion = 1;
 
-/** The intended support level of this DSL surface. */
+/** The intended support level of a DSL surface. */
 enum class Stage {
   Prototype,
+  Alpha,
   ProductionCandidate,
   Stable,
 };
 
-/** The DSL is a production candidate; external platform verification is the remaining gate. */
-inline constexpr Stage kStage = Stage::ProductionCandidate;
+/**
+ * The stable core is stable. Windows, macOS and Linux run the same element/reconciler path, and the
+ * macOS run was the last external-platform gate; the DSL has no platform-specific branch of its own.
+ */
+inline constexpr Stage kStage = Stage::Stable;
+
+/**
+ * The `dsl::alpha` forwarders: the long-tail controls, one step below the stable core.
+ *
+ * They are one step below the core: a signature may still change when a control gets a typed DSL
+ * wrapper, but the change is announced and the old name stays for a release. See `DSLAlpha.h`.
+ */
+inline constexpr Stage kForwardersStage = Stage::Alpha;
 
 /** A spacing density for a DSL build. Typography and colours are unchanged. */
 enum class Density {
@@ -244,6 +256,65 @@ template <class... Children>
   props.styleName = std::move(options.styleName);
   return components::WithProps(std::move(button), props,
     options.key.empty() ? "dsl.button.style" : options.key + ".style");
+}
+
+/**
+ * Options for `dsl::TitleBar`.
+ *
+ * The geometry mirrors the window's `WindowChromeMetrics`: set `height` to `titleBarHeight` and
+ * `buttonWidth` to `buttonWidth` so the drawn bar and the caption band the window hit-tests are the
+ * same rectangle. A product that changes the window's chrome metrics after creation keeps those two
+ * values in its own view state and rebuilds the bar.
+ */
+struct TitleBarOptions {
+  std::string title;
+  std::function<void()> onMinimize;
+  std::function<void()> onMaximize;
+  std::function<void()> onClose;
+  bool showMinimize = true;
+  bool showMaximize = true;
+  bool showClose = true;
+  /** Draw the restore glyph: feed it from `Window::setStateChangedHandler()`. */
+  bool maximized = false;
+  float height = 40.0f;
+  float buttonWidth = 46.0f;
+  /** Empty glyph strings keep the widget defaults (`-`, `[]`, `[ ]`, `x`). */
+  std::string minimizeGlyph;
+  std::string maximizeGlyph;
+  std::string restoreGlyph;
+  std::string closeGlyph;
+  /** Empty uses the theme's title face; the bar's background follows `ThemeColorRole::SurfaceRaised`. */
+  std::shared_ptr<const graphics::Font> font;
+  std::string key;
+};
+
+/**
+ * A client-side window title bar.
+ *
+ * Use it with `Window::Options::decorations == Decorations::Client`; the window hit-tests the bar's
+ * empty area as the caption, so dragging, snapping and the window menu keep working. An application
+ * that draws its own header (menus, a document name, tools) builds that row instead and leaves this
+ * widget for the simple "title plus three controls" case.
+ */
+[[nodiscard]] inline ElementPtr TitleBar(TitleBarOptions options = {}) {
+  ::coral::ui::TitleBarOptions element;
+  element.title = std::move(options.title);
+  element.font = options.font != nullptr ? options.font : theme().title;
+  element.onMinimize = std::move(options.onMinimize);
+  element.onMaximize = std::move(options.onMaximize);
+  element.onClose = std::move(options.onClose);
+  element.showMinimize = options.showMinimize;
+  element.showMaximize = options.showMaximize;
+  element.showClose = options.showClose;
+  element.maximized = options.maximized;
+  element.height = options.height;
+  element.buttonWidth = options.buttonWidth;
+  if (!options.minimizeGlyph.empty()) element.minimizeGlyph = std::move(options.minimizeGlyph);
+  if (!options.maximizeGlyph.empty()) element.maximizeGlyph = std::move(options.maximizeGlyph);
+  if (!options.restoreGlyph.empty()) element.restoreGlyph = std::move(options.restoreGlyph);
+  if (!options.closeGlyph.empty()) element.closeGlyph = std::move(options.closeGlyph);
+  element.key = std::move(options.key);
+  return components::TitleBar(std::move(element));
 }
 
 [[nodiscard]] inline ElementPtr Spacer(std::string key = "dsl.spacer") {

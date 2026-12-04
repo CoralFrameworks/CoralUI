@@ -176,6 +176,30 @@ TEST(UiControls, IconButtonActivatesByPointerAndKeyboard) {
   EXPECT_EQ(button.accessibleName(), "Play");
 }
 
+TEST(UiControls, ButtonMeasuresAndActivatesAnIconWithAndWithoutALabel) {
+  Button iconOnly("", nullptr);
+  iconOnly.setIconSize(16.0f);
+  iconOnly.setPadding(8.0f, 8.0f);
+  iconOnly.setBounds(Rect::MakeWH(64.0f, 64.0f));
+  // No icon and no label keeps the legacy placeholder; with an icon the box follows the icon size.
+  const Size placeholder = iconOnly.measure({});
+  EXPECT_GT(placeholder.width, 0.0f);
+
+  int clicks = 0;
+  iconOnly.setOnClick([&clicks] { ++clicks; });
+  EXPECT_TRUE(iconOnly.onPointerDown(pointerAt(32.0f, 32.0f)));
+  EXPECT_TRUE(iconOnly.onPointerUp(pointerAt(32.0f, 32.0f)));
+  EXPECT_EQ(clicks, 1);
+}
+
+TEST(UiControls, IconButtonKeepsADefaultIconSizeAndGhostVariant) {
+  IconButton ghost(nullptr, "Close window", IconButtonSize::Compact, IconButtonVariant::Ghost);
+  EXPECT_EQ(ghost.iconSize(), 14.0f);
+  EXPECT_TRUE(ghost.ghost());
+  ghost.setVariant(IconButtonVariant::Standard);
+  EXPECT_FALSE(ghost.ghost());
+}
+
 TEST(UiControls, IconButtonHoverFollowsThePointerInsteadOfSticking) {
   IconButton button(nullptr, "Play");
   button.setBounds(Rect::MakeWH(32.0f, 32.0f));

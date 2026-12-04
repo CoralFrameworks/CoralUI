@@ -72,7 +72,7 @@
 namespace {
 
 using namespace coral::ui;
-namespace dsx = coral::ui::dsl::experimental;
+namespace dsx = coral::ui::dsl::alpha;
 
 using FontPtr = std::shared_ptr<const graphics::Font>;
 

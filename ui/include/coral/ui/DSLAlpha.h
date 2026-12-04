@@ -14,15 +14,21 @@
  * limitations under the License.
  */
 
-#ifndef CORAL_UI_DSLEXPERIMENTAL_H
-#define CORAL_UI_DSLEXPERIMENTAL_H
+#ifndef CORAL_UI_DSLALPHA_H
+#define CORAL_UI_DSLALPHA_H
 
 /**
- * Experimental DSL component forwarders.
+ * Alpha DSL component forwarders.
  *
- * These names expose the existing component factory signatures and are not covered by the stable
- * API contract. Promote a name into DSLCore.h only after it has a theme-aware DSL signature and a
- * compile test.
+ * These names expose the existing component factory signatures one namespace below the stable core:
+ * they are covered by the compatibility policy (`dsl::kForwardersStage` is `Stage::Alpha`), so a
+ * signature may still change when a control gets a typed DSL wrapper, but the change is announced
+ * and a deprecated name stays for one release. Promote a name into DSLCore.h once it has a
+ * theme-aware signature and a compile test.
+ *
+ * The names are platform independent: every one is a component factory, so the macOS run validated
+ * the same code path Windows and Linux use. The former `dsl::experimental` namespace was removed
+ * before the stable release; there were no external callers.
  */
 #include <coral/ui/DSLCore.h>
 #include <coral/ui/Element.h>
@@ -32,7 +38,7 @@
 #include <string>
 #include <utility>
 
-namespace coral::ui::dsl::experimental {
+namespace coral::ui::dsl::alpha {
 // Thin forwarding names for the controls that already have a stable component factory. The DSL
 // layout/theme helpers above are the new surface; these keep page code in one namespace without
 // wrapping every control a second time.
@@ -123,6 +129,6 @@ using components::Layer;
   return components::SectionHeader(std::move(title), std::move(font), std::move(subtitle),
     std::move(action), std::move(key));
 }
-} // namespace coral::ui::dsl::experimental
+} // namespace coral::ui::dsl::alpha
 
-#endif // CORAL_UI_DSLEXPERIMENTAL_H
+#endif // CORAL_UI_DSLALPHA_H

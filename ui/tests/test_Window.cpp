@@ -105,7 +105,7 @@
 namespace {
 
 using namespace coral::ui;
-namespace dsx = coral::ui::dsl::experimental;
+namespace dsx = coral::ui::dsl::alpha;
 
 
 

@@ -20,11 +20,12 @@
 /**
  * Umbrella header for the DSL.
  *
- * `DSLCore.h` is the stable API contract; `DSLOverlay.h` and `DSLStyle.h` are its stable companions.
- * Everything under `dsl::experimental` is a convenience forwarder and is not API-stable.
+ * `DSLCore.h` is the stable API contract (`dsl::kStage == Stage::Stable`); `DSLOverlay.h` and
+ * `DSLStyle.h` are its stable companions. `DSLAlpha.h` holds the `dsl::alpha` forwarders, which are
+ * one step below the core (`dsl::kForwardersStage == Stage::Alpha`).
  */
 #include <coral/ui/DSLCore.h>
-#include <coral/ui/DSLExperimental.h>
+#include <coral/ui/DSLAlpha.h>
 #include <coral/ui/DSLOverlay.h>
 #include <coral/ui/DSLStyle.h>
 

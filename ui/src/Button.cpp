@@ -15,6 +15,7 @@
  */
 
 #include <coral/ui/Button.h>
+#include <coral/ui/IconTheme.h>
 
 #include "TextPainter.h"
 #include "WidgetDrawing.h"
@@ -61,19 +62,89 @@ void Button::setOnClick(std::function<void()> callback) {
   mOnClick = std::move(callback);
 }
 
+void Button::setIcon(std::shared_ptr<const Image> icon) {
+  mIcon = std::move(icon);
+  // A raster icon wins over an icon-set glyph; clearing it falls back to whatever the theme holds.
+  mIconTheme.reset();
+  mIconName.clear();
+  setNeedsLayout();
+  setNeedsPaint();
+}
+
+void Button::setIconTheme(std::shared_ptr<const IconTheme> theme, std::string name) {
+  mIconTheme = std::move(theme);
+  mIconName = std::move(name);
+  mIcon.reset();
+  setNeedsLayout();
+  setNeedsPaint();
+}
+
+void Button::setIconSize(const float size) {
+  const float next = std::max(1.0f, size);
+  if (next == mIconSize) return;
+  mIconSize = next;
+  setNeedsLayout();
+  setNeedsPaint();
+}
+
+void Button::setIconGap(const float gap) {
+  const float next = std::max(0.0f, gap);
+  if (next == mIconGap) return;
+  mIconGap = next;
+  setNeedsLayout();
+  setNeedsPaint();
+}
+
+void Button::setPadding(const float horizontal, const float vertical) {
+  mPaddingX = std::max(0.0f, horizontal);
+  mPaddingY = std::max(0.0f, vertical);
+  setNeedsLayout();
+}
+
+void Button::setGhost(const bool ghost) {
+  if (mGhost == ghost) return;
+  mGhost = ghost;
+  setNeedsPaint();
+}
+
+const Image* Button::resolveIcon() const {
+  if (mIcon != nullptr) return mIcon.get();
+  if (mIconTheme != nullptr) return mIconTheme->resolve(mIconName, mIconSize);
+  return nullptr;
+}
+
+Size Button::iconExtent() const {
+  const Image* const image = resolveIcon();
+  if (image == nullptr || image->width() <= 0 || image->height() <= 0) return Size{ 0.0f, 0.0f };
+  const float width = static_cast<float>(image->width());
+  const float height = static_cast<float>(image->height());
+  const float scale = std::min(mIconSize / width, mIconSize / height);
+  return Size{ width * scale, height * scale };
+}
+
 void Button::onEnabledChanged(const bool enabled) {
   if (!enabled) mPressed = false;
   setNeedsPaint();
 }
 Size Button::measure(const Size& available) {
   (void)available;
-  const float width = mFont != nullptr
-    ? mFont->measureWidth(mLabel) + mPaddingX * 2.0f
-    : 96.0f;
-  const float height = mFont != nullptr
-    ? mFont->metrics().ascent + mFont->metrics().descent + mPaddingY * 2.0f
-    : 36.0f;
-  setMeasuredSize({ width, height });
+  const Size icon = iconExtent();
+  const bool hasLabel = mFont != nullptr && !mLabel.empty();
+  const float labelWidth = hasLabel ? mFont->measureWidth(mLabel) : 0.0f;
+  const float labelHeight = hasLabel ? mFont->metrics().ascent + mFont->metrics().descent : 0.0f;
+  if (!hasLabel && icon.width <= 0.0f) {
+    // No content: keep the legacy placeholder so an empty button still occupies something.
+    const float width = mFont != nullptr ? mFont->measureWidth(mLabel) + mPaddingX * 2.0f : 96.0f;
+    const float height = mFont != nullptr
+      ? mFont->metrics().ascent + mFont->metrics().descent + mPaddingY * 2.0f
+      : 36.0f;
+    setMeasuredSize({ width, height });
+    return measuredSize();
+  }
+  const float gap = (icon.width > 0.0f && hasLabel) ? mIconGap : 0.0f;
+  const float contentWidth = icon.width + gap + labelWidth;
+  const float contentHeight = std::max(icon.height, labelHeight);
+  setMeasuredSize({ contentWidth + mPaddingX * 2.0f, contentHeight + mPaddingY * 2.0f });
   return measuredSize();
 }
 
@@ -97,33 +168,61 @@ void Button::drawSelf(RenderContext& context) {
     focusColor = styled->border;
     radius = styled->radius;
   }
-  graphics::Paint paint;
-  paint.color = background;
-  paint.style = graphics::Paint::Style::kFill;
-  canvas.drawRoundRect(graphics::RoundRect::MakeRectRadius(bounds(), radius), paint);
+  // A ghost control draws no surface of its own until it reacts; the caption bar it sits on shows
+  // through, which is what makes the three window controls look like a native title bar.
+  const bool paintSurface = !mGhost || mHover || mPressed || mFocused;
+  if (paintSurface) {
+    graphics::Paint paint;
+    paint.color = background;
+    paint.style = graphics::Paint::Style::kFill;
+    canvas.drawRoundRect(graphics::RoundRect::MakeRectRadius(bounds(), radius), paint);
 
-  graphics::Paint borderPaint;
-  borderPaint.color = border;
-  borderPaint.style = graphics::Paint::Style::kStroke;
-  borderPaint.strokeWidth = 1.0f;
-  canvas.drawRoundRect(graphics::RoundRect::MakeRectRadius(bounds(), radius), borderPaint);
+    graphics::Paint borderPaint;
+    borderPaint.color = border;
+    borderPaint.style = graphics::Paint::Style::kStroke;
+    borderPaint.strokeWidth = 1.0f;
+    canvas.drawRoundRect(graphics::RoundRect::MakeRectRadius(bounds(), radius), borderPaint);
+  }
   detail::drawFocusRing(canvas, bounds(), mFocused, focusColor, radius, focusRingWidth());
-  if (mFont != nullptr) {
+
+  const bool hasLabel = mFont != nullptr && !mLabel.empty();
+  const Size icon = iconExtent();
+  const float gap = (icon.width > 0.0f && hasLabel) ? mIconGap : 0.0f;
+  const float labelWidth = hasLabel ? mFont->measureWidth(mLabel) : 0.0f;
+  const float contentWidth = icon.width + gap + labelWidth;
+  float cursor = bounds().getLeft() + (bounds().getWidth() - contentWidth) * 0.5f;
+
+  if (const Image* const image = resolveIcon(); image != nullptr && icon.width > 0.0f) {
+    const float scale = icon.width / static_cast<float>(image->width());
+    graphics::Paint iconPaint;
+    iconPaint.color = enabled() ? foreground : Color::MakeRGBA8(120, 125, 135, 255);
+    iconPaint.style = graphics::Paint::Style::kFill;
+    canvas.save();
+    canvas.translate(cursor, bounds().getTop() + (bounds().getHeight() - icon.height) * 0.5f);
+    canvas.scale(scale);
+    canvas.drawImage(*image, 0.0f, 0.0f, iconPaint);
+    canvas.restore();
+    cursor += icon.width + gap;
+  }
+
+  if (hasLabel) {
     graphics::Paint text;
     text.color = enabled() ? foreground : Color::MakeRGBA8(120, 125, 135, 255);
     text.style = graphics::Paint::Style::kFill;
-    const float width = mFont->measureWidth(mLabel);
     const float baseline = bounds().getTop() +
       (bounds().getHeight() + mFont->metrics().ascent - mFont->metrics().descent) * 0.5f;
     if (mTextPainter == nullptr) mTextPainter = std::make_unique<TextPainter>();
-    mTextPainter->draw(context, mLabel, bounds().getLeft() + (bounds().getWidth() - width) * 0.5f,
-      baseline, *mFont, text);
+    mTextPainter->draw(context, mLabel, cursor, baseline, *mFont, text);
   }
 }
 
 bool Button::onPointerDown(const PointerEvent& event) {
   if (!enabled()) return false;
-  mPressed = bounds().contains(event.position);
+  const bool inside = bounds().contains(event.position);
+  mPressed = inside;
+  // A press is also the first pointer fact a touch or pen contact delivers, and a test that starts
+  // with a down has no move before it: hover follows the press instead of staying stale.
+  mHover = inside;
   setNeedsPaint();
   return true;
 }

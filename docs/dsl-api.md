@@ -1,11 +1,13 @@
-# DSL API contract (Production Candidate)
+# DSL API contract (Stable)
 
-Status: **Production Candidate (P3)**. `dsl::kStage` is `Stage::ProductionCandidate`; external
-platform verification is the remaining gate.
+Status: **Stable (`Stage::Stable`)**. `dsl::kStage` is `Stage::Stable`; `dsl::kApiVersion` stays at 1
+because nothing was removed. The last gate was an external-platform run, and macOS has now been
+verified: the DSL is built from element factories and layout helpers, so it has no
+platform-specific branch -- Windows, macOS and Linux execute the same code path.
 
 The stable contract is `ui/DSLCore.h`. `DSLOverlay.h` and `DSLStyle.h` are its stable companions.
-`ui/DSL.h` is an umbrella that also includes `dsl::experimental`; those names are convenience
-forwarders and are not API-stable.
+`ui/DSL.h` is an umbrella that also includes `DSLAlpha.h`: the `dsl::alpha` forwarders
+(`dsl::kForwardersStage == Stage::Alpha`) are one step below the core.
 
 ## Stable core
 
@@ -57,6 +59,16 @@ lists.
 and `Heading` currently use the title face, while `Body`, `Label`, and `Caption` use the body face.
 The theme's font-size scale is exposed through Tokens, pending dedicated faces on Theme.
 
+### Window chrome
+
+- `dsl::TitleBar`, `dsl::TitleBarOptions`
+
+`TitleBar` is the client-decorated caption: `height`/`buttonWidth` mirror `WindowChromeMetrics`,
+`maximized` swaps to the restore glyph, and `font` falls back to the active theme's title face. Use it
+with `Window::Options::decorations == Decorations::Client`. An application that draws menus, a document
+name and tools in its caption builds that row itself; `TitleBar` is the "title plus three controls"
+widget.
+
 ### Default-styled controls
 
 - `dsl::Button`
@@ -96,7 +108,7 @@ keys are still required when the order can change.
 - `dsl::Canvas(layer, CanvasOptions)` for a retained `Layer`
 - `dsl::Component(build, key)` for a reusable DSL build function
 - `dsl::RawLayer(layer, key)` for a widget that has no semantic wrapper yet
-- `dsl::Layer` is the umbrella alias under `dsl::experimental` retained for existing gallery code
+- `dsl::Layer` is the umbrella alias under `dsl::alpha` retained for escape-hatch code
 
 `Canvas` preserves the layer instance across rebuilds and accepts min width/height plus grow/shrink
 options. A custom control made of DSL nodes uses `Component`; a control that needs
@@ -116,12 +128,17 @@ overlay service is used outside the umbrella header.
 `Layer`; `DialogElement`/`PopupElement` accept an `ElementPtr` and host it through the public
 `ElementContentLayer` bridge. The bridge owns a Reconciler and forwards measure/layout to its root.
 
-## Experimental forwarders
+## Alpha forwarders
 
-`ui/DSLExperimental.h` exposes `using components::...` names under `dsl::experimental` for the long tail of controls. These are
-**convenience forwarders, not stable API**. Their signatures are the component signatures, they do
-not necessarily pick up theme defaults, and they may move once each control gets a proper typed
-wrapper.
+`ui/DSLAlpha.h` exposes `using components::...` names under `dsl::alpha` for the long tail of controls.
+These are **alpha**: their signatures are the component signatures, they do not necessarily pick up
+theme defaults, and a name may still move once the control gets a typed wrapper.
+Unlike before, "alpha" is a promise about process rather than a per-platform gate: a signature change
+is announced, and the old name stays for one release.
+
+The former `dsl::experimental` namespace and its `DSLExperimental.h` header were removed before the
+stable release; there were no external callers, and the gallery plus `test_Window` use `dsl::alpha`
+directly.
 
 The current list includes Avatar, Badge, Banner, Breadcrumb, CheckBox, Chip, ColorPicker, ComboBox,
 Divider, Dock, EmptyState, Expander, IconButton, Kbd, Link, ListView, Meter, MultiSelect,
@@ -142,8 +159,8 @@ theme-scoped forms.
 - new functions, options fields and overloads are allowed;
 - removing a stable name or changing its meaning requires a major bump and a migration note;
 - deprecated names stay available for one minor cycle;
-- `using components::...` forwarders are explicitly outside this promise and may move or change
-  signature as controls get typed wrappers.
+- `dsl::alpha` forwarders have their own, weaker promise: they may move or change signature as
+  controls get typed wrappers, with an announcement and a one-release alias.
 
 The self-contained header checks (`dsl_header_core/style/overlay/element_content/experimental.cpp`) compile each
 stable companion header without the umbrella, so a missing include or accidental experimental
@@ -161,7 +178,7 @@ dependency fails the suite.
 
 - No hooks or fine-grained reactivity.
 - No replacement for `Component`/`ElementRegistry` extension points.
-- No stable promise for the experimental forwarders.
+- No stable promise for the alpha forwarders (see `dsl::kForwardersStage`).
 - No automatic accessibility metadata for custom `Canvas` content.
 ## Performance baseline
 

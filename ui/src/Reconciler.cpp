@@ -333,7 +333,9 @@ struct Reconciler::Impl {
       }
       case ElementKind::TitleBar: {
         const auto& bar = static_cast<const TitleBarElement&>(*element);
-        return std::make_shared<TitleBar>(bar.title(), bar.font());
+        auto view = std::make_shared<TitleBar>(bar.title(), bar.font());
+        applyTitleBarOptions(*view, bar);
+        return view;
       }
       case ElementKind::SplitButton: {
         const auto& button = static_cast<const SplitButtonElement&>(*element);
@@ -790,6 +792,7 @@ struct Reconciler::Impl {
         view.setShowMinimize(bar.showMinimize());
         view.setShowMaximize(bar.showMaximize());
         view.setShowClose(bar.showClose());
+        applyTitleBarOptions(view, bar);
         break;
       }
       case ElementKind::SplitButton: {
@@ -1089,6 +1092,17 @@ struct Reconciler::Impl {
     }
   }
 
+  static void applyTitleBarOptions(TitleBar& bar, const TitleBarElement& element) {
+    const auto& options = element.options();
+    bar.setHeight(options.height);
+    bar.setButtonWidth(options.buttonWidth);
+    bar.setGlyphs(options.minimizeGlyph, options.maximizeGlyph, options.restoreGlyph,
+      options.closeGlyph);
+    bar.setControlNames(options.minimizeName, options.maximizeName, options.restoreName,
+      options.closeName);
+    bar.setMaximized(options.maximized);
+  }
+
   static void applyElementProps(const ElementProps& props, Layer& layer) {
     if (props.bounds.has_value()) {
       const bool animate = props.layoutTransition.has_value() &&
@@ -1115,6 +1129,8 @@ struct Reconciler::Impl {
       layer.clearShadow();
     }
     if (props.styleName.has_value()) layer.setStyleName(*props.styleName);
+    if (props.accessibleName.has_value()) layer.setAccessibleName(*props.accessibleName);
+
   }
 
   [[nodiscard]] static std::shared_ptr<Layer> emptyLayer() {

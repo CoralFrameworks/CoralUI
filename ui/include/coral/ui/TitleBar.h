@@ -88,6 +88,13 @@ class TitleBar final : public Layer {
    */
   void setGlyphs(std::string minimize, std::string maximize, std::string restore, std::string close);
 
+  /**
+   * The accessible names of the four controls, in the same order. English by default: a product with
+   * a translation table passes its own strings, and a screen reader never announces a glyph.
+   */
+  void setControlNames(std::string minimize, std::string maximize, std::string restore,
+    std::string close);
+
   Size measure(const Size& available) override;
   void layout() override;
 
@@ -118,6 +125,10 @@ class TitleBar final : public Layer {
   std::string mMaximizeGlyph = "[]";
   std::string mRestoreGlyph = "[ ]";
   std::string mCloseGlyph = "x";
+  std::string mMinimizeName = "Minimize";
+  std::string mMaximizeName = "Maximize";
+  std::string mRestoreName = "Restore";
+  std::string mCloseName = "Close";
 };
 
 } // namespace coral::ui
