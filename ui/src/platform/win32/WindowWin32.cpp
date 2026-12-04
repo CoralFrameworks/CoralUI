@@ -535,6 +535,9 @@ public:
 
   bool initialize(std::string* diagnostics) {
     enableDpiAwareness();
+    // Read before the window exists: the first WM_NCCALCSIZE arrives during creation, and a window
+    // that starts system-decorated would paint a native frame for a frame before the app's header.
+    mClientDecorations = mOptions.decorations == Window::Decorations::Client;
     // UI Automation answers WM_GETOBJECT through the COM-hosted UIA service, so the UI thread has to
     // be in an apartment before UiaReturnRawElementProvider is called; a platform that never initialised
     // COM makes the client wait for a response that can never arrive. S_FALSE means this thread was
@@ -1917,6 +1920,10 @@ private:
             host.platformResized(width, height);
           }
         }
+        // Dragging the window to an edge, the native maximize button and ShowWindow() all end up
+        // here, so this is the one place that reports the state. X11, Wayland and Cocoa already do.
+        host.platformStateChanged(IsZoomed(hwnd) != FALSE, IsIconic(hwnd) != FALSE,
+          platform->mFullscreen);
         return 0;
       case WM_ENTERSIZEMOVE:
         SetTimer(hwnd, kResizeTimerId, 16, nullptr);
@@ -2070,7 +2077,21 @@ private:
         Clipboard::notifySystemChanged();
         return 0;
       case WM_NCCALCSIZE:
-        if (platform->mClientDecorations && wParam != FALSE) return 0;
+        if (platform->mClientDecorations && wParam != FALSE) {
+          // A maximized window is inflated by the resize border on every side, so a client area that
+          // covers the whole window loses those pixels off-screen. Inflate the client rect back by
+          // the border, which is what every custom-chrome application does.
+          if (IsZoomed(platform->mHwnd)) {
+            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+            const int borderX = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            const int borderY = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            params->rgrc[0].left += borderX;
+            params->rgrc[0].right -= borderX;
+            params->rgrc[0].top += borderY;
+            params->rgrc[0].bottom -= borderY;
+          }
+          return 0;
+        }
         break;
       case WM_NCHITTEST: {
         if (!platform->mClientDecorations) break;
@@ -2112,6 +2133,22 @@ private:
             return HTCLIENT;
         }
       }
+      case WM_NCRBUTTONUP:
+        // A client-decorated window draws the caption itself, so the window menu Windows would show
+        // for a native title bar has to be asked for explicitly.
+        if (platform->mClientDecorations && wParam == HTCAPTION) {
+          HMENU menu = GetSystemMenu(platform->mHwnd, FALSE);
+          if (menu != nullptr) {
+            SetForegroundWindow(platform->mHwnd);
+            POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            const UINT command = TrackPopupMenuEx(menu,
+              TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON, point.x, point.y,
+              platform->mHwnd, nullptr);
+            if (command != 0) PostMessageW(platform->mHwnd, WM_SYSCOMMAND, command, 0);
+          }
+          return 0;
+        }
+        break;
       case WM_NCLBUTTONDOWN:
         if (platform->mClientDecorations) {
           if (wParam == HTCLOSE) {

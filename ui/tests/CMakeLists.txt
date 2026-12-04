@@ -38,6 +38,7 @@ add_executable(test_ui
     test_Controls.cpp
     test_Style.cpp
     test_TitleBar.cpp
+    test_WindowChrome.cpp
     test_Component.cpp
     test_Animation.cpp
     test_Splitters.cpp

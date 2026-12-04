@@ -20,18 +20,38 @@
 #include <coral/ui/Flex.h>
 #include <coral/ui/TextLayer.h>
 #include <coral/ui/Theme.h>
+#include <coral/ui/Window.h>
 
 #include <algorithm>
 
 namespace coral::ui {
 
 namespace {
-constexpr float kTitleBarHeight = 40.0f;
+
+/** A control that fills the bar's height and keeps exactly `width` on the main axis. */
+coral::ui::LayoutParams controlLayout(const float width, const float height) {
+  coral::ui::LayoutParams params;
+  params.basis = width;
+  params.minWidth = width;
+  params.shrink = 0.0f;
+  params.minHeight = height;
+  params.alignSelf = coral::ui::AlignSelf::Stretch;
+  return params;
 }
 
+/** The native frame provides the buttons when the window is system-decorated. */
+bool nativeWindowButtons(const Layer& bar) {
+  const Window* window = bar.window();
+  return window != nullptr && window->decorations() == Window::Decorations::System;
+}
+
+} // namespace
+
 TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Color titleColor) {
+  setAccessibleRole(AccessibilityRole::Group);
+  setAccessibleName(title);
   mBar = std::make_shared<Flex>(Axis::Row);
-  mBar->setPadding({ 12.0f, 0.0f, 8.0f, 0.0f });
+  mBar->setPadding({ 12.0f, 0.0f, 0.0f, 0.0f });
   mBar->setGap(4.0f);
   mBar->setCrossAlign(Align::Center);
   mBar->setJustify(Justify::SpaceBetween);
@@ -43,11 +63,21 @@ TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Co
   mBar->addChild(mTitle);
 
   auto controls = std::make_shared<Flex>(Axis::Row);
-  controls->setGap(2.0f);
-  controls->setCrossAlign(Align::Center);
-  mMinimize = std::make_shared<Button>("-", mTitle->font());
-  mMaximize = std::make_shared<Button>("[]", mTitle->font());
-  mClose = std::make_shared<Button>("x", mTitle->font());
+  // No gap and full-height controls: the three native button zones are contiguous, and a bar whose
+  // controls leave a gap shows the window background inside a hover highlight.
+  controls->setGap(0.0f);
+  controls->setCrossAlign(Align::Stretch);
+  mMinimize = std::make_shared<Button>(mMinimizeGlyph, mTitle->font());
+  mMaximize = std::make_shared<Button>(mMaximizeGlyph, mTitle->font());
+  mClose = std::make_shared<Button>(mCloseGlyph, mTitle->font());
+  // The labels are glyphs, so the accessible names have to say what the controls do; a screen reader
+  // announcing "x" would be useless.
+  mMinimize->setAccessibleName("Minimize");
+  mMaximize->setAccessibleName("Maximize");
+  mClose->setAccessibleName("Close");
+  for (const auto& control : { mMinimize, mMaximize, mClose }) {
+    control->setLayoutParams(controlLayout(mButtonWidth, mHeight));
+  }
   controls->addChild(mMinimize);
   controls->addChild(mMaximize);
   controls->addChild(mClose);
@@ -58,6 +88,7 @@ TitleBar::TitleBar(std::string title, std::shared_ptr<const Font> font, const Co
 }
 
 void TitleBar::setTitle(std::string title) {
+  setAccessibleName(title);
   if (mTitle != nullptr) mTitle->setText(std::move(title));
 }
 
@@ -86,25 +117,95 @@ void TitleBar::setOnClose(std::function<void()> callback) {
 }
 
 void TitleBar::setShowMinimize(const bool show) {
-  if (mMinimize != nullptr) mMinimize->setVisible(show);
+  mShowMinimize = show;
+  applyVisibility();
 }
 
 void TitleBar::setShowMaximize(const bool show) {
-  if (mMaximize != nullptr) mMaximize->setVisible(show);
+  mShowMaximize = show;
+  applyVisibility();
 }
 
 void TitleBar::setShowClose(const bool show) {
-  if (mClose != nullptr) mClose->setVisible(show);
+  mShowClose = show;
+  applyVisibility();
+}
+
+void TitleBar::setHeight(const float height) {
+  if (height <= 0.0f || mHeight == height) return;
+  mHeight = height;
+  if (mBar != nullptr) {
+    for (const auto& control : { mMinimize, mMaximize, mClose }) {
+      if (control != nullptr) control->setLayoutParams(controlLayout(mButtonWidth, mHeight));
+    }
+    setNeedsLayout();
+  }
+}
+
+float TitleBar::height() const noexcept {
+  return mHeight;
+}
+
+void TitleBar::setButtonWidth(const float width) {
+  if (width <= 0.0f || mButtonWidth == width) return;
+  mButtonWidth = width;
+  if (mBar != nullptr) {
+    for (const auto& control : { mMinimize, mMaximize, mClose }) {
+      if (control != nullptr) control->setLayoutParams(controlLayout(mButtonWidth, mHeight));
+    }
+    setNeedsLayout();
+  }
+}
+
+float TitleBar::buttonWidth() const noexcept {
+  return mButtonWidth;
+}
+
+void TitleBar::setMaximized(const bool maximized) {
+  if (mMaximized == maximized) return;
+  mMaximized = maximized;
+  if (mMaximize != nullptr) {
+    mMaximize->setLabel(maximized ? mRestoreGlyph : mMaximizeGlyph);
+    mMaximize->setAccessibleName(maximized ? "Restore" : "Maximize");
+  }
+}
+
+bool TitleBar::maximized() const noexcept {
+  return mMaximized;
+}
+
+void TitleBar::setGlyphs(std::string minimize, std::string maximize, std::string restore,
+  std::string close) {
+  mMinimizeGlyph = std::move(minimize);
+  mMaximizeGlyph = std::move(maximize);
+  mRestoreGlyph = std::move(restore);
+  mCloseGlyph = std::move(close);
+  if (mMinimize != nullptr) mMinimize->setLabel(mMinimizeGlyph);
+  if (mMaximize != nullptr) mMaximize->setLabel(mMaximized ? mRestoreGlyph : mMaximizeGlyph);
+  if (mClose != nullptr) mClose->setLabel(mCloseGlyph);
+}
+
+void TitleBar::applyVisibility() {
+  // A system-decorated window already draws the three buttons; a bar that drew a second set would
+  // show two pairs. The product's own flags still decide visibility for the client-decorated case.
+  const bool native = nativeWindowButtons(*this);
+  if (mMinimize != nullptr) mMinimize->setVisible(!native && mShowMinimize);
+  if (mMaximize != nullptr) mMaximize->setVisible(!native && mShowMaximize);
+  if (mClose != nullptr) mClose->setVisible(!native && mShowClose);
 }
 
 Size TitleBar::measure(const Size& available) {
-  if (mBar != nullptr) mBar->measure(Size{ available.width, kTitleBarHeight });
-  return Size{ available.width, kTitleBarHeight };
+  // Visibility first: a control that was hidden last frame would otherwise measure as zero and keep
+  // its zero bounds for a frame after the window becomes client-decorated.
+  applyVisibility();
+  if (mBar != nullptr) mBar->measure(Size{ available.width, mHeight });
+  return Size{ available.width, mHeight };
 }
 
 void TitleBar::layout() {
+  applyVisibility();
   if (mBar != nullptr) {
-    mBar->setBounds(Rect::MakeWH(bounds().getWidth(), kTitleBarHeight));
+    mBar->setBounds(Rect::MakeWH(bounds().getWidth(), mHeight));
     mBar->layout();
   }
 }

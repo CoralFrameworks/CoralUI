@@ -27,6 +27,8 @@ namespace coral::ui {
 /** A solid rectangle. The background, a toolbar strip and a divider are all this layer. */
 class ColorLayer final : public Layer {
  public:
+  [[nodiscard]] bool passive() const override { return true; }
+ public:
   explicit ColorLayer(Color color = Color::MakeRGBA8(0, 0, 0, 0));
 
   void setColor(Color color);

@@ -46,6 +46,8 @@ class TextPainter;
  */
 class TextLayer final : public Layer {
  public:
+  [[nodiscard]] bool passive() const override { return true; }
+ public:
   TextLayer(std::string text, std::shared_ptr<const Font> font,
     Color color = Color::White());
   ~TextLayer() override;
