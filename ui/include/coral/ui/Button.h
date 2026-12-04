@@ -30,9 +30,15 @@ namespace coral::ui {
 
 struct Theme;
 class TextPainter;
+class IconTheme;
 
-/** The first real widget: a focusable, clickable button with a centred label. */
-class Button final : public Layer {
+/**
+ * A focusable, clickable button: centred label, optional leading icon.
+ *
+ * An icon-only button is a `Button` with an empty label; `IconButton` is the preset that fixes a
+ * square size and draws no surface until it is hovered (the ghost variant).
+ */
+class Button : public Layer {
  public:
   Button(std::string label, std::shared_ptr<const Font> font);
   ~Button() override;
@@ -45,6 +51,49 @@ class Button final : public Layer {
   void setFont(std::shared_ptr<const Font> font);
   void setColors(Color background, Color foreground);
   void setOnClick(std::function<void()> callback);
+
+  /**
+   * Optional leading icon. With an empty label the icon is centred and the control is icon-only;
+   * with a label the icon leads it and `setIconGap()` decides the space between them.
+   */
+  void setIcon(std::shared_ptr<const Image> icon);
+  [[nodiscard]] const std::shared_ptr<const Image>& icon() const noexcept {
+    return mIcon;
+  }
+  /** Optional glyph from an icon set, used when no raster icon is set. */
+  void setIconTheme(std::shared_ptr<const IconTheme> theme, std::string name);
+  [[nodiscard]] const std::shared_ptr<const IconTheme>& iconTheme() const noexcept {
+    return mIconTheme;
+  }
+  [[nodiscard]] const std::string& iconName() const noexcept {
+    return mIconName;
+  }
+  /** The box the icon is scaled into, in logical units. */
+  void setIconSize(float size);
+  [[nodiscard]] float iconSize() const noexcept {
+    return mIconSize;
+  }
+  void setIconGap(float gap);
+  [[nodiscard]] float iconGap() const noexcept {
+    return mIconGap;
+  }
+
+  /** Horizontal and vertical padding; the icon-aware measure uses them on both axes. */
+  void setPadding(float horizontal, float vertical);
+
+  /**
+   * A ghost button paints no background or border until it is hovered, pressed or focused.
+   *
+   * `IconButton`'s ghost variant is this flag; a caption control uses it so the bar's own background
+   * shows through.
+   */
+  void setGhost(bool ghost);
+  [[nodiscard]] bool ghost() const noexcept {
+    return mGhost;
+  }
+  [[nodiscard]] bool hovered() const noexcept {
+    return mHover;
+  }
 
   /** Disabled buttons ignore pointer/key activation and draw a dimmed label. */
   /** A disabled button drops its pressed state (the base class stores the flag). */
@@ -82,8 +131,18 @@ class Button final : public Layer {
  private:
   void activate();
 
+  /** Scales the icon into `mIconSize` and returns the drawn size, or {0,0} when there is none. */
+  [[nodiscard]] Size iconExtent() const;
+  [[nodiscard]] const Image* resolveIcon() const;
+
   std::string mLabel;
   std::shared_ptr<const Font> mFont;
+  std::shared_ptr<const Image> mIcon;
+  std::shared_ptr<const IconTheme> mIconTheme;
+  std::string mIconName;
+  float mIconSize = 16.0f;
+  float mIconGap = 8.0f;
+  bool mGhost = false;
   Color mBackground = Color::MakeRGBA8(52, 56, 66, 255);
   Color mPressedBackground = Color::MakeRGBA8(75, 85, 99, 255);
   Color mBorder = Color::MakeRGBA8(62, 67, 78, 255);

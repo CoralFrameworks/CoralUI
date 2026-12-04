@@ -56,10 +56,10 @@ section contains a nested `ScrollView`; the nested wheel test lives in
 
 | Control | Key behavior | Accessibility | Style hook |
 |---|---|---|---|
-| `Button` | click / Enter / Space | Button | `button` |
+| `Button` | click / Enter / Space; label and/or leading icon | Button | `button` |
 | `ToggleButton` | selected/unselected toolbar toggle | CheckBox + Toggle/Invoke | `togglebutton` |
 | `ToggleGroup` | horizontal multi-select toggles | Group + ToggleButtons | `togglegroup` |
-| `IconButton` | image icon | Button | `iconbutton` |
+| `IconButton` | image icon, square preset of `Button` (icon-only, ghost variant) | Button | `button` |
 | `Link` | text link, keyboard/AX Invoke | Link | `link` |
 | `Kbd` | shortcut key cap | `kbd` |
 | `Icon` | square tinted image | `icon` |
