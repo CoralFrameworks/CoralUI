@@ -561,13 +561,15 @@ public:
       }
       registered = true;
     }
-    // A client-decorated window carries no WS_CAPTION: AdjustWindowRectEx would reserve a title bar,
-    // DWM would treat the window as captioned, and the application's header would start below an
-    // invisible caption strip. WS_THICKFRAME alone keeps the resize border, snap and the frame shadow.
-    DWORD style = WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
+    // The caption bit stays on even for a client-decorated window: DWM only animates minimize and
+    // maximize for a window it treats as a standard one, and dropping WS_CAPTION made maximize jump.
+    // What changes is the geometry -- the client covers the whole window (WM_NCCALCSIZE) and the
+    // non-client painting is suppressed -- so no title bar is drawn, and the window is sized without
+    // the caption reserve (AdjustWindowRectEx) so the client is exactly the requested size.
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME |
+                  WS_MAXIMIZEBOX;
     RECT rectangle{ 0, 0, mOptions.width, mOptions.height };
     if (!mClientDecorations) {
-      style |= WS_CAPTION;
       AdjustWindowRectEx(&rectangle, style, FALSE, 0);
     }
     const std::wstring title = utf8ToUtf16(mOptions.title);
@@ -1235,16 +1237,8 @@ public:
   void setDecorations(Window::Decorations decorations) override {
     mClientDecorations = decorations == Window::Decorations::Client;
     if (mHwnd == nullptr) return;
-    // Keep the style honest: a client-decorated window has no caption bit, a system-decorated one
-    // does. Then recompute the non-client area so the client covers the whole window (or the caption
-    // comes back).
-    LONG_PTR style = GetWindowLongPtrW(mHwnd, GWL_STYLE);
-    if (mClientDecorations) {
-      style &= ~static_cast<LONG_PTR>(WS_CAPTION);
-    } else {
-      style |= static_cast<LONG_PTR>(WS_CAPTION);
-    }
-    SetWindowLongPtrW(mHwnd, GWL_STYLE, style);
+    // The caption bit stays on (DWM uses it to animate minimize/maximize); only the non-client area
+    // changes, and WM_NCCALCSIZE / the NC painting suppression decide what is drawn.
     SetWindowPos(mHwnd, nullptr, 0, 0, 0, 0,
       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   }
