@@ -1777,10 +1777,16 @@ private:
    */
   [[nodiscard]] static std::optional<LRESULT> clientFrameMessage(Win32Platform* platform, HWND hwnd,
       const UINT message, const WPARAM wParam, const LPARAM lParam) {
-    if (platform == nullptr || message != WM_NCCALCSIZE || !platform->mClientDecorations ||
-        wParam == FALSE) {
-      return std::nullopt;
-    }
+    if (platform == nullptr || !platform->mClientDecorations) return std::nullopt;
+    // The themed non-client painting. Explorer asks a window to draw a caption and frame through
+    // these undocumented messages when activation or the theme changes, and a client-decorated window
+    // that lets DefWindowProc paint them gets a native title bar drawn on top of its own header.
+    constexpr UINT kDrawCaption = 0x00AE;  // WM_NCUAHDRAWCAPTION
+    constexpr UINT kDrawFrame = 0x00AF;    // WM_NCUAHDRAWFRAME
+    if (message == kDrawCaption || message == kDrawFrame) return 0;
+    if (message == WM_NCPAINT) return 0;
+    if (message == WM_NCACTIVATE) return TRUE;
+    if (message != WM_NCCALCSIZE || wParam == FALSE) return std::nullopt;
     // A maximized window is inflated by the resize border on every side, so a client area that covers
     // the whole window loses those pixels off-screen. Inflate the client rect back by the border, which
     // is what every custom-chrome application does.
