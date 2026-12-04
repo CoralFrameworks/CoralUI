@@ -94,7 +94,7 @@ frame before the window is first shown, so the native frame never flashes.
 
 | Behaviour | Windows | macOS | Linux X11 | Linux Wayland |
 |---|---|---|---|---|
-| Frameless window that keeps the system frame styles | created without `WS_CAPTION`, `WM_NCCALCSIZE` returns 0; snap and double-click maximization keep working | `Decorations::Client` maps to `System` (see the gaps below) | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
+| Frameless window that keeps the system frame styles | keeps the `WS_CAPTION` bit so DWM animates minimize/maximize, `WM_NCCALCSIZE` returns 0 and the non-client painting is suppressed; snap and double-click maximization keep working | `Decorations::Client` maps to `System` (see the gaps below) | `_MOTIF_WM_HINTS` decorations = 0 | `xdg-decoration` client-side mode |
 | Dragging from the caption band | `HTCAPTION` | native titlebar drag | `_NET_WM_MOVERESIZE` | `xdg_toplevel_move` |
 | Eight-direction edge resize | `HTLEFT` … `HTBOTTOMRIGHT` | native | `_NET_WM_MOVERESIZE` directions 0-7 | `xdg_toplevel_resize` edges |
 | Controls inside the band | layer-first hit test | native titlebar owns the band | layer-first hit test | layer-first hit test |
@@ -109,9 +109,11 @@ to `false` -- every widget that handles pointer input is therefore actionable by
 `Flex`, `Grid`, `TextLayer`, `ColorLayer`, `Divider` and `Icon` override it to `true`.
 On Windows the backend passes the platform through `lpCreateParams` and adopts it in `WM_NCCREATE`,
 because the first `WM_NCCALCSIZE` arrives inside `CreateWindowExW` -- before the usual `GWLP_USERDATA`
-store and before the first pump attaches the host. A client-decorated window is also created without
-`WS_CAPTION` (and without `AdjustWindowRectEx`, which would reserve a title bar), so its client is the
-requested size from the first visible frame instead of growing after a frame-change pass.
+store and before the first pump attaches the host. A client-decorated window keeps the `WS_CAPTION`
+bit, because DWM only animates minimize/maximize for a window it treats as standard, but
+`AdjustWindowRectEx` is skipped so the outer rectangle is the requested client size, and
+`WM_NCPAINT` / `WM_NCACTIVATE` / `WM_NCUAHDRAWCAPTION` / `WM_NCUAHDRAWFRAME` are answered in
+`clientFrameMessage()` so no title bar or frame is ever painted.
 
 `TitleBar` reports itself as an accessibility group named after its title, and its three controls are
 buttons named `Minimize`, `Maximize` (or `Restore` while the window is maximized) and `Close`: the
