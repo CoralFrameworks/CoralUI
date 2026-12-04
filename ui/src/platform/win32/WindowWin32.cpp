@@ -718,7 +718,35 @@ public:
     }
   }
 
+  /**
+   * Applies the window's *current* client rectangle to the frame that is about to be drawn.
+   *
+   * `WM_SIZE`'s lParam is the size the window server proposed when it sent the message. During a
+   * live resize the window can already be larger by the time the timer's frame runs, so sizing the
+   * drawable from the message leaves the newly grown strip uncovered -- the black band. The frame
+   * has to be sized from the rectangle it is about to cover, which is what `GetClientRect` answers.
+   */
+  void syncClientSize() {
+    if (mHwnd == nullptr) return;
+    RECT client{};
+    if (GetClientRect(mHwnd, &client) == FALSE) return;
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    if (width <= 0 || height <= 0) return;
+    if (width == mWidth && height == mHeight) return;
+    if (std::getenv("CORAL_UI_RESIZE_DEBUG") != nullptr) {
+      std::fprintf(stderr, "[resize] client %dx%d -> %dx%d\n", mWidth, mHeight, width, height);
+      std::fflush(stderr);
+    }
+    mWidth = width;
+    mHeight = height;
+    if (mHost != nullptr) mHost->platformResized(width, height);
+  }
+
   [[nodiscard]] graphics::Canvas* beginFrame() override {
+    // A message-driven size can be older than the window by the time the frame starts; reconcile
+    // against the real client rectangle before the drawable is sized.
+    syncClientSize();
     if (mSurface == nullptr) {
       return nullptr;
     }
@@ -1963,15 +1991,9 @@ private:
       }
       case WM_SIZE:
         if (wParam != SIZE_MINIMIZED) {
-          const int width = static_cast<int>(LOWORD(lParam));
-          const int height = static_cast<int>(HIWORD(lParam));
-          if (width > 0 && height > 0) {
-            platform->mWidth = width;
-            platform->mHeight = height;
-            // Do not rebuild the swapchain from inside the modal sizing loop. beginFrame applies
-            // the coalesced size and the resize timer below keeps presenting while the loop runs.
-            host.platformResized(width, height);
-          }
+          // The message's size is a proposal from the window server; read the real client rectangle
+          // so the next frame is sized for the window as it is now.
+          platform->syncClientSize();
         }
         // Dragging the window to an edge, the native maximize button and ShowWindow() all end up
         // here, so this is the one place that reports the state. X11, Wayland and Cocoa already do.
@@ -1989,6 +2011,8 @@ private:
         return DefWindowProcW(hwnd, message, wParam, lParam);
       case WM_EXITSIZEMOVE:
         KillTimer(hwnd, kResizeTimerId);
+        platform->syncClientSize();
+        host.requestFrame();
         return 0;
       case WM_GESTURE: {
         GESTUREINFO info{};
