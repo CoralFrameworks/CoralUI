@@ -48,7 +48,7 @@ enum class Stage {
 inline constexpr Stage kStage = Stage::Stable;
 
 /**
- * The `dsl::alpha` forwarders (previously `dsl::experimental`).
+ * The `dsl::alpha` forwarders: the long-tail controls, one step below the stable core.
  *
  * They are one step below the core: a signature may still change when a control gets a typed DSL
  * wrapper, but the change is announced and the old name stays for a release. See `DSLAlpha.h`.

@@ -27,7 +27,8 @@
  * theme-aware signature and a compile test.
  *
  * The names are platform independent: every one is a component factory, so the macOS run validated
- * the same code path Windows and Linux use. `DSLExperimental.h` keeps `dsl::experimental` as an alias.
+ * the same code path Windows and Linux use. The former `dsl::experimental` namespace was removed
+ * before the stable release; there were no external callers.
  */
 #include <coral/ui/DSLCore.h>
 #include <coral/ui/Element.h>

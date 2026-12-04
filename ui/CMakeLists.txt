@@ -12,7 +12,6 @@ set(PUBLIC_HDRS
     include/coral/ui/DateFormat.h
     include/coral/ui/DSL.h
     include/coral/ui/DSLAlpha.h
-    include/coral/ui/DSLExperimental.h
     include/coral/ui/DSLStyle.h
     include/coral/ui/DSLCore.h
     include/coral/ui/DSLOverlay.h

@@ -7,8 +7,7 @@ platform-specific branch -- Windows, macOS and Linux execute the same code path.
 
 The stable contract is `ui/DSLCore.h`. `DSLOverlay.h` and `DSLStyle.h` are its stable companions.
 `ui/DSL.h` is an umbrella that also includes `DSLAlpha.h`: the `dsl::alpha` forwarders
-(`dsl::kForwardersStage == Stage::Alpha`) are one step below the core, and `DSLExperimental.h`
-keeps the old `dsl::experimental` namespace as an alias.
+(`dsl::kForwardersStage == Stage::Alpha`) are one step below the core.
 
 ## Stable core
 
@@ -109,7 +108,7 @@ keys are still required when the order can change.
 - `dsl::Canvas(layer, CanvasOptions)` for a retained `Layer`
 - `dsl::Component(build, key)` for a reusable DSL build function
 - `dsl::RawLayer(layer, key)` for a widget that has no semantic wrapper yet
-- `dsl::Layer` is the umbrella alias under `dsl::alpha` (also reachable as `dsl::experimental`) retained for existing gallery code
+- `dsl::Layer` is the umbrella alias under `dsl::alpha` retained for escape-hatch code
 
 `Canvas` preserves the layer instance across rebuilds and accepts min width/height plus grow/shrink
 options. A custom control made of DSL nodes uses `Component`; a control that needs
@@ -131,12 +130,15 @@ overlay service is used outside the umbrella header.
 
 ## Alpha forwarders
 
-`ui/DSLAlpha.h` exposes `using components::...` names under `dsl::alpha` for the long tail of controls;
-`DSLExperimental.h` keeps `dsl::experimental` as an alias so existing gallery and page code keeps
-compiling. These are **alpha**: their signatures are the component signatures, they do not
-necessarily pick up theme defaults, and a name may still move once the control gets a typed wrapper.
+`ui/DSLAlpha.h` exposes `using components::...` names under `dsl::alpha` for the long tail of controls.
+These are **alpha**: their signatures are the component signatures, they do not necessarily pick up
+theme defaults, and a name may still move once the control gets a typed wrapper.
 Unlike before, "alpha" is a promise about process rather than a per-platform gate: a signature change
 is announced, and the old name stays for one release.
+
+The former `dsl::experimental` namespace and its `DSLExperimental.h` header were removed before the
+stable release; there were no external callers, and the gallery plus `test_Window` use `dsl::alpha`
+directly.
 
 The current list includes Avatar, Badge, Banner, Breadcrumb, CheckBox, Chip, ColorPicker, ComboBox,
 Divider, Dock, EmptyState, Expander, IconButton, Kbd, Link, ListView, Meter, MultiSelect,

@@ -22,12 +22,10 @@
  *
  * `DSLCore.h` is the stable API contract (`dsl::kStage == Stage::Stable`); `DSLOverlay.h` and
  * `DSLStyle.h` are its stable companions. `DSLAlpha.h` holds the `dsl::alpha` forwarders, which are
- * one step below the core (`dsl::kForwardersStage == Stage::Alpha`); `DSLExperimental.h` is the
- * compatibility alias for their old namespace.
+ * one step below the core (`dsl::kForwardersStage == Stage::Alpha`).
  */
 #include <coral/ui/DSLCore.h>
 #include <coral/ui/DSLAlpha.h>
-#include <coral/ui/DSLExperimental.h>
 #include <coral/ui/DSLOverlay.h>
 #include <coral/ui/DSLStyle.h>
 
