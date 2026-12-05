@@ -280,7 +280,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     XSetClassHint(mDisplay, mWindow, &classHint);
     XSelectInput(mDisplay, mWindow, ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
       ButtonReleaseMask | PointerMotionMask | StructureNotifyMask | FocusChangeMask |
-      LeaveWindowMask | PropertyChangeMask);
+      LeaveWindowMask | PropertyChangeMask | VisibilityChangeMask);
     mNetWmState = XInternAtom(mDisplay, "_NET_WM_STATE", False);
     mMaximizedVert = XInternAtom(mDisplay, "_NET_WM_STATE_MAXIMIZED_VERT", False);
     mMaximizedHorz = XInternAtom(mDisplay, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
@@ -376,7 +376,44 @@ class X11Platform final : public WindowPlatform, public ImeHost {
       XNextEvent(mDisplay, &event);
       handleEvent(event);
     }
+    // X11 has no start/end notification for an interactive move/resize: the window manager only sends
+    // a configure stream. Bracket the burst here so the public event pair still fires; the derive is
+    // skipped when the platform reports the drag natively (Win32/Cocoa).
+    updateMoveResizeInteraction();
     return true;
+  }
+
+  /**
+   * Derives `MoveResizeBegan`/`Ended` from the configure burst.
+   *
+   * A single configure (a programmatic resize, a maximize) is not a drag; a live drag is two or more
+   * within the settle window, which is what `isInteractivelyResizing()` already answers. The end is
+   * reported after the quiet period, on the first loop pass that observes it.
+   */
+  void updateMoveResizeInteraction() {
+    if (mHost == nullptr) return;
+    const bool resizing = isInteractivelyResizing();
+    if (mMoveResizeActive) {
+      if (!resizing) {
+        mMoveResizeActive = false;
+        mConfigureBurst = 0;
+        // A reparenting window manager keeps the client at a constant parent-relative position, so
+        // the per-configure probe above sees no change; the root-relative query at the end of the
+        // drag is what reports the final position.
+        mHost->platformMoved(screenBounds());
+        mHost->platformMoveResizeEnded();
+      }
+      return;
+    }
+    if (!resizing) {
+      mConfigureBurst = 0;
+      return;
+    }
+    if (mConfigureBurst >= 2) {
+      mMoveResizeActive = true;
+      mHost->platformMoved(screenBounds());
+      mHost->platformMoveResizeBegan();
+    }
   }
 
   void waitForEvents(const int timeoutMs) override {
@@ -507,7 +544,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   [[nodiscard]] bool isInteractivelyResizing() const override {
     if (mResizePending) return true;
     if (mLastConfigure == std::chrono::steady_clock::time_point{}) return false;
-    return std::chrono::steady_clock::now() - mLastConfigure < std::chrono::milliseconds(200);
+    return std::chrono::steady_clock::now() - mLastConfigure < kGeometrySettleTime;
   }
   bool recreate() override {
     if (mOptions.renderHost == RenderHostKind::RenderThread) return true;
@@ -710,6 +747,11 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     XTranslateCoordinates(mDisplay, mWindow, attributes.root, 0, 0, &rootX, &rootY, &child);
     return Rect::MakeLTRB(static_cast<float>(rootX), static_cast<float>(rootY),
       static_cast<float>(rootX + attributes.width), static_cast<float>(rootY + attributes.height));
+  }
+
+  /** The X11 keyboard focus is the key-window state; `FocusIn`/`FocusOut` keep it current. */
+  [[nodiscard]] bool isActive() const override {
+    return mActive;
   }
 
   void raise() override {
@@ -1127,11 +1169,27 @@ class X11Platform final : public WindowPlatform, public ImeHost {
       case ConfigureNotify: {
         const int width = event.xconfigure.width;
         const int height = event.xconfigure.height;
+        // A live resize delivers one configure per pointer motion. Count the burst so the public
+        // begin/end pair can be derived; a stale configure starts a new burst.
+        const auto now = std::chrono::steady_clock::now();
+        if (mLastConfigure == std::chrono::steady_clock::time_point{} ||
+            now - mLastConfigure > kGeometrySettleTime) {
+          mConfigureBurst = 0;
+        }
+        mLastConfigure = now;
+        ++mConfigureBurst;
+        // The configure coordinates are relative to the frame under a reparenting window manager, so
+        // they cannot be reported as screen coordinates. Use them only to notice that the window
+        // moved, then query the root-relative rectangle that `bounds()` promises.
+        if (event.xconfigure.x != mLastConfigureX || event.xconfigure.y != mLastConfigureY) {
+          mLastConfigureX = event.xconfigure.x;
+          mLastConfigureY = event.xconfigure.y;
+          mHost->platformMoved(screenBounds());
+        }
         if (width > 0 && height > 0 && (width != mWidth || height != mHeight)) {
           mWidth = width;
           mHeight = height;
           mResizePending = true;
-          mLastConfigure = std::chrono::steady_clock::now();
           // Do not rebuild the swapchain here. A live resize delivers a ConfigureNotify for every
           // pointer motion, and rebuilding the window targets in the event handler destroys the
           // frame the compositor is about to use: the window stays black until the drag ends, and a
@@ -1140,6 +1198,10 @@ class X11Platform final : public WindowPlatform, public ImeHost {
           mHost->platformResized(width, height);
           XFlush(mDisplay);
         }
+        break;
+      }
+      case VisibilityNotify: {
+        mHost->platformOcclusionChanged(event.xvisibility.state != VisibilityFullyObscured);
         break;
       }
       case MotionNotify: {
@@ -1264,9 +1326,19 @@ class X11Platform final : public WindowPlatform, public ImeHost {
       }
       case FocusIn:
         if (mIme != nullptr) mIme->focusIn();
+        // A grab (XIM, a popup) produces its own focus pair; only an ordinary focus change is the
+        // window becoming the key window.
+        if (event.xfocus.detail != NotifyGrab && event.xfocus.detail != NotifyUngrab) {
+          mActive = true;
+          mHost->platformActiveChanged(true);
+        }
         break;
       case FocusOut:
         if (mIme != nullptr) mIme->focusOut();
+        if (event.xfocus.detail != NotifyGrab && event.xfocus.detail != NotifyUngrab) {
+          mActive = false;
+          mHost->platformActiveChanged(false);
+        }
         break;
       default:
         break;
@@ -1326,6 +1398,17 @@ class X11Platform final : public WindowPlatform, public ImeHost {
   int mHeight = 0;
   bool mResizePending = false;
   std::chrono::steady_clock::time_point mLastConfigure{};
+  /** How long after the last configure the window is still treated as being dragged. */
+  static constexpr std::chrono::milliseconds kGeometrySettleTime{ 200 };
+  /** Configure messages since the current burst started; two or more mean a live drag. */
+  int mConfigureBurst = 0;
+  /** The configure's parent-relative position, used only to notice that the window moved. */
+  int mLastConfigureX = 0;
+  int mLastConfigureY = 0;
+  /** True while the derived begin/end pair is open. */
+  bool mMoveResizeActive = false;
+  /** The X11 keyboard focus, which is what `WindowPlatform::isActive()` reports. */
+  bool mActive = false;
   Point mLastPointer{};
   float mDpiScale = 1.0f;
   std::string mDiagnostics;

@@ -147,6 +147,21 @@ class WindowHost {
   }
   /** The native window became/resigned key; platforms that do not report it keep the no-op. */
   virtual void platformActiveChanged(bool active) { (void)active; }
+  /**
+   * The native window moved; @p bounds is the rectangle `WindowPlatform::screenBounds()` returns.
+   *
+   * Wayland has no global position and never calls this. The rectangle is in device pixels.
+   */
+  virtual void platformMoved(const Rect& bounds) { (void)bounds; }
+  /**
+   * A native move/resize drag began or ended.
+   *
+   * Win32 reports the message-based `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` pair; Cocoa reports its live
+   * resize (resizing only -- the window server owns a titlebar drag on macOS). X11 and Wayland have
+   * no start/end protocol and derive the pair from their configure traffic instead.
+   */
+  virtual void platformMoveResizeBegan() {}
+  virtual void platformMoveResizeEnded() {}
   [[nodiscard]] virtual Layer* focusedLayer() const = 0;
   /** The focused control's IME anchor in logical coordinates, or an empty rect. */
   [[nodiscard]] virtual Rect imeCursorRect() const = 0;
@@ -576,6 +591,13 @@ class WindowPlatform {
   [[nodiscard]] virtual SystemAppearance systemAppearance() const { return {}; }
   /** Raises the native window and asks the OS to activate it; platforms without activation ignore it. */
   virtual void raise() {}
+  /**
+   * True when `screenBounds()` answers a real global position.
+   *
+   * Wayland has no global window placement and the headless surface has no screen; both answer false
+   * and `Window::bounds()` then only carries the client size at the origin.
+   */
+  [[nodiscard]] virtual bool supportsScreenPosition() const { return !headless(); }
   /** The window rectangle in screen coordinates; Wayland has no global position and uses (0,0). */
   [[nodiscard]] virtual Rect screenBounds() const {
     return Rect::MakeLTRB(0.0f, 0.0f, static_cast<float>(width()),

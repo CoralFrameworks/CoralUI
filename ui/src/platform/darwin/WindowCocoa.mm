@@ -2943,6 +2943,7 @@ class CocoaPlatform final : public WindowPlatform {
     mHasInteractiveRender = false;
     mNextInteractiveRender = {};
     mLastInteractiveCost = {};
+    if (mHost != nullptr) mHost->platformMoveResizeBegan();
   }
 
   void windowDidEndLiveResize() {
@@ -2950,9 +2951,15 @@ class CocoaPlatform final : public WindowPlatform {
     mNextInteractiveRender = {};
     mLastInteractiveCost = {};
     if (mHost != nullptr) {
+      mHost->platformMoveResizeEnded();
       // One final full-resolution frame so the content lands exactly where the window stopped.
       mHost->renderFrameNow();
     }
+  }
+
+  /** The window was moved; AppKit has no "move ended" notification, only this per-step one. */
+  void windowDidMove() {
+    if (mHost != nullptr) mHost->platformMoved(screenBounds());
   }
 
   void windowOcclusionChanged(const bool visible) {
@@ -5429,6 +5436,12 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   (void)notification;
   auto* platform = static_cast<CocoaPlatform*>(self.platform);
   if (platform != nullptr) platform->windowDidChangeGeometry();
+}
+
+- (void)windowDidMove:(NSNotification*)notification {
+  (void)notification;
+  auto* platform = static_cast<CocoaPlatform*>(self.platform);
+  if (platform != nullptr) platform->windowDidMove();
 }
 
 - (void)windowWillStartLiveResize:(NSNotification*)notification {

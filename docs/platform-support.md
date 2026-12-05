@@ -16,7 +16,8 @@ do nothing.
 
 They include `Window`, `Application`, `Clipboard`, `FileDialog`, `Notification`, `TrayIcon`,
 `SingleInstance`, `NativeViewLayer` and `Application::addRecentDocument` /
-`Application::clearRecentDocuments`.
+`Application::clearRecentDocuments`. `Window::observeEvents()` is the portable window-notification
+stream; it is not a separate service because it lives on `Window` (§2.1b).
 
 ### 1.2 Cross-platform capability interfaces
 
@@ -186,6 +187,36 @@ macOS:
 - an in-window menu at the far left is wrong on macOS by design: the menu belongs to the screen-wide
   menu bar (`setNativeMenusEnabled(true)`).
 
+### 2.1b Window events
+
+`Window::observeEvents()` exposes the window-level notifications as one typed `Window::Event` stream,
+returning an `observer::Observation` that unsubscribes when it is destroyed. Several components may
+observe the same window. The older `setStateChangedHandler` / `setActiveChangedHandler` /
+`setSafeAreaChangedHandler` calls remain as single-slot adapters and fire from the same transitions.
+Handlers run on the UI thread that emitted the event unless an `observer::Executor` was passed.
+
+| Kind | Windows | macOS | Linux X11 | Linux Wayland | Notes |
+|---|---|---|---|---|---|
+| `Resized` | `WM_SIZE` | `windowDidResize` | `ConfigureNotify` | `xdg_toplevel.configure` | One event per distinct client size, including `Window::resize()` and headless |
+| `Moved` | `WM_MOVE` | `windowDidMove:` | root-relative configure probe | never | Wayland has no global placement |
+| `StateChanged` | `WM_SIZE` | delegate | `_NET_WM_STATE` | configure states | Fullscreen dominates, then minimized, then maximized |
+| `ActiveChanged` | `WM_ACTIVATE` | key/resign | `FocusIn`/`FocusOut` | `activated` state | X11 reports keyboard focus and ignores grab focus pairs |
+| `OcclusionChanged` | not reported | `windowDidChangeOcclusionState` | `VisibilityNotify` (approximate) | not reported | |
+| `SafeAreaChanged` | not reported | `platformSafeAreaChanged` | not reported | not reported | macOS titlebar/toolbar chrome only |
+| `ScaleChanged` | `WM_DPICHANGED` | backing properties | not reported | output scale | Also emitted when a resize carries a new DPI with the same pixel size |
+| `AppearanceChanged` | `WM_SETTINGCHANGE` | `windowDidChangeEffectiveAppearance` | not reported | not reported | High contrast and reduced motion |
+| `MoveResizeBegan`/`Ended` | `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` | live resize (resize only) | derived | derived | See below |
+
+`MoveResizeBegan`/`Ended` bracket an interactive drag. Win32 and macOS report the platform's own
+signal; X11 and Wayland have no start/end protocol, so the window derives the pair from the configure
+burst: two or more configures inside the backend's settle window open it, and 200 ms without a
+configure close it. A single configure (a programmatic resize, a maximize) does not open a bracket.
+
+`Window::bounds()` keeps returning a rectangle with the real client size on every platform. Wayland
+and headless windows answer `ScreenPosition::Unknown`: their origin is a synthetic `(0, 0)`, and
+`Event::screenPosition` carries the same answer inside a handler. Do not persist that origin as a
+window position.
+
 ### 2.2 Recent documents
 
 `Application::addRecentDocument` / `clearRecentDocuments` are the portable API.
@@ -338,12 +369,23 @@ Known verification gaps:
   visual comparison on more than one display scale is still manual.
 - Windows: TSF candidate-window/commit edge cases and some notification identity paths need a real
   desktop IME/session. Caption hover (`WM_NCMOUSEMOVE` forwarding) is exercised by a real pointer on
-  a client-decorated window, so it is a manual check rather than an automated one.
+  a client-decorated window, so it is a manual check rather than an automated one. The
+  `MoveResizeBegan`/`Ended` pair is covered by the headless suite only through the shared
+  `applyMoveResize` path; the `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` wiring needs a real drag.
 - Linux: no CI workflow, AT-SPI nested relation events, input-source change monitoring, native
   colour/font panels, virtual-file promises, and external Wayland window capture through the
   ScreenCast portal. `WindowCapture::capture(const Window&)` only names a CoralUI window, so it can
   snapshot same-process surfaces; selecting a foreign compositor surface would need either a portal
-  picker API or a new capture entry point that returns the selected stream.
+  picker API or a new capture entry point that returns the selected stream. The X11 `Moved` probe and
+  the derived `MoveResizeBegan`/`Ended` bracket are covered by `test_ui`
+  (`ANativeWindowReportsItsScreenPosition`, `ADerivedMoveResizeBracketOnX11`, which skips when the
+  window manager does not deliver a configure burst); the `ActiveChanged` focus pairing and the
+  Wayland `activated`/derived bracket remain session checks. A WSLg session (Debian on WSL2) built the
+  library, `test_ui` and `ui_native_smoke` and passed the suite under both X11 and Wayland.
+- Window events: the headless suite covers size/state/observation lifetime; `Moved` and the X11
+  derived bracket have the platform tests above. `OcclusionChanged`, `ScaleChanged`,
+  `AppearanceChanged`, the Win32/macOS native drag bracket and the Wayland configure bracket stay
+  platform-session checks and are listed per platform above.
 
 ## 4. Verification commands
 
@@ -362,6 +404,16 @@ Linux one-command flow (bootstraps `.gitmodules`, builds, tests and optionally p
 # Rootless development packages for a minimal Debian/Ubuntu image:
 ./scripts/linux-deps.sh --sysroot .deps/linux-sysroot
 CORAL_LINUX_SYSROOT=.deps/linux-sysroot ./scripts/build-linux.sh
+```
+
+Running the same suite against one Linux window backend (works in WSLg, which provides both):
+
+```sh
+# X11
+env -u WAYLAND_DISPLAY ctest --test-dir <build> -R '^test_ui$' --output-on-failure
+# Wayland
+env -u DISPLAY WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 \
+  ctest --test-dir <build> -R '^test_ui$' --output-on-failure
 ```
 
 macOS shell integration smoke:

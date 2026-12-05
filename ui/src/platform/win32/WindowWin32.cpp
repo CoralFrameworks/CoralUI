@@ -1527,6 +1527,16 @@ public:
       static_cast<float>(rectangle.right), static_cast<float>(rectangle.bottom));
   }
 
+  /** The key window of the thread, which is what `WM_ACTIVATE` reports. */
+  [[nodiscard]] bool isActive() const override {
+    return mHwnd != nullptr && GetActiveWindow() == mHwnd;
+  }
+
+  /** True between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE, the platform's interactive drag loop. */
+  [[nodiscard]] bool isInteractivelyResizing() const override {
+    return mInSizeMove;
+  }
+
   void raise() override {
     if (mHwnd == nullptr) return;
     SetWindowPos(mHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
@@ -2002,6 +2012,8 @@ private:
         return 0;
       case WM_ENTERSIZEMOVE:
         SetTimer(hwnd, kResizeTimerId, 16, nullptr);
+        platform->mInSizeMove = true;
+        host.platformMoveResizeBegan();
         return 0;
       case WM_TIMER:
         if (wParam == kResizeTimerId) {
@@ -2012,8 +2024,19 @@ private:
       case WM_EXITSIZEMOVE:
         KillTimer(hwnd, kResizeTimerId);
         platform->syncClientSize();
+        platform->mInSizeMove = false;
+        host.platformMoveResizeEnded();
         host.requestFrame();
         return 0;
+      case WM_MOVE:
+        // The rectangle the window moved to; the size is unchanged, so this is the only place the
+        // application learns about a window drag that does not resize.
+        host.platformMoved(platform->screenBounds());
+        break;
+      case WM_ACTIVATE:
+        // LOWORD carries WA_INACTIVE/WA_ACTIVE/WA_CLICKACTIVE; the last two mean the window is key.
+        host.platformActiveChanged(LOWORD(wParam) != WA_INACTIVE);
+        break;
       case WM_GESTURE: {
         GESTUREINFO info{};
         info.cbSize = sizeof(info);
@@ -2408,6 +2431,8 @@ private:
   int mMinWidth = 0;
   int mMinHeight = 0;
   bool mFullscreen = false;
+  /** True while the platform is inside its interactive size/move loop (`WM_ENTERSIZEMOVE`). */
+  bool mInSizeMove = false;
   bool mLayered = false;
   UniqueIcon mIcon;
   UniqueIcon mOverlayIcon;

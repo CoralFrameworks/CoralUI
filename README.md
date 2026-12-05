@@ -128,7 +128,9 @@ the wrapper checklist and the list of gaps are in
   grapheme-aware editing.
 - **Windowing** — native Win32, Linux X11/Wayland and macOS Cocoa windows, fractional/high-DPI
   scaling, multi-window `Application`/`WindowManager`, layout capture/restore, same-thread and
-  threaded render hosts, device recovery, snapshots and frame statistics.
+  threaded render hosts, device recovery, snapshots and frame statistics; a typed window event
+  stream (`Window::observeEvents`) for resize, move, state, activation, occlusion, safe area, scale,
+  appearance and the interactive move/resize bracket, with `observer::Observation` subscriptions.
 - **Platform integration** — multi-MIME clipboard (text/HTML/PNG/files, PRIMARY), drag and drop,
   native file dialogs, IME and system appearance.
 - **Styling and motion** — theme tokens, theme files with hot reload, light/dark, control states and
@@ -151,6 +153,7 @@ the wrapper checklist and the list of gaps are in
 | Native alerts | `TaskDialog` | In-window `Dialog` | In-window `Dialog` | `NSAlert` |
 | Native control hosting | `NativeViewLayer` child HWND | Not yet | Not yet | `NativeViewLayer` NSView |
 | Native chrome | Custom | Custom | Custom / server-side | Custom caption (full-size content under a transparent titlebar), toolbar, sidebar/outline, titlebar accessory, native menus |
+| Window events | resize, move, state, activation, scale, appearance, native drag bracket | resize, move, state, activation, occlusion (approx.), derived drag bracket | resize, state, activation, scale, derived drag bracket (no global position) | resize, move, state, activation, occlusion, safe area, scale, appearance, live-resize bracket |
 | Accessibility | UI Automation | AT-SPI | AT-SPI | `NSAccessibility` tree, actions, text, grid, hit test |
 
 

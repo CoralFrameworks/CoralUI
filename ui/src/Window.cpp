@@ -47,6 +47,7 @@
 #include <map>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <iterator>
 #include <mutex>
@@ -252,7 +253,17 @@ struct WindowImpl final : detail::WindowHost {
   std::function<void()> frameCallback;
   std::function<void(bool)> activeChanged;
   std::function<void(Window::State)> stateChanged;
+  /** The window's public event stream; every notification below emits here. */
+  observer::Event<Window::Event> events;
   Window::State reportedState = Window::State::Normal;
+  /** Last geometry/presence the window reported, so each change is announced exactly once. */
+  Rect reportedBounds{};
+  bool hasReportedBounds = false;
+  bool reportedActive = false;
+  bool hasReportedActive = false;
+  Insets reportedSafeArea{};
+  bool hasReportedSafeArea = false;
+  bool moveResizeActive = false;
 
   [[nodiscard]] Window::State currentState() const {
     if (fullscreen) return Window::State::Fullscreen;
@@ -261,11 +272,30 @@ struct WindowImpl final : detail::WindowHost {
     return Window::State::Normal;
   }
 
-  /** Reports a state change to the application once per transition. */
+  /** Fills the fields every event carries, so a handler never sees a stale size or scale. */
+  [[nodiscard]] Window::Event makeEvent(const Window::Event::Kind kind) const {
+    Window::Event event;
+    event.kind = kind;
+    event.width = width;
+    event.height = height;
+    event.uiScale = uiScale;
+    event.dpiScale = dpiScale;
+    // Wayland and headless have no global placement; an event must not let a handler treat their
+    // (0,0) origin as a real screen position.
+    event.screenPosition = (platform != nullptr && platform->supportsScreenPosition())
+                             ? Window::ScreenPosition::Known
+                             : Window::ScreenPosition::Unknown;
+    return event;
+  }
+
+  /** Reports a state change to the event stream and the legacy single-slot handler. */
   void notifyStateChanged() {
     const Window::State next = currentState();
     if (next == reportedState) return;
     reportedState = next;
+    Window::Event event = makeEvent(Window::Event::Kind::StateChanged);
+    event.state = next;
+    events.emit(event);
     if (stateChanged != nullptr) stateChanged(next);
   }
   std::map<uint64_t, std::function<void()>> frameCallbacks;
@@ -952,8 +982,89 @@ struct WindowImpl final : detail::WindowHost {
     return false;
   }
 
-  void platformActiveChanged(bool active) override {
-    if (activeChanged) activeChanged(active);
+  void platformActiveChanged(const bool active) override {
+    applyActive(active);
+  }
+
+  void platformMoveResizeBegan() override {
+    applyMoveResize(true);
+  }
+
+  void platformMoveResizeEnded() override {
+    applyMoveResize(false);
+  }
+
+  void platformMoved(const Rect& bounds) override {
+    applyScreenBounds(bounds);
+  }
+
+  /** Emits `ActiveChanged` once per transition and keeps the legacy handler working. */
+  void applyActive(const bool active) {
+    if (hasReportedActive && active == reportedActive) return;
+    reportedActive = active;
+    hasReportedActive = true;
+    Window::Event event = makeEvent(Window::Event::Kind::ActiveChanged);
+    event.active = active;
+    events.emit(event);
+    if (activeChanged != nullptr) activeChanged(active);
+  }
+
+  /** Emits the interactive move/resize bracket once per drag, where the backend reports one. */
+  void applyMoveResize(const bool began) {
+    if (moveResizeActive == began) return;
+    moveResizeActive = began;
+    events.emit(makeEvent(began ? Window::Event::Kind::MoveResizeBegan
+                                : Window::Event::Kind::MoveResizeEnded));
+  }
+
+  /** Emits `Moved` once per new screen rectangle. Wayland never calls this: it has no position. */
+  void applyScreenBounds(const Rect& bounds) {
+    // A platform without global placement answers a synthetic (0,0) rectangle; never report it.
+    if (platform == nullptr || !platform->supportsScreenPosition()) return;
+    if (bounds.getWidth() <= 0.0f || bounds.getHeight() <= 0.0f) return;
+    if (hasReportedBounds && bounds == reportedBounds) return;
+    reportedBounds = bounds;
+    hasReportedBounds = true;
+    Window::Event event = makeEvent(Window::Event::Kind::Moved);
+    event.bounds = bounds;
+    events.emit(event);
+  }
+
+  /**
+   * Refreshes `dpiScale`/`uiScale` from the backend and emits `ScaleChanged` when either moved.
+   *
+   * A platform reports a scale change through its resize notification (Win32 `WM_DPICHANGED`,
+   * Cocoa backing properties, a Wayland output scale), so this runs from `applyClientSize()` and a
+   * pure DPI change still produces one event even when the pixel size did not change.
+   */
+  void refreshScale() {
+    if (platform == nullptr) return;
+    const float nextDpi = options.headless ? dpiScale : platform->dpiScale();
+    if (nextDpi <= 0.0f) return;
+    const float nextUi = options.uiScale > 0.0f
+                           ? options.uiScale
+                           : (options.headless || !options.useDpiScale ? 1.0f : nextDpi);
+    if (std::fabs(nextDpi - dpiScale) < 0.0001f && std::fabs(nextUi - uiScale) < 0.0001f) return;
+    dpiScale = nextDpi;
+    uiScale = nextUi;
+    events.emit(makeEvent(Window::Event::Kind::ScaleChanged));
+  }
+
+  /** Applies a client size from every path -- platform report, `Window::resize`, headless -- once. */
+  void applyClientSize(const int newWidth, const int newHeight) {
+    if (newWidth <= 0 || newHeight <= 0) return;
+    const bool changed = newWidth != width || newHeight != height;
+    markFrameNeeded();
+    width = newWidth;
+    height = newHeight;
+    refreshScale();
+    damageAll();
+    if (threadedHost != nullptr) {
+      threadedHost->resize(renderWindowId, static_cast<uint32_t>(newWidth),
+        static_cast<uint32_t>(newHeight));
+    }
+    layoutRoot();
+    if (changed) events.emit(makeEvent(Window::Event::Kind::Resized));
   }
 
   void dispatchKey(const KeyEvent& event, const bool down) override {
@@ -1266,13 +1377,28 @@ struct WindowImpl final : detail::WindowHost {
     // The platform reports the event; the policy is Window::applySystemAppearance, so a backend
     // cannot diverge on what high contrast or reduced motion means.
     if (self == nullptr) return;
-    self->applySystemAppearance(platform != nullptr ? platform->systemAppearance() : SystemAppearance{});
+    const SystemAppearance next =
+      platform != nullptr ? platform->systemAppearance() : SystemAppearance{};
+    const bool changed = next.valid != systemAppearance.valid ||
+                         next.highContrast != systemAppearance.highContrast ||
+                         next.preferDark != systemAppearance.preferDark ||
+                         next.reduceMotion != systemAppearance.reduceMotion ||
+                         next.accentColor != systemAppearance.accentColor;
+    self->applySystemAppearance(next);
+    if (!changed) return;
+    Window::Event event = makeEvent(Window::Event::Kind::AppearanceChanged);
+    event.highContrast = highContrast;
+    event.reduceMotion = next.reduceMotion;
+    events.emit(event);
   }
 
   void platformOcclusionChanged(const bool visible) override {
     const bool nextOccluded = !visible;
     if (occluded == nextOccluded) return;
     occluded = nextOccluded;
+    Window::Event event = makeEvent(Window::Event::Kind::OcclusionChanged);
+    event.visible = visible;
+    events.emit(event);
     if (!occluded) {
       // The last presented frame may be arbitrarily old; a hidden window that comes back redraws.
       damageAll();
@@ -1282,25 +1408,40 @@ struct WindowImpl final : detail::WindowHost {
   }
 
   void platformSafeAreaChanged(const Insets& insets) override {
+    const bool changed = !hasReportedSafeArea || insets != reportedSafeArea;
+    reportedSafeArea = insets;
+    hasReportedSafeArea = true;
+    if (changed) {
+      Window::Event event = makeEvent(Window::Event::Kind::SafeAreaChanged);
+      event.safeArea = insets;
+      events.emit(event);
+    }
     if (safeAreaHandler) safeAreaHandler(insets);
     layoutRoot();
   }
 
   void platformResized(const int newWidth, const int newHeight) override {
-    if (newWidth <= 0 || newHeight <= 0) return;
-    markFrameNeeded();
-    width = newWidth;
-    height = newHeight;
-    if (options.uiScale <= 0.0f && options.useDpiScale && platform != nullptr) {
-      dpiScale = platform->dpiScale();
-      uiScale = options.headless ? 1.0f : dpiScale;
+    applyClientSize(newWidth, newHeight);
+  }
+
+  /**
+   * Remembers the geometry the window starts with.
+   *
+   * Seeding the caches after creation keeps the first platform notification -- a `WM_MOVE` during
+   * `CreateWindowExW`, the map-time configure on X11, AppKit's initial placement -- from being
+   * reported as a user move, while every later change still emits exactly once.
+   */
+  void seedReportedState() {
+    if (platform == nullptr) return;
+    const Rect bounds = platform->screenBounds();
+    if (bounds.getWidth() > 0.0f && bounds.getHeight() > 0.0f) {
+      reportedBounds = bounds;
+      hasReportedBounds = true;
     }
-    damageAll();
-    if (threadedHost != nullptr) {
-      threadedHost->resize(renderWindowId, static_cast<uint32_t>(newWidth),
-        static_cast<uint32_t>(newHeight));
-    }
-    layoutRoot();
+    reportedActive = platform->isActive();
+    hasReportedActive = true;
+    reportedSafeArea = platform->safeAreaInsets();
+    hasReportedSafeArea = true;
   }
 
   std::function<void(Insets)> safeAreaHandler;
@@ -2412,6 +2553,10 @@ std::unique_ptr<Window> Window::create(const Options& options) {
   impl->uiScale = options.uiScale > 0.0f
                     ? options.uiScale
                     : (options.headless || !options.useDpiScale ? 1.0f : impl->dpiScale);
+  // Seed the event caches with the geometry and presence the window is created with, so the first
+  // platform notification after creation is a real change rather than a re-report of the initial
+  // placement (Win32's WM_MOVE during CreateWindowExW, X11's map-time configure, AppKit's frame).
+  impl->seedReportedState();
   if (options.renderHost == RenderHostKind::RenderThread) {
     if (options.sharedRenderHost != nullptr) {
       impl->threadedHost = options.sharedRenderHost;
@@ -2612,7 +2757,13 @@ DragEffect Window::beginPlatformDrag(const DragPayload& payload, const DragEffec
 
 void Window::setPosition(const int x, const int y) {
   if (mImpl == nullptr) return;
-  if (mImpl->platform != nullptr) mImpl->platform->setPosition(x, y);
+  if (mImpl->platform != nullptr) {
+    mImpl->platform->setPosition(x, y);
+    // Win32 and AppKit apply the move before the call returns, so the application gets `Moved`
+    // immediately even when this runs before the first pump. X11's configure arrives later and the
+    // window deduplicates it; Wayland has no position and `applyScreenBounds` ignores the query.
+    mImpl->applyScreenBounds(mImpl->platform->screenBounds());
+  }
 }
 
 void Window::setIcon(const std::string_view path) {
@@ -3080,6 +3231,19 @@ void Window::setStateChangedHandler(std::function<void(State)> handler) {
   mImpl->reportedState = mImpl->currentState();
 }
 
+observer::Observation Window::observeEvents(EventHandler handler,
+    const std::shared_ptr<observer::Executor> executor) const {
+  if (mImpl == nullptr || !handler) return {};
+  return mImpl->events.observe(std::move(handler), executor);
+}
+
+const observer::Event<Window::Event>& Window::events() const noexcept {
+  // A window built around a null implementation (only possible through a failed factory path that
+  // should not hand out an object) still answers a valid, always-empty stream.
+  static const observer::Event<Event> empty;
+  return mImpl != nullptr ? mImpl->events : empty;
+}
+
 void Window::setOpacity(const float opacity) {
   if (mImpl == nullptr) return;
   const float clamped = std::clamp(opacity, 0.0f, 1.0f);
@@ -3145,6 +3309,11 @@ Rect Window::bounds() const {
   return mImpl->platform->screenBounds();
 }
 
+Window::ScreenPosition Window::screenPosition() const noexcept {
+  const bool known = mImpl != nullptr && mImpl->platform != nullptr &&
+                     mImpl->platform->supportsScreenPosition();
+  return known ? ScreenPosition::Known : ScreenPosition::Unknown;
+}
 bool Window::presentAsSheet(std::shared_ptr<Window> sheet,
   std::function<void(int)> completion) {
   return mImpl != nullptr && mImpl->presentAsSheet(std::move(sheet), std::move(completion));
@@ -3407,15 +3576,9 @@ bool Window::resize(const int width, const int height) {
     mImpl->diagnostics = mImpl->platform->diagnostics();
     return false;
   }
-  mImpl->width = mImpl->platform->width();
-  mImpl->height = mImpl->platform->height();
-  if (mImpl->threadedHost != nullptr) {
-    mImpl->threadedHost->resize(mImpl->renderWindowId, static_cast<uint32_t>(mImpl->width),
-      static_cast<uint32_t>(mImpl->height));
-  }
-  mImpl->layoutRoot();
-  mImpl->damageAll();
-  mImpl->markFrameNeeded();
+  // The window manager may clamp the request, and a headless platform never reports through
+  // `platformResized`; one apply path keeps the size, the layout and the notification in sync.
+  mImpl->applyClientSize(mImpl->platform->width(), mImpl->platform->height());
   return true;
 }
 
