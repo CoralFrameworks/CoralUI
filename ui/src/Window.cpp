@@ -1016,14 +1016,23 @@ struct WindowImpl final : detail::WindowHost {
     applyScreenBounds(bounds);
   }
 
-  /** Emits `ActiveChanged` once per transition and keeps the legacy handler working. */
+  /**
+   * Reports an activation transition.
+   *
+   * The event stream is transition-only, but the legacy single-slot handler keeps its original
+   * contract: it is called for every native report, including one that repeats the current state.
+   * `ui_native_ax_smoke` relies on that when it synthesizes a resign/becomes-key pair on a window
+   * that was never key.
+   */
   void applyActive(const bool active) {
-    if (hasReportedActive && active == reportedActive) return;
+    const bool changed = !hasReportedActive || active != reportedActive;
     reportedActive = active;
     hasReportedActive = true;
-    Window::Event event = makeEvent(Window::Event::Kind::ActiveChanged);
-    event.active = active;
-    events.emit(event);
+    if (changed) {
+      Window::Event event = makeEvent(Window::Event::Kind::ActiveChanged);
+      event.active = active;
+      events.emit(event);
+    }
     if (activeChanged != nullptr) activeChanged(active);
   }
 

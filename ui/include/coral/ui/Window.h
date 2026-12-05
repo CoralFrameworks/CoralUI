@@ -984,7 +984,8 @@ public:
    * Called when the native window becomes or resigns the key window.
    *
    * This is the single-slot convenience form of `Event::Kind::ActiveChanged`; new code should use
-   * `observeEvents()` so several components can listen.
+   * `observeEvents()` so several components can listen. Unlike the event stream, which reports
+   * transitions, this handler is called for every native report (a repeated state included).
    */
   void setActiveChangedHandler(std::function<void(bool)> handler);
   [[nodiscard]] bool isMinimized() const noexcept;
