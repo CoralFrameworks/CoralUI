@@ -17,6 +17,9 @@
 #ifndef CORAL_UI_WINDOW_H
 #define CORAL_UI_WINDOW_H
 
+#include <coral/core/observer/Event.h>
+#include <coral/core/observer/Observation.h>
+
 #include <coral/ui/Types.h>
 
 #include <coral/ui/Event.h>
@@ -817,6 +820,22 @@ public:
 
   /** What the window is currently doing, as the platform reports it. */
   enum class State : uint8_t { Normal, Maximized, Minimized, Fullscreen };
+
+  /**
+   * Whether the platform can report where the window is on screen.
+   *
+   * This is a separate state rather than a sentinel coordinate: `-1` is a legitimate position on a
+   * virtual desktop (a monitor left of the primary one), and `INT_MIN` cannot share a `Rect` with a
+   * real size because `Rect` stores floats -- `INT_MIN + 320` quantizes to a multiple of 256. A
+   * separate state keeps `bounds()`'s size exact on every platform while saying plainly that the
+   * origin means nothing.
+   */
+  enum class ScreenPosition : uint8_t {
+    /** `bounds()` is a real screen rectangle. */
+    Known,
+    /** No global placement (Wayland, headless): `bounds()` carries only the client size, at the origin. */
+    Unknown,
+  };
   /**
    * The current state. Fullscreen dominates, then minimized, then maximized, so a window that is both
    * maximized and fullscreen reports `Fullscreen`.
@@ -829,6 +848,131 @@ public:
    */
   void setStateChangedHandler(std::function<void(State)> handler);
 
+  /**
+   * A window-level event, delivered through `observeEvents()`.
+   *
+   * One tagged payload rather than a type per event keeps a single subscription able to follow every
+   * platform notification, and matches how the input event types (`PointerEvent`, `KeyEvent`) carry
+   * their data. Read only the fields named for `kind`; every other field keeps its default.
+   *
+   * Coverage is portable but not identical, because the platforms differ:
+   *
+   * | Kind | Windows | macOS | X11 | Wayland |
+   * |---|---|---|---|---|
+   * | `Resized` | native | native | native | native |
+   * | `Moved` | native | native | native | not reported (no global position) |
+   * | `StateChanged` | native | native | native | native |
+   * | `ActiveChanged` | native | native | native | native |
+   * | `OcclusionChanged` | not reported | native | approximate | not reported |
+   * | `SafeAreaChanged` | not reported | native | not reported | not reported |
+   * | `ScaleChanged` | native | native | not reported | native |
+   * | `AppearanceChanged` | native | native | not reported | not reported |
+   * | `MoveResizeBegan`/`Ended` | native | native (resize only) | derived | derived |
+   * | `PointerEntered`/`Left` | native | native (content) | native | native |
+   *
+   * "Derived" means the platform has no start/end notification (X11 and Wayland send only a
+   * configure stream), so the window brackets the drag from the configure traffic itself: the pair
+   * is reported when a resize burst starts and when it has been quiet for the backend's settle time.
+   * A headless window reports `Resized`, the state changes an API call performs, and nothing else.
+   *
+   * `PointerEntered`/`PointerLeft` describe the pointer entering or leaving the window surface. On
+   * Windows that includes the native caption and border, which a client-decorated window draws
+   * itself; X11 and Wayland report the client surface, so the window-manager frame is outside. On
+   * macOS the tracking area covers the content view: a native titlebar is outside, while a
+   * client/full-size caption spans the whole window.
+   */
+  struct Event {
+    enum class Kind : uint8_t {
+      /** Client size changed; also reported for a programmatic resize and on a headless window. */
+      Resized,
+      /** Screen position changed. Wayland has no global position and never reports it. */
+      Moved,
+      /** `Window::state()` changed; see `state`. */
+      StateChanged,
+      /** The window became or resigned the key window; see `active`. */
+      ActiveChanged,
+      /** The OS hid or revealed the window; see `visible`. */
+      OcclusionChanged,
+      /** The macOS titlebar/toolbar safe area changed; see `safeArea`. */
+      SafeAreaChanged,
+      /** The display scale of the window changed; see `dpiScale`/`uiScale`/`width`/`height`. */
+      ScaleChanged,
+      /** The system appearance changed; see `highContrast`/`reduceMotion`. */
+      AppearanceChanged,
+      /** An interactive window move/resize drag began. */
+      MoveResizeBegan,
+      /** The interactive drag ended; the reported size and position are final. */
+      MoveResizeEnded,
+      /**
+       * The pointer entered the window's content or its client-drawn chrome.
+       *
+       * A player uses the pair to reveal and auto-hide its controls; both fire on state changes, so
+       * a window that already has the pointer reports nothing until it leaves and enters again.
+       */
+      PointerEntered,
+      /** The pointer left the window. */
+      PointerLeft,
+    };
+
+    Kind kind = Kind::Resized;
+    /** Client size in device pixels (`Resized`, `ScaleChanged`, and the size at the time of any event). */
+    int width = 0;
+    int height = 0;
+    /** Logical units per device pixel (`Resized`, `ScaleChanged`). */
+    float uiScale = 1.0f;
+    /** Device pixels per logical unit (`Resized`, `ScaleChanged`). */
+    float dpiScale = 1.0f;
+    /** Screen bounds in device pixels (`Moved`); the same rectangle `Window::bounds()` returns. */
+    Rect bounds;
+    /** `StateChanged`: the state the platform reports. */
+    State state = State::Normal;
+    /** `ActiveChanged`: true when the window became the key window. */
+    bool active = false;
+    /** `OcclusionChanged`: true when the window is visible again. */
+    bool visible = true;
+    /** `SafeAreaChanged`: the new insets. */
+    Insets safeArea;
+    /** `AppearanceChanged`: true while the high-contrast palette is in use. */
+    bool highContrast = false;
+    /** `AppearanceChanged`: true when the system asks for reduced motion. */
+    bool reduceMotion = false;
+    /**
+     * Whether `bounds`' origin is a real screen position.
+     *
+     * `Unknown` on Wayland and on a headless window, which have no global placement; `bounds` then
+     * carries the client size at the origin and only `width`/`height` are meaningful.
+     */
+    ScreenPosition screenPosition = ScreenPosition::Known;
+  };
+  /** Receives each window event; see `observeEvents()`. */
+  using EventHandler = std::function<void(const Event&)>;
+
+  /**
+   * Subscribes to every window event.
+   *
+   * The handler runs on the UI thread that emitted the event; the returned observation unsubscribes
+   * when it is destroyed. Several components may observe the same window, which the single-slot
+   * `set*Handler` calls below cannot do. Pass an `observer::Executor` (for example `ui::UiExecutor`)
+   * to marshal a handler to another thread.
+   *
+   * Events are transitions: a window that is already maximized, active or hidden reports the change
+   * only when it moves again. Read `state()`, `isActive()`, `bounds()` or `safeAreaInsets()` for the
+   * current value, for example once after subscribing.
+   *
+   * A headless window emits `Resized` for `resize()` and `StateChanged` for `maximize()`/`restore()`/
+   * `minimize()`/`setFullscreen()`; it has no native window, so no other kind is reported.
+   */
+  [[nodiscard]] observer::Observation observeEvents(EventHandler handler,
+      std::shared_ptr<observer::Executor> executor = nullptr) const;
+
+  /**
+   * The window's event stream, for a model that binds observers directly.
+   *
+   * `observeEvents()` is the normal entry point; this accessor exists so an `observer::Event` can be
+   * handed to code that already takes one (a `mvvm` binding, a test helper).
+   */
+  [[nodiscard]] const observer::Event<Event>& events() const noexcept;
+
   /** Native maximize/restore/minimize. Fullscreen owns the state while it is active. */
   void maximize();
   void restore();
@@ -836,7 +980,13 @@ public:
   [[nodiscard]] bool isMaximized() const noexcept;
   /** True when the OS currently considers this the active/key window. */
   [[nodiscard]] bool isActive() const noexcept;
-  /** Called when the native window becomes/resigns key; macOS currently reports this. */
+  /**
+   * Called when the native window becomes or resigns the key window.
+   *
+   * This is the single-slot convenience form of `Event::Kind::ActiveChanged`; new code should use
+   * `observeEvents()` so several components can listen. Unlike the event stream, which reports
+   * transitions, this handler is called for every native report (a repeated state included).
+   */
   void setActiveChangedHandler(std::function<void(bool)> handler);
   [[nodiscard]] bool isMinimized() const noexcept;
 
@@ -874,10 +1024,20 @@ public:
   /**
    * The window rectangle in screen coordinates (device pixels).
    *
-   * Wayland has no global window position; it returns `{0, 0, width, height}`. A headless window
-   * returns its client size at the origin.
+   * Wayland has no global window position and a headless window has no screen, so both return
+   * `{0, 0, width, height}`: the client size is real, the origin is not. Check `screenPosition()`
+   * (or `Event::screenPosition` inside a handler) before restoring or persisting the origin.
    */
   [[nodiscard]] Rect bounds() const;
+
+  /**
+   * Whether `bounds()`' origin is a real screen position.
+   *
+   * `Known` on Win32, X11 and macOS. `Unknown` on Wayland and on a headless window, whose `bounds()`
+   * then only carries the client size at the origin. `Moved` events are only emitted when it is
+   * `Known`, because a platform without global placement never reports a move.
+   */
+  [[nodiscard]] ScreenPosition screenPosition() const noexcept;
 
   /**
    * Installs a close interceptor, called on the UI thread for a title-bar close / Alt+F4 / `requestClose`.

@@ -284,6 +284,8 @@ uint32_t argbFromColor(NSColor* color) {
 @interface CoralUIView : NSView <NSTextInputClient>
 @property(nonatomic, assign) void* platform;
 @property(nonatomic, strong) NSTrackingArea* coralTrackingArea;
+/** Presence tracking runs even when the window is not key, so a player reveals its controls on hover. */
+@property(nonatomic, strong) NSTrackingArea* coralPresenceArea;
 /** The marked (composing) text's range in UTF-16 units of the surrounding text. */
 @property(nonatomic) NSRange coralMarkedRange;
 /** Stable NSAccessibilityElement identities keyed by the layer's child-index path. */
@@ -2943,6 +2945,7 @@ class CocoaPlatform final : public WindowPlatform {
     mHasInteractiveRender = false;
     mNextInteractiveRender = {};
     mLastInteractiveCost = {};
+    if (mHost != nullptr) mHost->platformMoveResizeBegan();
   }
 
   void windowDidEndLiveResize() {
@@ -2950,9 +2953,24 @@ class CocoaPlatform final : public WindowPlatform {
     mNextInteractiveRender = {};
     mLastInteractiveCost = {};
     if (mHost != nullptr) {
+      mHost->platformMoveResizeEnded();
       // One final full-resolution frame so the content lands exactly where the window stopped.
       mHost->renderFrameNow();
     }
+  }
+
+  /** The window was moved; AppKit has no "move ended" notification, only this per-step one. */
+  void windowDidMove() {
+    if (mHost != nullptr) mHost->platformMoved(screenBounds());
+  }
+
+  /** The tracking area's enter/exit, not the pointer-event path: hover state is a different concern. */
+  void windowPointerEntered() {
+    if (mHost != nullptr) mHost->platformPointerEntered();
+  }
+
+  void windowPointerLeft() {
+    if (mHost != nullptr) mHost->platformPointerLeft();
   }
 
   void windowOcclusionChanged(const bool visible) {
@@ -4877,6 +4895,9 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   if (self.coralTrackingArea != nil) {
     [self removeTrackingArea:self.coralTrackingArea];
   }
+  if (self.coralPresenceArea != nil) {
+    [self removeTrackingArea:self.coralPresenceArea];
+  }
   self.coralTrackingArea = [[NSTrackingArea alloc]
     initWithRect:self.bounds
          options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
@@ -4884,6 +4905,14 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
            owner:self
         userInfo:nil];
   [self addTrackingArea:self.coralTrackingArea];
+  // The hover area above only runs for the key window. Window presence is a different question:
+  // moving over an inactive player window still has to reveal its controls.
+  self.coralPresenceArea = [[NSTrackingArea alloc]
+    initWithRect:self.bounds
+         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+           owner:self
+        userInfo:nil];
+  [self addTrackingArea:self.coralPresenceArea];
 }
 
 - (void)viewDidChangeBackingProperties {
@@ -4965,15 +4994,23 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
 
 - (void)mouseEntered:(NSEvent*)event {
   auto* platform = static_cast<CocoaPlatform*>(self.platform);
-  if (platform != nullptr) platform->dispatchPointerEvent(event, coral::ui::PointerButton::None, 0, true);
+  if (platform == nullptr) return;
+  if (event.trackingArea == self.coralPresenceArea) {
+    platform->windowPointerEntered();
+    return;
+  }
+  platform->dispatchPointerEvent(event, coral::ui::PointerButton::None, 0, true);
 }
 
 - (void)mouseExited:(NSEvent*)event {
   auto* platform = static_cast<CocoaPlatform*>(self.platform);
-  if (platform != nullptr) {
-    platform->fullscreenMouseExited();
-    platform->dispatchPointerEvent(event, coral::ui::PointerButton::None, 0, false);
+  if (platform == nullptr) return;
+  if (event.trackingArea == self.coralPresenceArea) {
+    platform->windowPointerLeft();
+    return;
   }
+  platform->fullscreenMouseExited();
+  platform->dispatchPointerEvent(event, coral::ui::PointerButton::None, 0, false);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
@@ -5429,6 +5466,12 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   (void)notification;
   auto* platform = static_cast<CocoaPlatform*>(self.platform);
   if (platform != nullptr) platform->windowDidChangeGeometry();
+}
+
+- (void)windowDidMove:(NSNotification*)notification {
+  (void)notification;
+  auto* platform = static_cast<CocoaPlatform*>(self.platform);
+  if (platform != nullptr) platform->windowDidMove();
 }
 
 - (void)windowWillStartLiveResize:(NSNotification*)notification {

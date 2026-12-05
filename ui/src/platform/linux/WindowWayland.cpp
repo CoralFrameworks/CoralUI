@@ -673,6 +673,22 @@ class WaylandPlatform final : public WindowPlatform {
 
   void setWindowHost(WindowHost& host) override { mHost = &host; }
 
+  /** The compositor reports the activated state in the toplevel configure. */
+  [[nodiscard]] bool isActive() const override {
+    return mActivated;
+  }
+
+  /**
+   * True while a configure burst is arriving.
+   *
+   * xdg-shell has no "drag started"/"drag ended" event; the window derives the pair from the size
+   * configures the compositor sends during a user resize.
+   */
+  [[nodiscard]] bool isInteractivelyResizing() const override {
+    if (mLastConfigure == std::chrono::steady_clock::time_point{}) return false;
+    return std::chrono::steady_clock::now() - mLastConfigure < kGeometrySettleTime;
+  }
+
   bool pump(WindowHost& host) override {
 #if defined(CORAL_UI_HAS_ATSPI)
     if (mAccessibility) mAccessibility->pump();
@@ -689,7 +705,36 @@ class WaylandPlatform final : public WindowPlatform {
     } else {
       wl_display_cancel_read(mDisplay);
     }
-    return wl_display_dispatch_pending(mDisplay) >= 0;
+    if (wl_display_dispatch_pending(mDisplay) < 0) return false;
+    updateMoveResizeInteraction();
+    return true;
+  }
+
+  /**
+   * Derives `MoveResizeBegan`/`Ended` from the configure burst.
+   *
+   * One configure is a compositor decision (maximize, tiling); two or more inside the settle window
+   * are a live drag. The end is reported after the quiet period, on the first loop pass that sees it.
+   */
+  void updateMoveResizeInteraction() {
+    if (mHost == nullptr) return;
+    const bool resizing = isInteractivelyResizing();
+    if (mMoveResizeActive) {
+      if (!resizing) {
+        mMoveResizeActive = false;
+        mConfigureBurst = 0;
+        mHost->platformMoveResizeEnded();
+      }
+      return;
+    }
+    if (!resizing) {
+      mConfigureBurst = 0;
+      return;
+    }
+    if (mConfigureBurst >= 2) {
+      mMoveResizeActive = true;
+      mHost->platformMoveResizeBegan();
+    }
   }
 
   void waitForEvents(const int timeoutMs) override {
@@ -976,6 +1021,11 @@ class WaylandPlatform final : public WindowPlatform {
 
   [[nodiscard]] Rect screenBounds() const override {
     return Rect::MakeLTRB(0.0f, 0.0f, static_cast<float>(mWidth), static_cast<float>(mHeight));
+  }
+
+  /** xdg-shell gives a client no global placement; the compositor owns it. */
+  [[nodiscard]] bool supportsScreenPosition() const override {
+    return false;
   }
 
   /** The wl_surface a render thread uses to create its window surface. */
@@ -1354,6 +1404,14 @@ class WaylandPlatform final : public WindowPlatform {
   bool mMinimized = false;
   bool mFullscreen = false;
   bool mActivated = false;
+  /** The last size configure, used to derive the interactive move/resize bracket. */
+  std::chrono::steady_clock::time_point mLastConfigure{};
+  /** How long after the last configure the window is still treated as being dragged. */
+  static constexpr std::chrono::milliseconds kGeometrySettleTime{ 200 };
+  /** Size configures since the current burst started; two or more mean a live drag. */
+  int mConfigureBurst = 0;
+  /** True while the derived begin/end pair is open. */
+  bool mMoveResizeActive = false;
   enum class ImeProtocol { None, V1, V3 };
   ImeProtocol mImeProtocol = ImeProtocol::None;
   bool mTextInputActive = false;
@@ -1941,6 +1999,7 @@ const wl_pointer_listener WaylandPlatform::kPointerListener = {
       PointerEvent event;
       event.position = platform->mPointerPosition;
       platform->mHost->dispatchPointer(event, 0);
+      platform->mHost->platformPointerEntered();
     }
   },
   [](void* data, wl_pointer*, uint32_t, wl_surface*) {
@@ -1951,6 +2010,7 @@ const wl_pointer_listener WaylandPlatform::kPointerListener = {
       event.position = platform->mPointerPosition;
       event.inside = false;
       platform->mHost->dispatchPointer(event, 0);
+      platform->mHost->platformPointerLeft();
     }
     platform->mPointerPosition = {};
   },
@@ -2065,12 +2125,24 @@ void WaylandPlatform::toplevelConfigure(void* data, xdg_toplevel*, int32_t width
   platform->mMaximized = maximized;
   platform->mMinimized = minimized;
   platform->mFullscreen = fullscreen;
+  const bool wasActivated = platform->mActivated;
   platform->mActivated = activated;
   if (platform->mHost != nullptr) {
     platform->mHost->platformStateChanged(maximized, minimized, fullscreen);
+    if (activated != wasActivated) platform->mHost->platformActiveChanged(activated);
   }
   // A maximized configure legitimately carries 0x0 ("client decides"); keep the current size then.
   if (width <= 0 || height <= 0) return;
+  // Count a size-change burst so the derived begin/end pair can tell a drag from one configure.
+  if (width != platform->mLogicalWidth || height != platform->mLogicalHeight) {
+    const auto now = std::chrono::steady_clock::now();
+    if (platform->mLastConfigure == std::chrono::steady_clock::time_point{} ||
+        now - platform->mLastConfigure > platform->kGeometrySettleTime) {
+      platform->mConfigureBurst = 0;
+    }
+    platform->mLastConfigure = now;
+    ++platform->mConfigureBurst;
+  }
   platform->mLogicalWidth = width;
   platform->mLogicalHeight = height;
   platform->updateViewport();
