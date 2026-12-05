@@ -40,9 +40,9 @@
 #include <string>
 #include <vector>
 
-namespace utils {
+namespace graphics::gpu {
 class JobSystem;
-} // namespace utils
+} // namespace graphics::gpu
 
 namespace coral::ui {
 
@@ -434,7 +434,7 @@ public:
      * outlive the window) or to control its thread count. The pool is also handed to a render-thread
      * host, so every path the window can take uses it.
      */
-    utils::JobSystem* jobSystem = nullptr;
+    graphics::gpu::JobSystem* jobSystem = nullptr;
 
     /**
      * Advanced: an application/session host shared by several windows. `Application` installs one

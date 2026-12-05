@@ -35,9 +35,9 @@ namespace backend {
 class Device;
 }
 
-namespace utils {
+namespace graphics::gpu {
 class JobSystem;
-} // namespace utils
+} // namespace graphics::gpu
 
 namespace coral::ui::host {
 
@@ -85,7 +85,7 @@ class ThreadedRenderHost final : public RenderHost {
      * Borrowed: the owner must outlive the host. See `Window::Options::jobSystem` for why a pool is
      * worth having at all.
      */
-    utils::JobSystem* jobSystem = nullptr;
+    graphics::gpu::JobSystem* jobSystem = nullptr;
   };
 
   using PresentationCallback = std::function<void(const FrameCompletion&)>;

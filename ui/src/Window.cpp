@@ -16,7 +16,7 @@
 
 #include <coral/ui/Window.h>
 
-#include <coral/utils/JobSystem.h>
+#include <coral/gpu/JobSystem.h>
 #include <coral/ui/CandidateListView.h>
 #include <coral/ui/Popup.h>
 #include <coral/backend/Device.h>
@@ -138,7 +138,7 @@ struct WindowImpl final : detail::WindowHost {
    * platform and the render host both hand the pointer to a surface whose renderer keeps using it, and
    * a pool destroyed before them is a use-after-free on the render thread rather than a slow frame.
    */
-  std::unique_ptr<utils::JobSystem> ownedJobSystem;
+  std::unique_ptr<graphics::gpu::JobSystem> ownedJobSystem;
   /** Debug guard: the layer tree, layout, input and recording all belong to this thread. */
   host::ThreadAffinity uiAffinity{ "window-ui" };
   std::string windowTitle;
@@ -2527,7 +2527,7 @@ std::unique_ptr<Window> Window::create(const Options& options) {
   // application of that: a first paint rasterises every coverage field the page owns. A caller that did
   // not bring a pool gets one, because the alternative default is a 50 ms frame spent on one thread.
   if (impl->options.jobSystem == nullptr) {
-    impl->ownedJobSystem = std::make_unique<utils::JobSystem>(0, "coral-ui");
+    impl->ownedJobSystem = std::make_unique<graphics::gpu::JobSystem>(0, "coral-ui");
     impl->options.jobSystem = impl->ownedJobSystem.get();
   }
   std::string platformDiagnostics;
