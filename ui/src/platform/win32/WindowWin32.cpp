@@ -1537,6 +1537,31 @@ public:
     return mInSizeMove;
   }
 
+  /**
+   * True when the cursor is anywhere inside the window rectangle, client or non-client.
+   *
+   * The non-client band matters for a client-decorated window: its caption is the application's own
+   * chrome even though Win32 answers `HTCAPTION` there, so moving onto it must not count as leaving.
+   */
+  [[nodiscard]] bool cursorInsideWindow() const {
+    if (mHwnd == nullptr) return false;
+    POINT point{};
+    RECT rectangle{};
+    return GetCursorPos(&point) != FALSE && GetWindowRect(mHwnd, &rectangle) != FALSE &&
+           PtInRect(&rectangle, point) != FALSE;
+  }
+
+  /** Reports window-level pointer presence once per transition; the window deduplicates as well. */
+  void setPointerInside(const bool inside, WindowHost& host) {
+    if (mPointerInside == inside) return;
+    mPointerInside = inside;
+    if (inside) {
+      host.platformPointerEntered();
+    } else {
+      host.platformPointerLeft();
+    }
+  }
+
   void raise() override {
     if (mHwnd == nullptr) return;
     SetWindowPos(mHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
@@ -2141,6 +2166,11 @@ private:
           TRACKMOUSEEVENT tracking{ sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0 };
           if (TrackMouseEvent(&tracking) != FALSE) platform->mTrackingLeave = true;
         }
+        // A button-held drag captures the pointer and keeps delivering moves outside the client
+        // rectangle; presence must not flicker mid-gesture.
+        if (GetCapture() != hwnd) {
+          platform->setPointerInside(platform->cursorInsideWindow(), host);
+        }
         PointerEvent event;
         event.position = { static_cast<float>(GET_X_LPARAM(lParam)),
                            static_cast<float>(GET_Y_LPARAM(lParam)) };
@@ -2150,6 +2180,7 @@ private:
       }
       case WM_MOUSELEAVE: {
         platform->mTrackingLeave = false;
+        platform->setPointerInside(platform->cursorInsideWindow(), host);
         PointerEvent event;
         event.position = platform->mLastPointer;
         event.inside = false;
@@ -2165,6 +2196,16 @@ private:
         // pointer is there and could not draw a hover state. Forward the position to the layer tree
         // exactly like a normal move; a caption that draws its own controls is HTCLIENT there and
         // receives the ordinary WM_MOUSEMOVE path instead, so the native press is never stolen.
+        //
+        // Presence is tracked before the decoration check: a system-decorated window also has to
+        // know that the pointer is on its native caption rather than outside the window.
+        platform->setPointerInside(true, host);
+        if (!platform->mNcTrackingLeave) {
+          // TME_NONCLIENT asks for WM_NCMOUSELEAVE instead of WM_MOUSELEAVE, which is the message
+          // that tells the window the pointer left the caption/button area.
+          TRACKMOUSEEVENT tracking{ sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT, hwnd, 0 };
+          if (TrackMouseEvent(&tracking) != FALSE) platform->mNcTrackingLeave = true;
+        }
         if (!platform->mClientDecorations) break;
         if (wParam == HTCAPTION || wParam == HTMINBUTTON || wParam == HTMAXBUTTON ||
             wParam == HTCLOSE) {
@@ -2175,16 +2216,11 @@ private:
           platform->mLastNcPointer = event.position;
           host.dispatchPointer(event, 0);
         }
-        if (!platform->mNcTrackingLeave) {
-          // TME_NONCLIENT asks for WM_NCMOUSELEAVE instead of WM_MOUSELEAVE, which is the message
-          // that tells the window the pointer left the caption/button area.
-          TRACKMOUSEEVENT tracking{ sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT, hwnd, 0 };
-          if (TrackMouseEvent(&tracking) != FALSE) platform->mNcTrackingLeave = true;
-        }
         return 0;
       }
       case WM_NCMOUSELEAVE: {
         platform->mNcTrackingLeave = false;
+        platform->setPointerInside(platform->cursorInsideWindow(), host);
         if (!platform->mClientDecorations) break;
         // The pointer may have crossed into the client area, where the ordinary WM_MOUSEMOVE path
         // owns hover. Only clear it when the cursor is really outside the client rectangle.
@@ -2422,6 +2458,7 @@ private:
   int mWidth = 0;
   int mHeight = 0;
   bool mTrackingLeave = false;
+  bool mPointerInside = false;
   Point mLastPointer{};
   /** True while the non-client area asked for WM_NCMOUSELEAVE. */
   bool mNcTrackingLeave = false;

@@ -206,6 +206,7 @@ Handlers run on the UI thread that emitted the event unless an `observer::Execut
 | `ScaleChanged` | `WM_DPICHANGED` | backing properties | not reported | output scale | Also emitted when a resize carries a new DPI with the same pixel size |
 | `AppearanceChanged` | `WM_SETTINGCHANGE` | `windowDidChangeEffectiveAppearance` | not reported | not reported | High contrast and reduced motion |
 | `MoveResizeBegan`/`Ended` | `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` | live resize (resize only) | derived | derived | See below |
+| `PointerEntered`/`PointerLeft` | `WM_MOUSEMOVE`/`WM_MOUSELEAVE` plus caption presence | tracking-area enter/exit | `EnterNotify`/`LeaveNotify` | `wl_pointer` enter/leave | The client-drawn caption counts as inside |
 
 `MoveResizeBegan`/`Ended` bracket an interactive drag. Win32 and macOS report the platform's own
 signal; X11 and Wayland have no start/end protocol, so the window derives the pair from the configure
@@ -384,8 +385,8 @@ Known verification gaps:
   library, `test_ui` and `ui_native_smoke` and passed the suite under both X11 and Wayland.
 - Window events: the headless suite covers size/state/observation lifetime; `Moved` and the X11
   derived bracket have the platform tests above. `OcclusionChanged`, `ScaleChanged`,
-  `AppearanceChanged`, the Win32/macOS native drag bracket and the Wayland configure bracket stay
-  platform-session checks and are listed per platform above.
+  `AppearanceChanged`, `PointerEntered`/`PointerLeft`, the Win32/macOS native drag bracket and the
+  Wayland configure bracket stay platform-session checks and are listed per platform above.
 
 ## 4. Verification commands
 

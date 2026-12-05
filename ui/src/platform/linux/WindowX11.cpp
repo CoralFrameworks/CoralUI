@@ -280,7 +280,7 @@ class X11Platform final : public WindowPlatform, public ImeHost {
     XSetClassHint(mDisplay, mWindow, &classHint);
     XSelectInput(mDisplay, mWindow, ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
       ButtonReleaseMask | PointerMotionMask | StructureNotifyMask | FocusChangeMask |
-      LeaveWindowMask | PropertyChangeMask | VisibilityChangeMask);
+      EnterWindowMask | LeaveWindowMask | PropertyChangeMask | VisibilityChangeMask);
     mNetWmState = XInternAtom(mDisplay, "_NET_WM_STATE", False);
     mMaximizedVert = XInternAtom(mDisplay, "_NET_WM_STATE_MAXIMIZED_VERT", False);
     mMaximizedHorz = XInternAtom(mDisplay, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
@@ -1212,7 +1212,18 @@ class X11Platform final : public WindowPlatform, public ImeHost {
         mHost->dispatchPointer(pointer, 0);
         break;
       }
+      case EnterNotify: {
+        // Grab-generated crossings (a keyboard/pointer grab for an IME or a popup) are not the
+        // pointer entering the window; only a real crossing is reported.
+        if (event.xcrossing.mode == NotifyNormal || event.xcrossing.mode == NotifyWhileGrabbed) {
+          mHost->platformPointerEntered();
+        }
+        break;
+      }
       case LeaveNotify: {
+        if (event.xcrossing.mode == NotifyNormal || event.xcrossing.mode == NotifyWhileGrabbed) {
+          mHost->platformPointerLeft();
+        }
         // The pointer left the window: clear hover instead of leaving the last target highlighted.
         PointerEvent pointer;
         pointer.position = mLastPointer;

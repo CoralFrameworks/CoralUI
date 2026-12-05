@@ -868,11 +868,18 @@ public:
    * | `ScaleChanged` | native | native | not reported | native |
    * | `AppearanceChanged` | native | native | not reported | not reported |
    * | `MoveResizeBegan`/`Ended` | native | native (resize only) | derived | derived |
+   * | `PointerEntered`/`Left` | native | native (content) | native | native |
    *
    * "Derived" means the platform has no start/end notification (X11 and Wayland send only a
    * configure stream), so the window brackets the drag from the configure traffic itself: the pair
    * is reported when a resize burst starts and when it has been quiet for the backend's settle time.
    * A headless window reports `Resized`, the state changes an API call performs, and nothing else.
+   *
+   * `PointerEntered`/`PointerLeft` describe the pointer entering or leaving the window surface. On
+   * Windows that includes the native caption and border, which a client-decorated window draws
+   * itself; X11 and Wayland report the client surface, so the window-manager frame is outside. On
+   * macOS the tracking area covers the content view: a native titlebar is outside, while a
+   * client/full-size caption spans the whole window.
    */
   struct Event {
     enum class Kind : uint8_t {
@@ -896,6 +903,15 @@ public:
       MoveResizeBegan,
       /** The interactive drag ended; the reported size and position are final. */
       MoveResizeEnded,
+      /**
+       * The pointer entered the window's content or its client-drawn chrome.
+       *
+       * A player uses the pair to reveal and auto-hide its controls; both fire on state changes, so
+       * a window that already has the pointer reports nothing until it leaves and enters again.
+       */
+      PointerEntered,
+      /** The pointer left the window. */
+      PointerLeft,
     };
 
     Kind kind = Kind::Resized;

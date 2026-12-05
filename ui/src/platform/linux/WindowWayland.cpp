@@ -1999,6 +1999,7 @@ const wl_pointer_listener WaylandPlatform::kPointerListener = {
       PointerEvent event;
       event.position = platform->mPointerPosition;
       platform->mHost->dispatchPointer(event, 0);
+      platform->mHost->platformPointerEntered();
     }
   },
   [](void* data, wl_pointer*, uint32_t, wl_surface*) {
@@ -2009,6 +2010,7 @@ const wl_pointer_listener WaylandPlatform::kPointerListener = {
       event.position = platform->mPointerPosition;
       event.inside = false;
       platform->mHost->dispatchPointer(event, 0);
+      platform->mHost->platformPointerLeft();
     }
     platform->mPointerPosition = {};
   },

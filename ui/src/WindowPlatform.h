@@ -162,6 +162,9 @@ class WindowHost {
    */
   virtual void platformMoveResizeBegan() {}
   virtual void platformMoveResizeEnded() {}
+  /** The pointer entered/left the window surface; platforms that track hovering report it. */
+  virtual void platformPointerEntered() {}
+  virtual void platformPointerLeft() {}
   [[nodiscard]] virtual Layer* focusedLayer() const = 0;
   /** The focused control's IME anchor in logical coordinates, or an empty rect. */
   [[nodiscard]] virtual Rect imeCursorRect() const = 0;

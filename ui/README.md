@@ -74,10 +74,11 @@ separate `modules/mvvm` library; `modules/ui` is the toolkit.
   logical-unit layout with per-monitor DPI scaling; fullscreen, minimum size, title/position, close
   interception and runtime theme updates.
 - Window events: `Window::observeEvents()` returns an `observer::Observation` and reports resize,
-  move, state, activation, occlusion, safe area, scale, system appearance and the interactive
-  move/resize bracket as one typed `Window::Event`; several components can observe the same window.
-  Platforms without a global position (Wayland, headless) report `ScreenPosition::Unknown` instead of
-  a fake origin. See [docs/platform-support.md](../docs/platform-support.md).
+  move, state, activation, occlusion, safe area, scale, system appearance, pointer enter/leave and
+  the interactive move/resize bracket as one typed `Window::Event`; several components can observe
+  the same window. Platforms without a global position (Wayland, headless) report
+  `ScreenPosition::Unknown` instead of a fake origin. See
+  [docs/platform-support.md](../docs/platform-support.md).
 - `Application` and `WindowManager`: multi-window management, activation and window-layout
   capture/restore.
 - On-demand frame scheduling, frame callbacks, same-thread and threaded render hosts, device

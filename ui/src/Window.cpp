@@ -264,6 +264,8 @@ struct WindowImpl final : detail::WindowHost {
   Insets reportedSafeArea{};
   bool hasReportedSafeArea = false;
   bool moveResizeActive = false;
+  /** True while the pointer is over this window; the pair is emitted only on transitions. */
+  bool pointerInside = false;
 
   [[nodiscard]] Window::State currentState() const {
     if (fullscreen) return Window::State::Fullscreen;
@@ -992,6 +994,22 @@ struct WindowImpl final : detail::WindowHost {
 
   void platformMoveResizeEnded() override {
     applyMoveResize(false);
+  }
+
+  void platformPointerEntered() override {
+    applyPointerPresence(true);
+  }
+
+  void platformPointerLeft() override {
+    applyPointerPresence(false);
+  }
+
+  /** Emits the pointer presence pair once per transition, whatever the backend's message shape. */
+  void applyPointerPresence(const bool inside) {
+    if (pointerInside == inside) return;
+    pointerInside = inside;
+    events.emit(makeEvent(inside ? Window::Event::Kind::PointerEntered
+                                 : Window::Event::Kind::PointerLeft));
   }
 
   void platformMoved(const Rect& bounds) override {
