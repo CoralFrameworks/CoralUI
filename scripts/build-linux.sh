@@ -259,7 +259,7 @@ target_exists() {
 
 BUILD_TARGETS=()
 for target in test_ui ui_native_smoke crash_posix_smoke \
-    ui_demo ui_mvvm_demo ui_declarative_gallery ui_dsl_gallery ui_dsl_bench \
+    ui_demo ui_mvvm_demo ui_editor_header ui_declarative_gallery ui_dsl_gallery ui_dsl_bench \
     x11_clipboard_smoke x11_drag_smoke; do
   target_exists "$target" && BUILD_TARGETS+=("$target")
 done
