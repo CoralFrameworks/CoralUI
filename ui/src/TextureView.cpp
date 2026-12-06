@@ -81,6 +81,27 @@ void TextureView::setPlaceholderColor(const Color color) {
 
 void TextureView::draw(RenderContext& context) {
   if (!visible()) return;
+  if (mBackground) {
+    // The compositor draws a background frame before the canvas; do not also sample it into the
+    // canvas, where an HDR image would be clipped to 8-bit SDR.
+    if (mFrame.valid() && context.deviceSize().width > 0.0f && context.deviceSize().height > 0.0f) {
+      const Rect area = bounds();
+      const float scale = context.uiScale();
+      const float width = context.deviceSize().width;
+      const float height = context.deviceSize().height;
+      HdrBackground background;
+      background.image = mImage;
+      background.owner = mOwner;
+      background.color = mColor;
+      background.x = area.getLeft() * scale / width;
+      background.y = area.getTop() * scale / height;
+      background.width = area.getWidth() * scale / width;
+      background.height = area.getHeight() * scale / height;
+      context.setHdrBackground(std::move(background));
+    }
+    drawChildren(context);
+    return;
+  }
   if (clips()) {
     context.canvas().save();
     context.canvas().clipRect(bounds());

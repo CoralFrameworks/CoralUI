@@ -1968,6 +1968,9 @@ struct WindowImpl final : detail::WindowHost {
       if (planMode) context.setPlanSink(&plannedItems);
       Layer::beginAnimationFrame();
       root->draw(context);
+      if (auto background = context.takeHdrBackground(); background.has_value()) {
+        platform->setHdrBackground(*background);
+      }
       if (planMode) {
         const auto collectOverlay = [&](Layer* overlay) {
           if (overlay == nullptr || !overlay->visible()) return;
@@ -2242,6 +2245,9 @@ struct WindowImpl final : detail::WindowHost {
       if (planMode) context.setPlanSink(&plannedItems);
       Layer::beginAnimationFrame();
       root->draw(context);
+      if (auto background = context.takeHdrBackground(); background.has_value()) {
+        platform->setHdrBackground(*background);
+      }
       if (planMode) {
         // ## The overlays are items of their own, and the last ones
         //

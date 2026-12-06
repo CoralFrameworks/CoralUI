@@ -17,7 +17,10 @@
 #ifndef CORAL_UI_TEXTURECOLOR_H
 #define CORAL_UI_TEXTURECOLOR_H
 
+#include <coral/graphics/ExternalImage.h>
+
 #include <cstdint>
+#include <memory>
 
 namespace coral::ui {
 
@@ -41,6 +44,26 @@ struct TextureColorInfo {
   [[nodiscard]] bool isHdr() const noexcept {
     return transfer == TextureTransfer::Pq || transfer == TextureTransfer::Hlg ||
            headroom > 1.0f;
+  }
+};
+
+/**
+ * A texture composited behind the SDR UI canvas on the next frame.
+ *
+ * The destination is normalized top-left coordinates. A window forwards it to its presentation
+ * surface; a platform without an HDR composition path ignores it.
+ */
+struct HdrBackground {
+  graphics::ExternalImage image;
+  std::shared_ptr<void> owner;
+  TextureColorInfo color;
+  float x = 0.0f;
+  float y = 0.0f;
+  float width = 1.0f;
+  float height = 1.0f;
+
+  [[nodiscard]] bool valid() const noexcept {
+    return image.isValid() && width > 0.0f && height > 0.0f;
   }
 };
 

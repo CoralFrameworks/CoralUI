@@ -52,26 +52,6 @@ class Device;
 
 namespace coral::ui {
 
-/**
- * A texture composited behind the SDR UI canvas on the next frame.
- *
- * The destination is normalized top-left coordinates. A window that has not wired an HDR path yet
- * ignores the request; `Cocoa` forwards it to its `WindowSurface`.
- */
-struct HdrBackground {
-  graphics::ExternalImage image;
-  std::shared_ptr<void> owner;
-  TextureColorInfo color;
-  float x = 0.0f;
-  float y = 0.0f;
-  float width = 1.0f;
-  float height = 1.0f;
-
-  [[nodiscard]] bool valid() const noexcept {
-    return image.isValid() && width > 0.0f && height > 0.0f;
-  }
-};
-
 class CommandRegistry;
 class RendererDevice;
 struct AccessibilityNode;
