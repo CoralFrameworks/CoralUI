@@ -69,6 +69,10 @@ class TextureView final : public Layer {
   [[nodiscard]] bool isBackground() const noexcept { return mBackground; }
   [[nodiscard]] bool hasTexture() const noexcept;
 
+  /** How the texture is fitted into the layer bounds; stretch by default. */
+  void setScaleMode(TextureScaleMode mode);
+  [[nodiscard]] TextureScaleMode scaleMode() const noexcept { return mScaleMode; }
+
   /** The image paint, white by default; alpha in the paint modulates the texture. */
   void setImagePaint(Paint paint);
   /** The fill shown when there is no valid texture or the canvas cannot sample one. */
@@ -78,10 +82,13 @@ class TextureView final : public Layer {
   void onDeviceRecovered() override;
 
   private:
+  [[nodiscard]] Rect contentRect() const;
+
   graphics::ExternalImage mImage;
   std::shared_ptr<void> mOwner;
   ContentFrame mFrame;
   TextureColorInfo mColor;
+  TextureScaleMode mScaleMode = TextureScaleMode::Stretch;
   bool mBackground = false;
   Paint mPaint;
   Color mPlaceholder;

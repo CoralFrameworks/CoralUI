@@ -58,6 +58,40 @@ void TextureView::clearTexture() {
 
 bool TextureView::hasTexture() const noexcept { return mFrame.valid(); }
 
+void TextureView::setScaleMode(const TextureScaleMode mode) {
+  if (mScaleMode == mode) return;
+  mScaleMode = mode;
+  setNeedsPaint();
+}
+
+Rect TextureView::contentRect() const {
+  const Rect area = bounds();
+  if (mScaleMode == TextureScaleMode::Stretch || mImage.width == 0 || mImage.height == 0 ||
+      area.getWidth() <= 0.0f || area.getHeight() <= 0.0f) {
+    return area;
+  }
+  const float imageAspect = static_cast<float>(mImage.width) / static_cast<float>(mImage.height);
+  const float areaAspect = area.getWidth() / area.getHeight();
+  float width = area.getWidth();
+  float height = area.getHeight();
+  const bool wider = imageAspect > areaAspect;
+  if (mScaleMode == TextureScaleMode::Fit) {
+    if (wider) {
+      height = width / imageAspect;
+    } else {
+      width = height * imageAspect;
+    }
+  } else {
+    if (wider) {
+      width = height * imageAspect;
+    } else {
+      height = width / imageAspect;
+    }
+  }
+  return Rect::MakeXYWH(area.getLeft() + (area.getWidth() - width) * 0.5f,
+          area.getTop() + (area.getHeight() - height) * 0.5f, width, height);
+}
+
 void TextureView::setColorInfo(TextureColorInfo color) {
   mColor = color;
   setNeedsPaint();
@@ -85,7 +119,7 @@ void TextureView::draw(RenderContext& context) {
     // The compositor draws a background frame before the canvas; do not also sample it into the
     // canvas, where an HDR image would be clipped to 8-bit SDR.
     if (mFrame.valid() && context.deviceSize().width > 0.0f && context.deviceSize().height > 0.0f) {
-      const Rect area = bounds();
+      const Rect area = contentRect();
       const float scale = context.uiScale();
       const float width = context.deviceSize().width;
       const float height = context.deviceSize().height;
@@ -106,12 +140,13 @@ void TextureView::draw(RenderContext& context) {
     context.canvas().save();
     context.canvas().clipRect(bounds());
   }
+  const Rect content = contentRect();
   if (!mFrame.valid() || !context.supportsExternalImage() ||
-      !context.drawContentFrame(mFrame, bounds(), mPaint)) {
+      !context.drawContentFrame(mFrame, content, mPaint)) {
     Paint placeholder;
     placeholder.color = mPlaceholder;
     placeholder.style = Paint::Style::kFill;
-    context.canvas().drawRect(bounds(), placeholder);
+    context.canvas().drawRect(content, placeholder);
   }
   drawChildren(context);
   if (clips()) context.canvas().restore();

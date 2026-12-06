@@ -596,3 +596,43 @@ TEST(UiContent, ATextureViewDrawsAnExternalImage) {
   EXPECT_EQ((centre >> 8) & 0xFFu, 0u);
   EXPECT_EQ(centre & 0xFFu, 0u);
 }
+
+TEST(UiContent, ATextureViewFitsWithoutDistortingTheTexture) {
+  Window::Options options;
+  options.headless = true;
+  options.width = 32;
+  options.height = 32;
+  options.frameLimit = 1;
+  options.clearColor = graphics::Color::MakeRGBA8(0, 0, 0, 255);
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+  if (detail::deviceOf(*window) == nullptr) GTEST_SKIP() << "the window has no device to share";
+
+  // A tall producer inside a square view must letterbox rather than stretch.
+  const auto producer = makeRedProducer(*window, 8, 16);
+  if (producer == nullptr) GTEST_SKIP() << "a second surface could not be created on the window device";
+
+  graphics::ExternalImage image;
+  image.texture = producer->target();
+  image.width = producer->width();
+  image.height = producer->height();
+  image.format = backend::PixelFormat::R8G8B8A8_UNORM;
+  image.premultiplied = false;
+
+  auto view = std::make_shared<TextureView>();
+  view->setTexture(image);
+  view->setScaleMode(TextureScaleMode::Fit);
+  view->setBounds(Rect::MakeWH(32.0f, 32.0f));
+  view->setPlaceholderColor(graphics::Color::MakeRGBA8(0, 0, 0, 255));
+  window->setRoot(view);
+  ASSERT_EQ(window->run(), 1);
+
+  graphics::Bitmap bitmap;
+  ASSERT_TRUE(window->snapshot(&bitmap));
+  const graphics::Pixmap pixmap = bitmap.makePixmap();
+  ASSERT_TRUE(pixmap.isValid());
+  const uint32_t centre = pixmap.getPixelARGB32(16, 16);
+  const uint32_t edge = pixmap.getPixelARGB32(2, 16);
+  EXPECT_EQ((centre >> 16) & 0xFFu, 255u) << "the fitted picture must be visible at the centre";
+  EXPECT_EQ((edge >> 16) & 0xFFu, 0u) << "the letterbox must not be painted by the texture";
+}

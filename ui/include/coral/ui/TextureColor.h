@@ -24,6 +24,16 @@
 
 namespace coral::ui {
 
+/** How a `TextureView` fits its texture into its bounds. */
+enum class TextureScaleMode : uint8_t {
+  /** Fill the layer, distorting the texture. */
+  Stretch = 0,
+  /** Preserve the aspect ratio and letterbox. */
+  Fit = 1,
+  /** Preserve the aspect ratio and crop at the layer bounds. */
+  Fill = 2,
+};
+
 /** The primaries of a texture supplied to a `TextureView` or an HDR background. */
 enum class TexturePrimaries : uint8_t { Srgb = 0, DisplayP3 = 1, Bt2020 = 2 };
 
