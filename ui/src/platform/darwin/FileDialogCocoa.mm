@@ -163,6 +163,13 @@ FileDialogResult showPlatformFileDialog(const FileDialogKind kind,
       }];
       while (!finished) {
         @autoreleasepool {
+          // NSOpenPanel's directory browser runs its own modal/tracking loop. Servicing only
+          // NSDefaultRunLoopMode while the sheet is up leaves mouse tracking and the asynchronous
+          // directory load without a run-loop mode to land in, which shows up as a spinning
+          // cursor when the user clicks into a folder. Common modes include the modal-panel and
+          // event-tracking modes, and still service ordinary UI callbacks.
+          [[NSRunLoop currentRunLoop] runMode:NSModalPanelRunLoopMode
+                                   beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
           [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                    beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         }
