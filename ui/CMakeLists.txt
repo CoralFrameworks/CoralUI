@@ -46,6 +46,7 @@ set(PUBLIC_HDRS
     include/coral/ui/ContentFrameBackend.h
     include/coral/ui/ContentHost.h
     include/coral/ui/ContentView.h
+    include/coral/ui/TextureView.h
     include/coral/ui/Application.h
     include/coral/ui/ApplicationLifecycle.h
     include/coral/ui/CandidateListView.h
@@ -349,6 +350,7 @@ set(SRCS
     src/TextRendererStats.cpp
     src/ShapedAdvances.cpp
     src/TextShapeCache.cpp
+    src/TextureView.cpp
     src/SystemFonts.cpp
     src/unicode/BidiProperties.generated.cpp
     src/unicode/BidiResolver.cpp

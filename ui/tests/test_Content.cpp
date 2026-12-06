@@ -17,6 +17,7 @@
 #include <coral/ui/ColorLayer.h>
 #include <coral/ui/ContentHost.h>
 #include <coral/ui/ContentFrameBackend.h>
+#include <coral/ui/TextureView.h>
 #include <coral/ui/ContentView.h>
 #include <coral/ui/Flex.h>
 #include <coral/ui/RenderContext.h>
@@ -556,4 +557,42 @@ TEST(UiContent, FlexRootPaintsColorChildWithExplicitBounds) {
   const graphics::Pixmap pixmap = bitmap.makePixmap();
   ASSERT_TRUE(pixmap.isValid());
   EXPECT_EQ((pixmap.getPixelARGB32(40, 32) >> 16) & 0xFFu, 255u);
+}
+
+TEST(UiContent, ATextureViewDrawsAnExternalImage) {
+  Window::Options options;
+  options.headless = true;
+  options.width = 32;
+  options.height = 32;
+  options.frameLimit = 1;
+  options.clearColor = graphics::Color::MakeRGBA8(0, 0, 0, 255);
+  auto window = Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no GPU device is available for the headless surface";
+  if (detail::deviceOf(*window) == nullptr) GTEST_SKIP() << "the window has no device to share";
+
+  const auto producer = makeRedProducer(*window, 32, 32);
+  if (producer == nullptr) GTEST_SKIP() << "a second surface could not be created on the window device";
+
+  graphics::ExternalImage image;
+  image.texture = producer->target();
+  image.width = producer->width();
+  image.height = producer->height();
+  image.format = backend::PixelFormat::R8G8B8A8_UNORM;
+  image.premultiplied = false;
+
+  auto view = std::make_shared<TextureView>();
+  view->setTexture(image);
+  view->setBounds(Rect::MakeWH(32.0f, 32.0f));
+  view->setPlaceholderColor(graphics::Color::MakeRGBA8(0, 0, 255, 255));
+  window->setRoot(view);
+  ASSERT_EQ(window->run(), 1);
+
+  graphics::Bitmap bitmap;
+  ASSERT_TRUE(window->snapshot(&bitmap));
+  const graphics::Pixmap pixmap = bitmap.makePixmap();
+  ASSERT_TRUE(pixmap.isValid());
+  const uint32_t centre = pixmap.getPixelARGB32(16, 16);
+  EXPECT_EQ((centre >> 16) & 0xFFu, 255u) << "the texture view must draw the producer's red";
+  EXPECT_EQ((centre >> 8) & 0xFFu, 0u);
+  EXPECT_EQ(centre & 0xFFu, 0u);
 }

@@ -15,6 +15,7 @@
  */
 
 #include <coral/ui/Window.h>
+#include <coral/ui/WindowBackend.h>
 
 #include <coral/gpu/JobSystem.h>
 #include <coral/ui/CandidateListView.h>
@@ -3088,6 +3089,10 @@ void Window::setSecureInputEnabled(const bool enabled) {
   if (mImpl != nullptr && mImpl->platform != nullptr) {
     mImpl->platform->setSecureInputEnabled(enabled);
   }
+}
+
+backend::Device* Window::device() const noexcept {
+  return mImpl != nullptr ? detail::deviceOf(*this) : nullptr;
 }
 
 float Window::displayHeadroom() const noexcept {
