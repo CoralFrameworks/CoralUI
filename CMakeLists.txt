@@ -1,11 +1,12 @@
 # ==================================================================================================
 # CoralUI
 # ==================================================================================================
-# The application UI framework: the MVVM layer and the UI toolkit. It depends on CoralCore and
-# CoralGraphics and deliberately does not use CoralGraphics' optional effect module, CoralMedia,
-# Playback or Compose.
+# The application UI framework: the MVVM layer, the UI toolkit and the media views. It depends on
+# CoralCore and CoralGraphics and deliberately does not use CoralGraphics' optional effect module,
+# CoralMedia, Playback or Compose. The media views (`coral::view::TextureView`/`FrameTexture`) consume
+# CoralCore's `FrameSurface`, so a TextureView program links the toolkit and CoralGraphics.
 #
-# As a subproject the application has already added CoralCore and CoralGraphics. A standalone
+# As a subproject the application adds CoralCore and CoralGraphics before CoralUI. A standalone
 # checkout initializes the external/ submodules for them and builds them from this root.
 
 cmake_minimum_required(VERSION 3.19)

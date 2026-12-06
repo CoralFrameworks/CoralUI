@@ -47,7 +47,8 @@ set(PUBLIC_HDRS
     include/coral/ui/ContentHost.h
     include/coral/ui/ContentView.h
     include/coral/ui/TextureColor.h
-    include/coral/ui/TextureView.h
+    include/coral/view/FrameTexture.h
+    include/coral/view/TextureView.h
     include/coral/ui/Application.h
     include/coral/ui/ApplicationLifecycle.h
     include/coral/ui/CandidateListView.h
@@ -351,8 +352,9 @@ set(SRCS
     src/TextRendererStats.cpp
     src/ShapedAdvances.cpp
     src/TextShapeCache.cpp
-    src/TextureView.cpp
     src/SystemFonts.cpp
+    src/view/FrameTexture.cpp
+    src/view/TextureView.cpp
     src/unicode/BidiProperties.generated.cpp
     src/unicode/BidiResolver.cpp
     src/unicode/GraphemeBreak.cpp
@@ -579,12 +581,15 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   find_library(METAL_FRAMEWORK Metal REQUIRED)
   find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
   find_library(UNIFORMTYPEIDENTIFIERS_FRAMEWORK UniformTypeIdentifiers REQUIRED)
+  find_library(IOSURFACE_FRAMEWORK IOSurface REQUIRED)
+  find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
   find_library(CARBON_FRAMEWORK Carbon REQUIRED)
   find_library(CORETEXT_FRAMEWORK CoreText REQUIRED)
   find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
   find_library(USERNOTIFICATIONS_FRAMEWORK UserNotifications REQUIRED)
   find_library(SCREENCAPTUREKIT_FRAMEWORK ScreenCaptureKit REQUIRED)
-  target_sources(${TARGET} PRIVATE src/platform/darwin/WindowCocoa.mm
+  target_sources(${TARGET} PRIVATE src/view/FrameTextureDarwin.mm
+      src/platform/darwin/WindowCocoa.mm
       src/platform/darwin/ClipboardCocoa.mm src/platform/darwin/FileDialogCocoa.mm
       src/platform/darwin/SystemImageCocoa.mm src/platform/darwin/NativeAlertCocoa.mm
       src/platform/darwin/SpellCheckCocoa.mm
@@ -603,7 +608,8 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       src/platform/darwin/ProcessStatsCocoa.cpp
       src/platform/darwin/SystemLocaleCocoa.mm
       src/platform/darwin/RecentDocumentsCocoa.mm)
-  set_source_files_properties(src/platform/darwin/WindowCocoa.mm
+  set_source_files_properties(src/view/FrameTextureDarwin.mm
+      src/platform/darwin/WindowCocoa.mm
       src/platform/darwin/ClipboardCocoa.mm src/platform/darwin/FileDialogCocoa.mm
       src/platform/darwin/SystemImageCocoa.mm src/platform/darwin/NativeAlertCocoa.mm
       src/platform/darwin/SpellCheckCocoa.mm
@@ -630,10 +636,16 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       $<BUILD_INTERFACE:${CORETEXT_FRAMEWORK}>
       $<BUILD_INTERFACE:${COREGRAPHICS_FRAMEWORK}>
       $<BUILD_INTERFACE:${USERNOTIFICATIONS_FRAMEWORK}>
-      $<BUILD_INTERFACE:${SCREENCAPTUREKIT_FRAMEWORK}>)
+      $<BUILD_INTERFACE:${SCREENCAPTUREKIT_FRAMEWORK}>
+      $<BUILD_INTERFACE:${IOSURFACE_FRAMEWORK}>
+      $<BUILD_INTERFACE:${COREFOUNDATION_FRAMEWORK}>)
   target_compile_definitions(${TARGET} PRIVATE CORAL_UI_COCOA=1)
   set(CLIPBOARD_PLATFORM_SOURCE src/platform/darwin/ClipboardCocoa.mm)
   set(FILEDIALOG_PLATFORM_SOURCE src/platform/darwin/FileDialogCocoa.mm)
+endif ()
+
+if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_sources(${TARGET} PRIVATE src/view/FrameTextureFallback.cpp)
 endif ()
 
 if (UNIX AND NOT APPLE)
@@ -928,6 +940,7 @@ endif ()
 coral_ui_install(${TARGET})
 
 install(DIRECTORY ${PUBLIC_HDR_DIR}/coral/ui DESTINATION include/coral)
+install(DIRECTORY ${PUBLIC_HDR_DIR}/coral/view DESTINATION include/coral)
 
 # Translation catalogues are the application's business: the framework draws its own default strings
 # (`tr("ui.textinput.cut", "Cut")`), and a program that wants another language loads its own directory

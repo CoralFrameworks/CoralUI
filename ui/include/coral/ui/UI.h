@@ -71,6 +71,8 @@
 #include <coral/ui/Theme.h>
 #include <coral/ui/Translation.h>
 #include <coral/ui/Toggle.h>
+#include <coral/view/FrameTexture.h>
+#include <coral/view/TextureView.h>
 #include <coral/ui/Window.h>
 
 #endif // CORAL_UI_UI_H

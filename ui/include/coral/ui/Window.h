@@ -46,10 +46,6 @@ namespace graphics::gpu {
 class JobSystem;
 } // namespace graphics::gpu
 
-namespace backend {
-class Device;
-} // namespace backend
-
 namespace coral::ui {
 
 class CommandRegistry;
@@ -819,14 +815,6 @@ public:
   /** Sets (or replaces) the HDR image composited behind the UI canvas on the next frame. */
   void setHdrBackground(HdrBackground background);
   void clearHdrBackground();
-
-  /**
-   * The backend device the window renders through, or null in raster/headless fallback modes.
-   *
-   * A producer can import its platform texture (for example an IOSurface on macOS) into this
-   * device and hand the resulting `graphics::ExternalImage` to a `TextureView`.
-   */
-  [[nodiscard]] backend::Device* device() const noexcept;
 
   /**
    * The display's current EDR headroom: 1.0 for SDR, >1 on an EDR-capable display with brightness

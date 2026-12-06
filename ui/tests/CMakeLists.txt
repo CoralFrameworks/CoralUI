@@ -7,6 +7,8 @@ add_executable(test_ui
     test_RasterRenderer.cpp
     test_Input.cpp
     test_Content.cpp
+    test_FrameTexture.cpp
+    test_TextureView.cpp
     test_Host.cpp
     test_MvvmBinding.cpp
     test_Reconciler.cpp
@@ -56,6 +58,11 @@ add_executable(test_ui
     unicode/test_LineBreakTest.cpp
     unicode/test_LineBreakProperties.cpp
 )
+if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  # The Apple sink is only observable end to end: an IOSurface ring, a Metal blit and an RHI import.
+  target_sources(test_ui PRIVATE test_FrameTextureDarwin.cpp)
+  target_link_libraries(test_ui PRIVATE ${IOSURFACE_FRAMEWORK} ${COREFOUNDATION_FRAMEWORK})
+endif ()
 
 target_link_libraries(test_ui PRIVATE coral-ui coral-mvvm gtest)
 if (CORAL_DBUS_FOUND AND TARGET PkgConfig::CORAL_DBUS)

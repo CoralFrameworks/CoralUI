@@ -16,16 +16,18 @@ raster targets. It sits on CoralGraphics and owns no renderer of its own. Public
 ## Layout
 
 ```
-modules/ui/         the toolkit: layer tree, elements, controls, text, windows, platform backends
-modules/mvvm/       the view-model layer (observable objects, commands, lists, validation)
+ui/                 the toolkit: layer tree, elements, controls, text, windows, platform backends,
+                    and the media views under ui/include/coral/view/
+mvvm/               the view-model layer (observable objects, commands, lists, validation)
 examples/           the demo and verification project, with its reference fonts
 cmake/              shared build settings and the package configs
 external/           CoralCore and CoralGraphics as git submodules
 third_party/        the shared libz / libyuv / libgtest submodules
 ```
 
-`modules/ui/README.md` documents the toolkit's features and supported platforms;
-`modules/mvvm/README.md` documents the view-model layer; `examples/README.md` documents the demos.
+`ui/README.md` documents the toolkit's features and supported platforms; `mvvm/README.md` documents
+the view-model layer; `docs/texture-view.md` documents TextureView/FrameTexture; `examples/README.md`
+documents the demos.
 
 ## Two ways to build a UI
 
@@ -117,6 +119,11 @@ the wrapper checklist and the list of gaps are in
   path clips, shadows, hit testing and focus; layout recomputed only when invalidated.
 - **Layout** — `Flex` (grow/shrink/basis, percent, margins, min/max, alignment, wrapping, justify),
   `Grid`, `ScrollView`, `SplitView`, `DockView`, `TabBar`, `Overlay`, `ContentView`.
+- **Media views** — Android's `TextureView`/`SurfaceTexture` pair as
+  `coral::view::TextureView` + `coral::view::FrameTexture`: a producer (a decoder, an effect graph)
+  publishes its frame surface and the view samples a double/triple-buffered ring through an atomic
+  frame sequence. The view consumes CoralCore's `FrameSurface`, so it does not link CoralMedia.
+  See [docs/texture-view.md](docs/texture-view.md).
 - **Declarative UI** — immutable `Element` tree, keyed `Reconciler` patching, `OverlayHost`, `Component` state and
   lifecycle, `ElementHost`, `State<T>`, a flat element-spec parser and a registry for application
   types; 80 first-class control wrappers (see [docs/declarative-components.md](docs/declarative-components.md)).
