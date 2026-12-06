@@ -27,6 +27,29 @@
 
 namespace coral::ui {
 
+/** The primaries of a texture supplied to a `TextureView`. */
+enum class TexturePrimaries : uint8_t { Srgb, DisplayP3, Bt2020 };
+
+/** The transfer function of a texture supplied to a `TextureView`. */
+enum class TextureTransfer : uint8_t { Srgb, Linear, Pq, Hlg };
+
+/**
+ * The colour description of a `TextureView` texture.
+ *
+ * `headroom` is the linear scale of the texture's diffuse white in the UI compositor; 1.0 means the
+ * texture is ordinary SDR content. For PQ/HLG it is the display headroom the producer encoded for.
+ */
+struct TextureColorInfo {
+  TexturePrimaries primaries = TexturePrimaries::Srgb;
+  TextureTransfer transfer = TextureTransfer::Srgb;
+  float headroom = 1.0f;
+
+  [[nodiscard]] bool isHdr() const noexcept {
+    return transfer == TextureTransfer::Pq || transfer == TextureTransfer::Hlg ||
+           headroom > 1.0f;
+  }
+};
+
 /**
  * A layer that samples a texture owned by the current GPU backend.
  *
@@ -41,15 +64,31 @@ namespace coral::ui {
 class TextureView final : public Layer {
   public:
   TextureView();
-  explicit TextureView(graphics::ExternalImage image, std::shared_ptr<void> owner = {});
+  explicit TextureView(graphics::ExternalImage image, std::shared_ptr<void> owner = {},
+                       TextureColorInfo color = {});
   ~TextureView() override;
 
   TextureView(const TextureView&) = delete;
   TextureView& operator=(const TextureView&) = delete;
 
   /** Replaces the sampled texture. Passing an invalid image clears the view. */
-  void setTexture(const graphics::ExternalImage& image, std::shared_ptr<void> owner = {});
+  void setTexture(const graphics::ExternalImage& image, std::shared_ptr<void> owner = {},
+                  TextureColorInfo color = {});
   void clearTexture();
+
+  /** Updates the colour description without replacing the texture. */
+  void setColorInfo(TextureColorInfo color);
+  [[nodiscard]] TextureColorInfo colorInfo() const noexcept { return mColor; }
+
+  /**
+   * Marks the view as the window's HDR background.
+   *
+   * A background view is composed before the SDR UI canvas: the texture is converted into the
+   * window's linear 16F target and the rest of the UI (transparent over the video stage) is drawn on
+   * top. Without the flag the texture is sampled into the canvas as SDR content.
+   */
+  void setBackground(bool background);
+  [[nodiscard]] bool isBackground() const noexcept { return mBackground; }
   [[nodiscard]] bool hasTexture() const noexcept;
 
   /** The image paint, white by default; alpha in the paint modulates the texture. */
@@ -64,6 +103,8 @@ class TextureView final : public Layer {
   graphics::ExternalImage mImage;
   std::shared_ptr<void> mOwner;
   ContentFrame mFrame;
+  TextureColorInfo mColor;
+  bool mBackground = false;
   Paint mPaint;
   Color mPlaceholder;
 };

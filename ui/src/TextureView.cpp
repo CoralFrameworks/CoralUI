@@ -28,16 +28,18 @@ TextureView::TextureView() : mPlaceholder(Color::MakeRGBA8(35, 38, 46, 255)) {
   mPaint.style = Paint::Style::kFill;
 }
 
-TextureView::TextureView(graphics::ExternalImage image, std::shared_ptr<void> owner) : TextureView() {
-  setTexture(image, std::move(owner));
+TextureView::TextureView(graphics::ExternalImage image, std::shared_ptr<void> owner,
+                         TextureColorInfo color) : TextureView() {
+  setTexture(image, std::move(owner), color);
 }
 
 TextureView::~TextureView() = default;
 
 void TextureView::setTexture(const graphics::ExternalImage& image,
-                             std::shared_ptr<void> owner) {
+                             std::shared_ptr<void> owner, TextureColorInfo color) {
   mImage = image;
   mOwner = std::move(owner);
+  mColor = color;
   if (image.isValid()) {
     mFrame = detail::makeContentFrame(mImage, mOwner);
   } else {
@@ -55,6 +57,17 @@ void TextureView::clearTexture() {
 }
 
 bool TextureView::hasTexture() const noexcept { return mFrame.valid(); }
+
+void TextureView::setColorInfo(TextureColorInfo color) {
+  mColor = color;
+  setNeedsPaint();
+}
+
+void TextureView::setBackground(bool background) {
+  if (mBackground == background) return;
+  mBackground = background;
+  setNeedsPaint();
+}
 
 void TextureView::setImagePaint(Paint paint) {
   mPaint = paint;
