@@ -42,17 +42,27 @@ std::string pathFromURL(NSURL* url) {
   return path != nullptr ? std::string(path) : std::string();
 }
 
-/** Applies the framework's extension filters to a panel. */
+/**
+ * Applies the framework's extension filters to a panel.
+ *
+ * `*` is the framework's "all files" marker, not a filename extension. Passing it to
+ * `UTType typeWithFilenameExtension:` produces a dynamic type whose extension is literally `*`, and
+ * putting that type in `allowedContentTypes` makes AppKit treat every selected file as invalid (the
+ * Open button stays disabled). A wildcard filter therefore contributes nothing here; when it is the
+ * only filter the panel is left without a content-type restriction, which is AppKit's "all files".
+ */
 void applyFilters(NSSavePanel* panel, const FileDialogOptions& options) {
   if (options.filters.empty()) return;
   NSMutableArray<NSString*>* extensions = [NSMutableArray array];
   for (const FileDialogFilter& filter: options.filters) {
     for (const std::string& extension: filter.extensions) {
-      if (extension.empty()) continue;
+      if (extension.empty() || extension == "*") continue;
       NSString* value = [NSString stringWithUTF8String:extension.c_str()];
       if (value != nil) [extensions addObject:value];
     }
   }
+  // No concrete extension to filter on: a caller that named only `*` gets the panel's default,
+  // which is every file.
   if (extensions.count == 0) return;
   if (@available(macOS 11.0, *)) {
     NSMutableArray<UTType*>* types = [NSMutableArray arrayWithCapacity:extensions.count];
