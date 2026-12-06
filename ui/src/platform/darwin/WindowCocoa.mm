@@ -819,6 +819,25 @@ class CocoaPlatform final : public WindowPlatform {
     return canvas;
   }
 
+  void setHdrBackground(const HdrBackground& background) override {
+    if (mSurface == nullptr) return;
+    graphics::gpu::WindowSurface::HdrBackground mapped;
+    mapped.image = background.image;
+    mapped.owner = background.owner;
+    mapped.color.primaries = static_cast<graphics::HdrPrimaries>(background.color.primaries);
+    mapped.color.transfer = static_cast<graphics::HdrTransfer>(background.color.transfer);
+    mapped.color.headroom = background.color.headroom;
+    mapped.x = background.x;
+    mapped.y = background.y;
+    mapped.width = background.width;
+    mapped.height = background.height;
+    mSurface->setHdrBackground(std::move(mapped));
+  }
+
+  void clearHdrBackground() override {
+    if (mSurface != nullptr) mSurface->clearHdrBackground();
+  }
+
   bool present() override {
     if (mSurface == nullptr) return false;
     const auto start = std::chrono::steady_clock::now();

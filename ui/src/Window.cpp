@@ -3094,6 +3094,16 @@ void Window::setSecureInputEnabled(const bool enabled) {
 backend::Device* Window::device() const noexcept {
   return mImpl != nullptr ? detail::deviceOf(*this) : nullptr;
 }
+void Window::setHdrBackground(HdrBackground background) {
+  if (mImpl == nullptr || mImpl->platform == nullptr) return;
+  mImpl->platform->setHdrBackground(background);
+}
+
+void Window::clearHdrBackground() {
+  if (mImpl == nullptr || mImpl->platform == nullptr) return;
+  mImpl->platform->clearHdrBackground();
+}
+
 
 float Window::displayHeadroom() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr

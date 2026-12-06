@@ -46,6 +46,7 @@ set(PUBLIC_HDRS
     include/coral/ui/ContentFrameBackend.h
     include/coral/ui/ContentHost.h
     include/coral/ui/ContentView.h
+    include/coral/ui/TextureColor.h
     include/coral/ui/TextureView.h
     include/coral/ui/Application.h
     include/coral/ui/ApplicationLifecycle.h

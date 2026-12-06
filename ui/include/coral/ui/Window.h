@@ -20,6 +20,8 @@
 #include <coral/core/observer/Event.h>
 #include <coral/core/observer/Observation.h>
 
+#include <coral/graphics/ExternalImage.h>
+#include <coral/ui/TextureColor.h>
 #include <coral/ui/Types.h>
 
 #include <coral/ui/Event.h>
@@ -49,6 +51,26 @@ class Device;
 } // namespace backend
 
 namespace coral::ui {
+
+/**
+ * A texture composited behind the SDR UI canvas on the next frame.
+ *
+ * The destination is normalized top-left coordinates. A window that has not wired an HDR path yet
+ * ignores the request; `Cocoa` forwards it to its `WindowSurface`.
+ */
+struct HdrBackground {
+  graphics::ExternalImage image;
+  std::shared_ptr<void> owner;
+  TextureColorInfo color;
+  float x = 0.0f;
+  float y = 0.0f;
+  float width = 1.0f;
+  float height = 1.0f;
+
+  [[nodiscard]] bool valid() const noexcept {
+    return image.isValid() && width > 0.0f && height > 0.0f;
+  }
+};
 
 class CommandRegistry;
 class RendererDevice;
@@ -810,6 +832,10 @@ public:
    * itself only needs it for the client-drawn buttons.
    */
   [[nodiscard]] WindowHit hitTest(Point point) const;
+
+  /** Sets (or replaces) the HDR image composited behind the UI canvas on the next frame. */
+  void setHdrBackground(HdrBackground background);
+  void clearHdrBackground();
 
   /**
    * The backend device the window renders through, or null in raster/headless fallback modes.

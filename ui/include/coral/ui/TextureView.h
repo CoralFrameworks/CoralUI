@@ -20,35 +20,13 @@
 #include <coral/graphics/ExternalImage.h>
 #include <coral/ui/ContentFrame.h>
 #include <coral/ui/Layer.h>
+#include <coral/ui/TextureColor.h>
 #include <coral/ui/Types.h>
 
 #include <memory>
 #include <utility>
 
 namespace coral::ui {
-
-/** The primaries of a texture supplied to a `TextureView`. */
-enum class TexturePrimaries : uint8_t { Srgb, DisplayP3, Bt2020 };
-
-/** The transfer function of a texture supplied to a `TextureView`. */
-enum class TextureTransfer : uint8_t { Srgb, Linear, Pq, Hlg };
-
-/**
- * The colour description of a `TextureView` texture.
- *
- * `headroom` is the linear scale of the texture's diffuse white in the UI compositor; 1.0 means the
- * texture is ordinary SDR content. For PQ/HLG it is the display headroom the producer encoded for.
- */
-struct TextureColorInfo {
-  TexturePrimaries primaries = TexturePrimaries::Srgb;
-  TextureTransfer transfer = TextureTransfer::Srgb;
-  float headroom = 1.0f;
-
-  [[nodiscard]] bool isHdr() const noexcept {
-    return transfer == TextureTransfer::Pq || transfer == TextureTransfer::Hlg ||
-           headroom > 1.0f;
-  }
-};
 
 /**
  * A layer that samples a texture owned by the current GPU backend.
