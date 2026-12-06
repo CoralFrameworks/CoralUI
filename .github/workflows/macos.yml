@@ -20,9 +20,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: CoralFrameworks/CoralGraphics
-          # This feature branch adds WindowSurface::HdrBackground; keep the pair in lockstep
-          # until the CoralGraphics branch merges and this can return to main.
-          ref: feature/hdr-texture-view
+          ref: main
           path: CoralGraphics
           submodules: recursive
 
