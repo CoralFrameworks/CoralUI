@@ -813,6 +813,9 @@ public:
    */
   [[nodiscard]] WindowHit hitTest(Point point) const;
 
+  /** Advertises HDR10 static metadata to the platform compositor. */
+  void setHdrStaticMetadata(uint16_t maxContentLightLevel, uint16_t maxFrameAverageLightLevel);
+
   /** Sets (or replaces) the HDR image composited behind the UI canvas on the next frame. */
   void setHdrBackground(HdrBackground background);
   void clearHdrBackground();

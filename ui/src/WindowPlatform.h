@@ -366,6 +366,9 @@ class WindowPlatform {
     return OutputColorSpace::Srgb;
   }
 
+  /** Sets HDR10 static metadata for the platform swapchain. */
+  virtual void setHdrStaticMetadata(uint16_t, uint16_t) {}
+
   /** Sets an HDR image to composite behind the SDR UI canvas on the next frame. */
   virtual void setHdrBackground(const HdrBackground&) {}
   virtual void clearHdrBackground() {}

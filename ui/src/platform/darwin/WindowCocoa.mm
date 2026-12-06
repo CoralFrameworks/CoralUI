@@ -819,6 +819,11 @@ class CocoaPlatform final : public WindowPlatform {
     return canvas;
   }
 
+  void setHdrStaticMetadata(const uint16_t maxContentLightLevel,
+          const uint16_t maxFrameAverageLightLevel) override {
+    if (mSurface != nullptr) mSurface->setHdrStaticMetadata(maxContentLightLevel, maxFrameAverageLightLevel);
+  }
+
   void setHdrBackground(const HdrBackground& background) override {
     if (mSurface == nullptr) return;
     graphics::gpu::WindowSurface::HdrBackground mapped;

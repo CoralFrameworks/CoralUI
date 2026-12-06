@@ -3100,6 +3100,12 @@ void Window::setSecureInputEnabled(const bool enabled) {
 backend::Device* Window::device() const noexcept {
   return mImpl != nullptr ? detail::deviceOf(*this) : nullptr;
 }
+void Window::setHdrStaticMetadata(const uint16_t maxContentLightLevel,
+        const uint16_t maxFrameAverageLightLevel) {
+  if (mImpl == nullptr || mImpl->platform == nullptr) return;
+  mImpl->platform->setHdrStaticMetadata(maxContentLightLevel, maxFrameAverageLightLevel);
+}
+
 void Window::setHdrBackground(HdrBackground background) {
   if (mImpl == nullptr || mImpl->platform == nullptr) return;
   mImpl->platform->setHdrBackground(background);
