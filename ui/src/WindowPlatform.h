@@ -366,6 +366,10 @@ class WindowPlatform {
     return OutputColorSpace::Srgb;
   }
 
+  /** Sets an HDR image to composite behind the SDR UI canvas on the next frame. */
+  virtual void setHdrBackground(const HdrBackground&) {}
+  virtual void clearHdrBackground() {}
+
   /** Submits the frame with only @p damage written; the rest is loaded from the previous frame. */
   virtual bool presentDamage(const Rect& damage) {
     (void)damage;

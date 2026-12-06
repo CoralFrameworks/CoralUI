@@ -19,6 +19,7 @@
 
 #include <coral/ui/ContentFrame.h>
 #include <coral/ui/ContentHost.h>
+#include <coral/ui/TextureColor.h>
 #include <coral/ui/Canvas.h>
 #include <coral/ui/Types.h>
 
@@ -26,6 +27,7 @@
 #include <coral/ui/RendererCapabilities.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -169,6 +171,19 @@ public:
   void recordContentFrame(const ContentFrame& frame, ContentHost::FrameFence fence) const;
 
   /**
+   * Requests an HDR texture behind the SDR canvas for this frame.
+   *
+   * The window takes it after the layer tree has drawn and forwards it to the presentation surface.
+   * Only one background is composed per frame; a later request replaces the earlier one.
+   */
+  void setHdrBackground(HdrBackground background) { mHdrBackground = std::move(background); }
+  [[nodiscard]] std::optional<HdrBackground> takeHdrBackground() {
+    std::optional<HdrBackground> background = std::move(mHdrBackground);
+    mHdrBackground.reset();
+    return background;
+  }
+
+  /**
    * Draws one line with the window's device-resolution text path.
    *
    * This is the API custom layers should use. The font and coordinates stay logical; the context's
@@ -187,6 +202,7 @@ private:
   std::shared_ptr<const RendererCapabilities> mCapabilities;
   std::vector<ContentFrame>* mContentFrames = nullptr;
   std::vector<ContentHost::FrameFence>* mContentFences = nullptr;
+  std::optional<HdrBackground> mHdrBackground;
 };
 
 } // namespace coral::ui

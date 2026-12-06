@@ -15,6 +15,7 @@
  */
 
 #include <coral/ui/Window.h>
+#include <coral/ui/WindowBackend.h>
 
 #include <coral/gpu/JobSystem.h>
 #include <coral/ui/CandidateListView.h>
@@ -1967,6 +1968,9 @@ struct WindowImpl final : detail::WindowHost {
       if (planMode) context.setPlanSink(&plannedItems);
       Layer::beginAnimationFrame();
       root->draw(context);
+      if (auto background = context.takeHdrBackground(); background.has_value()) {
+        platform->setHdrBackground(*background);
+      }
       if (planMode) {
         const auto collectOverlay = [&](Layer* overlay) {
           if (overlay == nullptr || !overlay->visible()) return;
@@ -2241,6 +2245,9 @@ struct WindowImpl final : detail::WindowHost {
       if (planMode) context.setPlanSink(&plannedItems);
       Layer::beginAnimationFrame();
       root->draw(context);
+      if (auto background = context.takeHdrBackground(); background.has_value()) {
+        platform->setHdrBackground(*background);
+      }
       if (planMode) {
         // ## The overlays are items of their own, and the last ones
         //
@@ -3089,6 +3096,20 @@ void Window::setSecureInputEnabled(const bool enabled) {
     mImpl->platform->setSecureInputEnabled(enabled);
   }
 }
+
+backend::Device* Window::device() const noexcept {
+  return mImpl != nullptr ? detail::deviceOf(*this) : nullptr;
+}
+void Window::setHdrBackground(HdrBackground background) {
+  if (mImpl == nullptr || mImpl->platform == nullptr) return;
+  mImpl->platform->setHdrBackground(background);
+}
+
+void Window::clearHdrBackground() {
+  if (mImpl == nullptr || mImpl->platform == nullptr) return;
+  mImpl->platform->clearHdrBackground();
+}
+
 
 float Window::displayHeadroom() const noexcept {
   return mImpl != nullptr && mImpl->platform != nullptr
