@@ -3758,6 +3758,13 @@ double Window::refreshHertz() const noexcept {
   return info.valid ? info.hertz : 0.0;
 }
 
+VsyncSample Window::vsyncSample() const noexcept {
+  if (mImpl == nullptr || mImpl->vblank == nullptr) return {};
+  VsyncSample sample;
+  sample.valid = mImpl->vblank->sampleVsync(sample.timeNs, sample.durationNs);
+  return sample;
+}
+
 double Window::lastFrameMilliseconds() const noexcept {
   return mImpl != nullptr ? mImpl->lastFrameMilliseconds : 0.0;
 }

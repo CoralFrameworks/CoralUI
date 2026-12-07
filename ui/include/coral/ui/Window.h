@@ -36,6 +36,7 @@
 #include <coral/ui/Undo.h>
 #include <coral/ui/WindowChrome.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -112,6 +113,13 @@ enum class OutputColorSpace : uint8_t {
   DisplayP3,
   ExtendedLinearP3,
   Hdr10Pq,
+};
+
+/** The display's most recent VSync, in the same monotonic base as SystemClock's nanoseconds. */
+struct VsyncSample {
+  bool valid = false;
+  int64_t timeNs = 0;
+  int64_t durationNs = 0;
 };
 
 struct FrameStatistics {
@@ -1323,6 +1331,14 @@ public:
 
   /** The clock's measured refresh, valid once the display source has warmed up. */
   [[nodiscard]] double refreshHertz() const noexcept;
+
+  /**
+   * The most recently observed VSync and refresh interval, if the platform exposes them.
+   *
+   * <p>A video presentation scheduler uses this to snap a frame release to the refresh that will
+   * show it. Platforms without an absolute VSync source return an invalid sample.
+   */
+  [[nodiscard]] VsyncSample vsyncSample() const noexcept;
 
   /** Wall-clock time of the last completed frame, in milliseconds. */
   [[nodiscard]] double lastFrameMilliseconds() const noexcept;
