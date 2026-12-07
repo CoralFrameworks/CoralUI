@@ -644,7 +644,20 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   set(FILEDIALOG_PLATFORM_SOURCE src/platform/darwin/FileDialogCocoa.mm)
 endif ()
 
-if (NOT APPLE OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+# The platform FrameTexture sink is the one implementation a platform selects here. Every sink owns
+# the same ring policy in FrameTexture.cpp and differs only in the platform transport it allocates.
+if (APPLE)
+  if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # iOS has neither Metal-on-IOSurface import plumbing nor a window device a UI can sample through.
+    target_sources(${TARGET} PRIVATE src/view/FrameTextureFallback.cpp)
+  endif ()
+elseif (WIN32)
+  # Direct3D 11 shared-texture ring, imported into the window's Vulkan device.
+  target_sources(${TARGET} PRIVATE src/view/FrameTextureWin32.cpp)
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # A ring of textures on the window's Vulkan device; Linux OpenGL has no import for one.
+  target_sources(${TARGET} PRIVATE src/view/FrameTextureLinux.cpp)
+else ()
   target_sources(${TARGET} PRIVATE src/view/FrameTextureFallback.cpp)
 endif ()
 

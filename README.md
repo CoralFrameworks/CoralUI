@@ -153,6 +153,7 @@ the wrapper checklist and the list of gaps are in
 | Capability | Windows | Linux X11 | Linux Wayland | macOS |
 |---|---|---|---|---|
 | Native window and GPU surface | Yes | Yes | Yes | Yes, titled `NSWindow` + `CAMetalLayer` content view |
+| Zero-copy media view (`TextureView`/`FrameTexture`) | Direct3D 11 shared-texture ring on Vulkan; no OpenGL import | Vulkan-device ring; no OpenGL path | Vulkan-device ring; no OpenGL path | IOSurface ring on Metal; no OpenGL path |
 | High-DPI scaling | Per-monitor v2 | Global DPI | Per-output scale, including fractional | Backing scale, per screen |
 | IME | IMM32 | IBus/XIM | `text-input` v1/v3 | `NSTextInputClient` (marked text, commit, candidates) |
 | Clipboard | Multi-MIME, files, PNG | Multi-MIME, PRIMARY, INCR | Per-MIME, PRIMARY | Multi-MIME, HTML, PNG, RTF, file URLs, custom MIME |

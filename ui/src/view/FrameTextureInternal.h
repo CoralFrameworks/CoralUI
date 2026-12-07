@@ -35,11 +35,16 @@ namespace coral::view::detail {
  * The shared `FrameTexture` owns the ring policy (slot rotation, frame sequence, the atomic front
  * index); a sink owns the platform objects and the GPU copy. Apple's sink allocates an IOSurface
  * ring, blits the producer's surface into a back slot on its own Metal queue and imports each slot
- * into the window's renderer device on first use. A backend without such an import provides no sink.
+ * into the window's renderer device on first use. The Windows sink allocates a ring of Direct3D 11
+ * shared textures, copies with a private D3D11 device and imports each slot into the window's
+ * Vulkan device. The Linux sink keeps the ring on the window's own Vulkan device, so a producer that
+ * renders with that device can write a slot directly and a foreign Vulkan image is copied with a
+ * one-shot command buffer. A backend without such a transport provides no sink.
  *
- * A sink is created and driven by one producer thread for `capture`, and by the view thread for
- * `image`; both may run concurrently on different slots, which is why `FrameTexture` takes a shared
- * lock around them and a unique lock around `configure`/`release`.
+ * A sink is created and driven by one thread for `capture` (the producer thread, or the window's
+ * renderer thread on Linux, where the ring lives on that device), and by the view thread for `image`;
+ * both may run concurrently on different slots, which is why `FrameTexture` takes a shared lock
+ * around them and a unique lock around `configure`/`release`.
  */
 class FrameTextureSink {
  public:
@@ -76,9 +81,10 @@ class FrameTextureSink {
 /**
  * Creates the sink for this platform, or null when the running backend cannot carry frames.
  *
- * This is the only platform selection point: the Apple translation unit answers with a Metal/
- * IOSurface sink; every other platform currently answers null, which makes `TextureView` fall back
- * to the direct `setTexture(graphics::ExternalImage)` path.
+ * This is the only platform selection point: Apple answers with a Metal/IOSurface sink, Windows with
+ * a Direct3D 11 sink over the Vulkan import, and Linux with a Vulkan-device ring. A backend the
+ * platform sink cannot drive (macOS OpenGL, Windows OpenGL, Linux OpenGL) answers null, which makes
+ * `TextureView` fall back to the direct `setTexture(graphics::ExternalImage)` path.
  */
 [[nodiscard]] std::unique_ptr<FrameTextureSink> createPlatformFrameTextureSink(backend::Device* device);
 

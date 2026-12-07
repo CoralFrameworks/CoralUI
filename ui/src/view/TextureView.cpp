@@ -160,14 +160,16 @@ TextureColorInfo TextureView::colorInfo() const {
   return mColor;
 }
 
-void TextureView::setBackground(bool background) {
-  if (mBackground == background) return;
+void TextureView::setBackground(const bool background) {
+  if (mBackground == background) {
+    return;
+  }
   mBackground = background;
   setNeedsPaint();
 }
 
 void TextureView::setImagePaint(Paint paint) {
-  mPaint = paint;
+  mPaint = std::move(paint);
   setNeedsPaint();
 }
 

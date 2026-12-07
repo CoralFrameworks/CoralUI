@@ -104,9 +104,12 @@ struct FrameTextureAccess;
  * - the view samples `sample()` and compares `frameSequence()` to tell a new frame from a repaint.
  *
  * The ring is what prevents preview jitter. A producer such as CoralPlayer's effect graph renders
- * every frame into one IOSurface; the compositor samples a `TextureView` at its own cadence, so it
- * can be reading the surface while the graph starts the next frame. Double or triple buffering keeps
- * the sampled slot stable until the producer has filled a different one.
+ * every frame into one platform surface; the compositor samples a `TextureView` at its own cadence, so
+ * it can be reading the surface while the graph starts the next frame. Double or triple buffering
+ * keeps the sampled slot stable until the producer has filled a different one. The transport differs
+ * per platform -- an IOSurface and a Metal blit on Apple, a Direct3D 11 shared-texture ring on
+ * Windows, a ring of textures on the window's Vulkan device on Linux -- while the slot rotation and
+ * the atomics are shared.
  *
  * ## Creation
  *
@@ -125,9 +128,16 @@ struct FrameTextureAccess;
  *
  * The published front slot and the frame sequence are atomics; the view reads them with acquire
  * semantics after the producer published with release semantics.
+ *
+ * On Linux the ring lives on the window's Vulkan device because the RHI has no dmabuf import there:
+ * `TextureView::createFrameTexture()`, `publish()` and `setDefaultBufferSize()` copy or allocate with
+ * that device and must run on the thread that owns it (the window's renderer thread). A producer that
+ * already renders with the same device should use `producerSurfaces()` and `publishProduced()`
+ * instead, which touch no device state and are safe on the producer thread. Windows and Apple copy
+ * through a transport of their own, so the general single-producer-thread contract applies there.
  */
 class FrameTexture final {
- public:
+public:
   /** Runs on the publishing thread; post to the UI thread before touching the layer tree. */
   using FrameAvailableCallback = std::function<void()>;
 
@@ -148,9 +158,10 @@ class FrameTexture final {
   /**
    * Resizes the ring, like `SurfaceTexture::setDefaultBufferSize`.
    *
-   * This re-allocates the attachment buffers. Call it on the producer thread before the first
-   * publish or after a stream resize; `publish()` also calls it automatically when a frame's size
-   * or format differs from the current description.
+   * This re-allocates the attachment buffers. Call it before the first publish or after a stream
+   * resize; `publish()` also calls it automatically when a frame's size or format differs from the
+   * current description. On Linux the new ring has to be created on the window's device, so call it
+   * on the renderer thread (the same thread `publish()` uses there).
    */
   bool setDefaultBufferSize(uint32_t width, uint32_t height);
 
@@ -165,6 +176,10 @@ class FrameTexture final {
   /**
    * Captures @p frame into the back ring slot and publishes it atomically.
    *
+   * The platform sink decides which surfaces it can capture: an IOSurface on Apple, an
+   * `ID3D11Texture2D` on Windows and a `VkImage` on the window's Vulkan device on Linux. A surface of
+   * another kind is refused, which is what the returned false reports.
+   *
    * Returns false when the frame is invalid, the platform sink refused it, or the ring could not
    * be reconfigured. A failed publish does not advance the frame sequence.
    */
@@ -176,6 +191,10 @@ class FrameTexture final {
    * <p>This is the zero-copy form of {@link publish}: a platform output node can render into one of
    * these surfaces and then call {@link publishProduced} for the same slot. The vector is empty when
    * the sink does not expose its slots, in which case the producer must use {@link publish}.
+   *
+   * <p>The handle depends on the platform: an `IOSurfaceRef` (Apple), an `ID3D11Texture2D*` whose
+   * `GetDevice()` names the sink's Direct3D device (Windows), or a `VkImage` on the window's Vulkan
+   * device (Linux). `FrameSurface::kind()` says which.
    */
   [[nodiscard]] std::vector<std::shared_ptr<coral::FrameSurface>> producerSurfaces() const;
 
@@ -252,7 +271,7 @@ class FrameTexture final {
    */
   void release();
 
- private:
+private:
   struct Impl;
 
   explicit FrameTexture(std::unique_ptr<Impl> impl);

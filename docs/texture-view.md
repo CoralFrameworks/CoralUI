@@ -84,7 +84,9 @@ texture->publishProduced(i);                       // no capture, no blit
 CoralPlayer's macOS output node uses this path: `AppleIOSurfaceOutputNode::createRing()` imports the
 slots once, writes each frame into the next one, and calls `publishProduced()` after submission.
 `publishProduced()` advances the same sequence and presentation state as `publish()`, so
-`presentLatest()` and the deferred-presentation rules still apply.
+`presentLatest()` and the deferred-presentation rules still apply. The Windows ring exposes each slot
+as an `ID3D11Texture2D*` (its `GetDevice()` names the sink's Direct3D device) and the Linux ring
+exposes a `VkImage` on the window's Vulkan device, so a platform output node can do the same.
 
 ## Deferred presentation
 
@@ -108,18 +110,65 @@ leaving the next frame with too few refreshes.
 ## Platform implementations
 
 `detail::createPlatformFrameTextureSink()` (internal, `ui/src/view/FrameTextureInternal.h`) is the only
-platform switch.
+platform switch. Every sink owns the same ring policy in `FrameTexture.cpp`; only the transport that
+holds a slot differs.
 
 | Platform | Sink | Status |
 |---|---|---|
 | macOS (Metal) | `FrameTextureDarwin.mm`: an IOSurface ring, a Metal blit on a private command queue, lazy `importNativeTexture(IOSurface)` into the window's renderer device | **implemented and tested** |
 | macOS (OpenGL) | none: an IOSurface cannot be bound as `GL_TEXTURE_2D` | `TextureView::createFrameTexture()` returns null |
-| Windows | none yet; CoralMedia has no consumer frame surface on this platform, and the app still uses its CPU readback path | fallback |
-| Linux | none yet | fallback |
+| Windows (Vulkan) | `FrameTextureWin32.cpp`: a ring of Direct3D 11 shared NT-handle textures, a `CopyResource` on a private D3D11 device followed by a GPU-event wait, lazy `importNativeTexture(Direct3D11Texture)` into the window's Vulkan device | **implemented and tested** |
+| Windows (OpenGL) | none: the OpenGL backend has no import for a Direct3D 11 texture | `TextureView::createFrameTexture()` returns null |
+| Linux (Vulkan) | `FrameTextureLinux.cpp`: a ring of textures on the window's own `VkDevice`; `publish()` imports the producer's `VkImage` and copies it with a one-shot command buffer, `producerSurfaces()`/`publishProduced()` avoid the copy | **implemented and tested** |
+| Linux (OpenGL) | none yet: the RHI has no dmabuf import on Linux, and a GL texture ring would need a context shared with the window | `TextureView::createFrameTexture()` returns null |
 
 When `createFrameTexture()` returns null, the view keeps the direct
 `setTexture(graphics::ExternalImage)` path. That path is also what a caller uses when it already owns
 a stable device texture.
+
+### Windows: a Direct3D 11 ring behind a Vulkan window
+
+The Windows counterpart of a shared IOSurface is a Direct3D 11 texture created with
+`D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`; that is the one
+Direct3D object the Vulkan backend accepts through
+`importNativeTexture(NativeTextureKind::Direct3D11Texture)`. Every ring slot is such a texture, so the
+same allocation is written by `publish()` and sampled by the window device with no CPU copy.
+
+`capture()` accepts a `FrameSurfaceKind::Direct3D11Texture` frame and copies it into the back slot
+with the sink's own D3D11 device. A texture already on another device is opened through its shared NT
+handle first, which is why the producer must have created it with the shared flags. The copy is
+followed by a `D3D11_QUERY_EVENT` wait, so a publish returns only once the slot is stable -- the same
+contract the Apple sink gets from `MTLCommandBuffer::waitUntilCompleted`.
+
+A shared NT-handle texture also carries a keyed mutex, and the sink uses key 0 as the publish token:
+it acquires the producer's texture and the slot, copies, waits for the GPU, then releases both. A
+producer that writes a texture it shares with the view is expected to release key 0 after its
+submission (the Windows test producer does exactly that), which is what makes its writes visible to
+the copying device. `publishProduced()` bypasses the copy and the mutex, so a producer that renders
+into a slot directly must observe its own fence before calling it.
+
+`producerSurfaces()` returns each slot's `ID3D11Texture2D*`. An output node can call `GetDevice()` on
+it to render straight into the ring and then call `publishProduced()`, which is the zero-copy path.
+
+### Linux: the ring lives on the window's Vulkan device
+
+Linux has no IOSurface: the RHI's only Vulkan import is `NativeTextureKind::VulkanImage`, and a
+dmabuf import does not exist. The sink therefore allocates its ring directly on the window's
+`VkDevice`:
+
+- `configure()` creates one RHI texture per slot, sampled and renderable, and `image()` returns those
+  handles directly. No import is involved on the view side.
+- `surface()` exposes each slot's `VkImage`, so a producer that renders with the same device can write
+  the slot and publish it with `publishProduced()` -- no copy. This is the preferred Linux path.
+- `publish()` accepts a `FrameSurfaceKind::VulkanImage` frame whose image belongs to the window
+  device, imports it and copies it into the back slot with a transient command buffer that is
+  submitted and waited on before the publish returns.
+
+Because that copy uses the window's device, on Linux `TextureView::createFrameTexture()`, `publish()`
+(and a resize through `publish()`/`setDefaultBufferSize()`) must run on the device's renderer thread,
+not an arbitrary producer thread -- this matters for a window whose `RenderHostKind` is
+`RenderThread`. `publishProduced()` touches only atomics and keeps the general producer-thread
+contract.
 
 Imported textures are destroyed by the explicit `FrameTexture::release()`, which the caller issues
 while the window's renderer device is alive. The destructor only releases the ring's platform
@@ -167,4 +216,8 @@ texture->publish(std::move(frame));
 The Apple path is covered by `ui/tests/test_FrameTextureDarwin.cpp`, which publishes a CPU-filled
 IOSurface through the ring and checks that a `TextureView` snapshot shows the red frame; a second test
 publishes two frames before one window frame and checks that the view samples the latest published
-slot.
+slot. The Windows and Linux sinks have the equivalent end-to-end tests in
+`ui/tests/test_FrameTextureWin32.cpp` and `ui/tests/test_FrameTextureLinux.cpp`: each renders a
+producer frame on the platform transport, publishes it, runs one window frame and inspects the
+snapshot, including the two-publishes-before-one-frame ordering case. The Linux suite is verified
+under WSLg (Vulkan over the WSLg Wayland compositor).

@@ -37,7 +37,7 @@ uint32_t slotCount(const FrameBufferCount count) noexcept {
   return static_cast<uint32_t>(count);
 }
 
-} // namespace
+} // namespace anonymous
 
 struct FrameTexture::Impl {
   std::unique_ptr<detail::FrameTextureSink> sink;
@@ -102,7 +102,14 @@ void FrameTexture::setColorInfo(coral::ui::TextureColorInfo color) {
 
 bool FrameTexture::configureLocked(const FrameTextureDescription& description) {
   if (mImpl == nullptr || mImpl->sink == nullptr || !description.isValid()) return false;
-  if (!mImpl->sink->configure(description)) return false;
+  if (!mImpl->sink->configure(description)) {
+    // A failed (re)configure leaves no usable ring: a failed configure drops the old slots. Mark the
+    // texture unconfigured so the next publish retries instead of feeding a ring that is not there.
+    mImpl->configured = false;
+    mImpl->hasFrame.store(false, std::memory_order_release);
+    mImpl->hasPresented.store(false, std::memory_order_release);
+    return false;
+  }
   mImpl->description = description;
   mImpl->color = description.color;
   mImpl->configured = true;
@@ -367,8 +374,11 @@ std::shared_ptr<FrameTexture> createFrameTexture(
         std::shared_ptr<coral::ui::RendererDevice> device,
         const FrameTextureDescription& description) {
   if (device == nullptr || !device->valid()) return nullptr;
-  return FrameTextureAccess::make(createPlatformFrameTextureSink(coral::ui::detail::deviceOf(*device)),
-          std::move(device), description);
+  // Resolve the raw device before handing `device` to `make`: argument evaluation order is
+  // unspecified, and a move of the shared_ptr into `make` before this dereference would leave
+  // `*device` naming a moved-from handle.
+  backend::Device* const raw = coral::ui::detail::deviceOf(*device);
+  return FrameTextureAccess::make(createPlatformFrameTextureSink(raw), std::move(device), description);
 }
 
 std::shared_ptr<FrameTexture> createFrameTextureWithSink(

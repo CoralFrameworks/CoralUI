@@ -45,6 +45,7 @@ struct SinkState {
   uint32_t clearCount = 0;
   uint32_t releaseCount = 0;
   bool rejectNextCapture = false;
+  bool rejectNextConfigure = false;
   uint32_t slotCount = 0;
 };
 
@@ -54,6 +55,10 @@ class FakeSink final : public coral::view::detail::FrameTextureSink {
 
   bool configure(const FrameTextureDescription& description) override {
     if (!description.isValid()) return false;
+    if (mState->rejectNextConfigure) {
+      mState->rejectNextConfigure = false;
+      return false;
+    }
     mState->description = description;
     mState->configureCount += 1;
     mState->slotCount = static_cast<uint32_t>(description.buffers);
@@ -289,6 +294,26 @@ TEST(FrameTexture, AResizeReconfiguresTheRing) {
   EXPECT_EQ(fixture.state->configureCount, 2u) << "a different size has to rebuild the slots";
   EXPECT_EQ(fixture.texture->description().width, 32u);
   EXPECT_EQ(fixture.texture->description().height, 16u);
+}
+
+TEST(FrameTexture, AFailedResizeLeavesTheTextureReconfigurable) {
+  Fixture fixture;
+  ASSERT_NE(fixture.texture, nullptr);
+  ASSERT_TRUE(fixture.texture->publish(makeFrame()));
+  ASSERT_EQ(fixture.texture->frameSequence(), 1u);
+
+  fixture.state->rejectNextConfigure = true;
+  EXPECT_FALSE(fixture.texture->publish(makeFrame(32, 16)))
+          << "the sink refused the reconfigure, so the frame must be dropped";
+  EXPECT_FALSE(fixture.texture->hasFrame()) << "the old ring no longer exists";
+  EXPECT_EQ(fixture.texture->droppedFrameCount(), 1u);
+
+  // The failed configure must not leave the texture believing it still has the old ring: the next
+  // publish has to try again, and once the sink accepts it the sequence continues.
+  EXPECT_TRUE(fixture.texture->publish(makeFrame(32, 16)));
+  EXPECT_EQ(fixture.state->configureCount, 2u) << "the retry is the second successful configure";
+  EXPECT_TRUE(fixture.texture->hasFrame());
+  EXPECT_EQ(fixture.texture->frameSequence(), 2u);
 }
 
 TEST(FrameTexture, TheFrameAvailableCallbackRunsAfterEveryPublish) {

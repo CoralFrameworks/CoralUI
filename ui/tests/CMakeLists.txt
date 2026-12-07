@@ -64,6 +64,18 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   target_link_libraries(test_ui PRIVATE ${IOSURFACE_FRAMEWORK} ${COREFOUNDATION_FRAMEWORK})
 endif ()
 
+if (WIN32)
+  # The Windows sink is a Direct3D 11 ring; the test has to build a real shared texture producer.
+  target_sources(test_ui PRIVATE test_FrameTextureWin32.cpp)
+  target_link_libraries(test_ui PRIVATE d3d11)
+endif ()
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # The Linux sink is a ring on the window's Vulkan device; the test renders a producer frame on that
+  # same device, so the frame transport is exercised without a second API.
+  target_sources(test_ui PRIVATE test_FrameTextureLinux.cpp)
+endif ()
+
 target_link_libraries(test_ui PRIVATE coral-ui coral-mvvm gtest)
 if (CORAL_DBUS_FOUND AND TARGET PkgConfig::CORAL_DBUS)
   target_link_libraries(test_ui PRIVATE PkgConfig::CORAL_DBUS)

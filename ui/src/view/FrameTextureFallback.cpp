@@ -22,9 +22,9 @@ std::unique_ptr<FrameTextureSink> createPlatformFrameTextureSink(backend::Device
   // The platform ring is what lets a `TextureView` sample a producer's surface without tearing.
   // A backend that has no native-to-RHI import for the platform's frame surface cannot provide it;
   // `TextureView::createFrameTexture` then returns null and the caller keeps the direct
-  // `setTexture()` path.
-  // The Windows (D3D11 shared texture) and Linux (GL texture / dmabuf) sinks are the next ports;
-  // both need a producer-side surface type before the copy has a handle to import.
+  // `setTexture()` path. This translation unit is the answer for the platforms with no sink of their
+  // own (iOS and any platform without a media view backend): Apple, Windows and Linux select their
+  // sink in ui/CMakeLists.txt.
   (void) device;
   return nullptr;
 }
