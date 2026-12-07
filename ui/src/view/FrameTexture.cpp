@@ -51,9 +51,13 @@ struct FrameTexture::Impl {
   uint32_t back = 0;
 
   std::atomic<uint32_t> front { 0 };
+  std::atomic<uint32_t> presented { 0 };
   std::atomic<uint64_t> sequence { 0 };
+  std::atomic<uint64_t> presentedSequence { 0 };
   std::atomic<uint64_t> dropped { 0 };
   std::atomic<bool> hasFrame { false };
+  std::atomic<bool> hasPresented { false };
+  std::atomic<bool> deferredPresentation { false };
 
   mutable std::mutex callbackMutex;
   FrameAvailableCallback frameAvailable;
@@ -107,6 +111,7 @@ bool FrameTexture::configureLocked(const FrameTextureDescription& description) {
   // an older sequence still sees the next publish as new.
   mImpl->front.store(0, std::memory_order_release);
   mImpl->hasFrame.store(false, std::memory_order_release);
+  mImpl->hasPresented.store(false, std::memory_order_release);
   return true;
 }
 
@@ -169,9 +174,16 @@ bool FrameTexture::publish(FrameTextureFrame frame) {
   // Publish with release: a view that acquire-loads the slot sees the completed capture and the
   // colour description above.
   mImpl->front.store(slot, std::memory_order_release);
-  mImpl->sequence.fetch_add(1, std::memory_order_acq_rel);
+  const uint64_t publishedSequence =
+          mImpl->sequence.fetch_add(1, std::memory_order_acq_rel) + 1;
   mImpl->hasFrame.store(true, std::memory_order_release);
-  notifyFrameAvailable();
+  if (!mImpl->deferredPresentation.load(std::memory_order_acquire) ||
+      !mImpl->hasPresented.load(std::memory_order_acquire)) {
+    mImpl->presented.store(slot, std::memory_order_release);
+    mImpl->presentedSequence.store(publishedSequence, std::memory_order_release);
+    mImpl->hasPresented.store(true, std::memory_order_release);
+    notifyFrameAvailable();
+  }
   return true;
 }
 
@@ -179,18 +191,85 @@ graphics::ExternalImage FrameTexture::image() {
   if (mImpl == nullptr) return {};
   const std::shared_lock lock(mImpl->mutex);
   if (mImpl->sink == nullptr || !mImpl->hasFrame.load(std::memory_order_acquire)) return {};
-  return mImpl->sink->image(mImpl->front.load(std::memory_order_acquire));
+  const uint32_t slot = mImpl->hasPresented.load(std::memory_order_acquire)
+          ? mImpl->presented.load(std::memory_order_acquire)
+          : mImpl->front.load(std::memory_order_acquire);
+  return mImpl->sink->image(slot);
 }
 
 FrameTextureSample FrameTexture::sample() {
   if (mImpl == nullptr) return {};
   const std::shared_lock lock(mImpl->mutex);
   if (mImpl->sink == nullptr || !mImpl->hasFrame.load(std::memory_order_acquire)) return {};
+  const bool presented = mImpl->hasPresented.load(std::memory_order_acquire);
   FrameTextureSample sample;
-  sample.image = mImpl->sink->image(mImpl->front.load(std::memory_order_acquire));
+  sample.image = mImpl->sink->image(
+          presented ? mImpl->presented.load(std::memory_order_acquire)
+                    : mImpl->front.load(std::memory_order_acquire));
   sample.color = mImpl->color;
-  sample.sequence = mImpl->sequence.load(std::memory_order_acquire);
+  sample.sequence = presented
+          ? mImpl->presentedSequence.load(std::memory_order_acquire)
+          : mImpl->sequence.load(std::memory_order_acquire);
   return sample;
+}
+
+void FrameTexture::setDeferredPresentation(const bool deferred) {
+  if (mImpl == nullptr) return;
+  {
+    mImpl->deferredPresentation.store(deferred, std::memory_order_release);
+  }
+  if (!deferred) (void) presentLatest();
+}
+
+std::vector<std::shared_ptr<coral::FrameSurface>> FrameTexture::producerSurfaces() const {
+  std::vector<std::shared_ptr<coral::FrameSurface>> surfaces;
+  if (mImpl == nullptr) return surfaces;
+  const std::shared_lock lock(mImpl->mutex);
+  if (mImpl->sink == nullptr || !mImpl->configured) return surfaces;
+  const uint32_t count = slotCount(mImpl->description.buffers);
+  surfaces.reserve(count);
+  for (uint32_t slot = 0; slot < count; ++slot) {
+    surfaces.push_back(mImpl->sink->surface(slot));
+  }
+  return surfaces;
+}
+
+bool FrameTexture::publishProduced(const uint32_t slot) {
+  if (mImpl == nullptr) return false;
+  uint64_t publishedSequence = 0;
+  {
+    const std::shared_lock lock(mImpl->mutex);
+    if (mImpl->sink == nullptr || !mImpl->configured) return false;
+    if (slot >= slotCount(mImpl->description.buffers)) return false;
+  }
+  mImpl->front.store(slot, std::memory_order_release);
+  publishedSequence = mImpl->sequence.fetch_add(1, std::memory_order_acq_rel) + 1;
+  mImpl->hasFrame.store(true, std::memory_order_release);
+  if (!mImpl->deferredPresentation.load(std::memory_order_acquire) ||
+      !mImpl->hasPresented.load(std::memory_order_acquire)) {
+    mImpl->presented.store(slot, std::memory_order_release);
+    mImpl->presentedSequence.store(publishedSequence, std::memory_order_release);
+    mImpl->hasPresented.store(true, std::memory_order_release);
+    notifyFrameAvailable();
+  }
+  return true;
+}
+
+bool FrameTexture::presentLatest() {
+  if (mImpl == nullptr) return false;
+  uint32_t slot = 0;
+  uint64_t sequence = 0;
+  {
+    const std::shared_lock lock(mImpl->mutex);
+    if (mImpl->sink == nullptr || !mImpl->hasFrame.load(std::memory_order_acquire)) return false;
+    slot = mImpl->front.load(std::memory_order_acquire);
+    sequence = mImpl->sequence.load(std::memory_order_acquire);
+  }
+  mImpl->presented.store(slot, std::memory_order_release);
+  mImpl->presentedSequence.store(sequence, std::memory_order_release);
+  mImpl->hasPresented.store(true, std::memory_order_release);
+  notifyFrameAvailable();
+  return true;
 }
 
 coral::ui::TextureColorInfo FrameTexture::colorInfo() const {
@@ -201,6 +280,13 @@ coral::ui::TextureColorInfo FrameTexture::colorInfo() const {
 
 uint64_t FrameTexture::frameSequence() const noexcept {
   return mImpl != nullptr ? mImpl->sequence.load(std::memory_order_acquire) : 0;
+}
+
+uint64_t FrameTexture::presentedFrameSequence() const noexcept {
+  if (mImpl == nullptr) return 0;
+  return mImpl->hasPresented.load(std::memory_order_acquire)
+          ? mImpl->presentedSequence.load(std::memory_order_acquire)
+          : 0;
 }
 
 uint64_t FrameTexture::droppedFrameCount() const noexcept {
@@ -232,6 +318,7 @@ void FrameTexture::clear() {
   const std::unique_lock lock(mImpl->mutex);
   if (mImpl->sink != nullptr) mImpl->sink->clear();
   mImpl->hasFrame.store(false, std::memory_order_release);
+  mImpl->hasPresented.store(false, std::memory_order_release);
 }
 
 void FrameTexture::release() {
@@ -243,6 +330,7 @@ void FrameTexture::release() {
   mImpl->device.reset();
   mImpl->configured = false;
   mImpl->hasFrame.store(false, std::memory_order_release);
+  mImpl->hasPresented.store(false, std::memory_order_release);
 }
 
 void FrameTexture::shutdown() {
@@ -254,6 +342,7 @@ void FrameTexture::shutdown() {
   mImpl->device.reset();
   mImpl->configured = false;
   mImpl->hasFrame.store(false, std::memory_order_release);
+  mImpl->hasPresented.store(false, std::memory_order_release);
 }
 
 namespace detail {

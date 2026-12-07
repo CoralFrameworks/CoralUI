@@ -131,6 +131,25 @@ IOSurfaceRef createSurface(const uint32_t width, const uint32_t height,
  * import into the window device is lazy and happens on the view thread, because the RHI device's
  * resource creation must stay on the thread that owns the device.
  */
+/** A borrowed IOSurface slot exposed to an effect output node. */
+class IOSurfaceFrameSurface final : public coral::FrameSurface {
+ public:
+  explicit IOSurfaceFrameSurface(IOSurfaceRef surface) : mSurface(surface) {
+    if (mSurface != nullptr) CFRetain(mSurface);
+  }
+  ~IOSurfaceFrameSurface() override {
+    if (mSurface != nullptr) CFRelease(mSurface);
+  }
+
+  [[nodiscard]] void* getInstance() const override { return mSurface; }
+  [[nodiscard]] bool isValid() const override { return mSurface != nullptr; }
+  [[nodiscard]] FrameSurfaceKind kind() const override { return FrameSurfaceKind::IOSurface; }
+  void release() override { /* shared ownership releases the wrapper */ }
+
+ private:
+  IOSurfaceRef mSurface = nullptr;
+};
+
 class DarwinFrameTextureSink final : public FrameTextureSink {
  public:
   explicit DarwinFrameTextureSink(backend::Device* device) : mDevice(device) {
@@ -225,6 +244,12 @@ class DarwinFrameTextureSink final : public FrameTextureSink {
       [commandBuffer waitUntilCompleted];
       return commandBuffer.status != MTLCommandBufferStatusError;
     }
+  }
+
+  std::shared_ptr<coral::FrameSurface> surface(const uint32_t slot) override {
+    const std::lock_guard lock(mImageMutex);
+    if (slot >= mSlots.size() || mSlots[slot].surface == nullptr) return nullptr;
+    return std::make_shared<IOSurfaceFrameSurface>(mSlots[slot].surface);
   }
 
   [[nodiscard]] graphics::ExternalImage image(const uint32_t slot) override {

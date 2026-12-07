@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace coral::view {
 
@@ -39,6 +40,8 @@ namespace coral::view {
 enum class FrameBufferCount : uint8_t {
   Double = 2,
   Triple = 3,
+  /** Four slots for a producer that publishes repeated display-rate frames while the view holds a source frame. */
+  Quad = 4,
 };
 
 /** What the frames in a `FrameTexture` look like. */
@@ -117,6 +120,7 @@ struct FrameTextureAccess;
  * |---|---|
  * | `create` / `release` / `image` / `sample` | UI thread |
  * | `publish` / `setDefaultBufferSize` | producer thread (one producer; do not call concurrently) |
+ * | `setDeferredPresentation` / `presentLatest` | UI thread |
  * | `setFrameAvailableCallback` | UI thread |
  *
  * The published front slot and the frame sequence are atomics; the view reads them with acquire
@@ -166,6 +170,41 @@ class FrameTexture final {
    */
   bool publish(FrameTextureFrame frame);
 
+  /**
+   * The ring slots a producer can render into directly.
+   *
+   * <p>This is the zero-copy form of {@link publish}: a platform output node can render into one of
+   * these surfaces and then call {@link publishProduced} for the same slot. The vector is empty when
+   * the sink does not expose its slots, in which case the producer must use {@link publish}.
+   */
+  [[nodiscard]] std::vector<std::shared_ptr<coral::FrameSurface>> producerSurfaces() const;
+
+  /**
+   * Publishes a slot that the producer already rendered into.
+   *
+   * @param slot The slot index from {@link producerSurfaces}.
+   * @return false when the texture is not configured or the slot is out of range. No copy runs.
+   */
+  bool publishProduced(uint32_t slot);
+
+  /**
+   * Chooses whether a publish also presents the new slot to the view.
+   *
+   * The default is true: a still image or a paused preview is visible as soon as it is published.
+   * A video host that wants to release the frame at a display VSync sets it to false, calls
+   * `presentLatest()` from its frame callback when the frame is due, and keeps the previous slot
+   * visible until then. The first frame is still presented immediately so the view never starts
+   * blank.
+   */
+  void setDeferredPresentation(bool deferred);
+
+  /**
+   * Makes the most recently published slot the presented one and requests a repaint.
+   *
+   * @return true when there is a published frame to present.
+   */
+  bool presentLatest();
+
   /** The image of the currently published slot, or an invalid image when none was published. */
   [[nodiscard]] graphics::ExternalImage image();
 
@@ -186,6 +225,9 @@ class FrameTexture final {
    * Zero means no frame has been published; the counter only grows.
    */
   [[nodiscard]] uint64_t frameSequence() const noexcept;
+
+  /** The sequence of the slot the view is actually sampling. */
+  [[nodiscard]] uint64_t presentedFrameSequence() const noexcept;
 
   /** The number of publishes the sink refused since creation. */
   [[nodiscard]] uint64_t droppedFrameCount() const noexcept;

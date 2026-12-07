@@ -51,6 +51,11 @@ class FrameTextureSink {
   /** Copies @p frame into @p slot. Called on the producer thread with a frame that is complete. */
   virtual bool capture(uint32_t slot, const FrameTextureFrame& frame) = 0;
 
+  /** The platform surface backing @p slot, or null when this sink does not expose one. */
+  [[nodiscard]] virtual std::shared_ptr<coral::FrameSurface> surface(uint32_t /*slot*/) {
+    return nullptr;
+  }
+
   /** The image of @p slot, imported into the window device on first call (view thread). */
   [[nodiscard]] virtual graphics::ExternalImage image(uint32_t slot) = 0;
 

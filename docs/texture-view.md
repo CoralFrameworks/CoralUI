@@ -9,7 +9,7 @@ CoralUI provides the pair an Android application knows as `TextureView` + `Surfa
 | `android.graphics.SurfaceTexture` | `coral::view::FrameTexture` (`<coral/view/FrameTexture.h>`) |
 | `SurfaceTexture.getSurface()` | `FrameTextureFrame::surface` (a `coral::FrameSurface`) |
 | `SurfaceTexture.updateTexImage()` | `FrameTexture::publish()` captures the producer frame and publishes the slot atomically |
-| `SurfaceTexture.getFrameNumber()` | `FrameTexture::frameSequence()` |
+| `SurfaceTexture.getFrameNumber()` | `FrameTexture::frameSequence()` / `presentedFrameSequence()` |
 | `SurfaceTexture.setOnFrameAvailableListener()` | `FrameTexture::setFrameAvailableCallback()` |
 | `TextureView.setSurfaceTexture()` | `TextureView::setFrameTexture()` |
 
@@ -67,6 +67,43 @@ publish(frame)
   `image()` and `release()` are the view thread's calls. A sink's `capture()` and `image()` may
   overlap on *different* slots, which is why `FrameTexture` takes a shared lock around them and a
   unique lock around configure/release.
+
+## Producer-owned ring (zero copy)
+
+A producer that can render into an IOSurface directly does not have to call `publish(frame)` and pay
+for the sink's copy. `producerSurfaces()` exposes the ring slots as `coral::FrameSurface` handles.
+The producer renders into one slot, then calls `publishProduced(slot)`:
+
+```cpp
+auto texture = view->createFrameTexture(description);
+const auto slots = texture->producerSurfaces();   // one FrameSurface per ring slot
+// render the graph's final frame into slots[i] on the producer thread
+texture->publishProduced(i);                       // no capture, no blit
+```
+
+CoralPlayer's macOS output node uses this path: `AppleIOSurfaceOutputNode::createRing()` imports the
+slots once, writes each frame into the next one, and calls `publishProduced()` after submission.
+`publishProduced()` advances the same sequence and presentation state as `publish()`, so
+`presentLatest()` and the deferred-presentation rules still apply.
+
+## Deferred presentation
+
+`publish()` captures and publishes immediately, which is right for a still image or a paused preview.
+A video host that wants to hit a specific display refresh uses:
+
+```cpp
+texture->setDeferredPresentation(true);   // after creation, on the UI thread
+...
+texture->publish(frame);                  // copy into the ring, do not swap the visible slot
+// later, from the display-link/frame callback when the release helper says the frame is due:
+texture->presentLatest();                 // make the newest published slot visible
+```
+
+The first publish is still presented, so the view never starts blank. `sample()`, `image()` and the
+view keep using the previous presented slot until `presentLatest()` runs. `presentedFrameSequence()`
+reports that slot's sequence. This lets a player publish a frame as soon as the GPU has finished it,
+then release it at the VSync selected by `VideoFrameReleaseHelper` instead of showing it early and
+leaving the next frame with too few refreshes.
 
 ## Platform implementations
 

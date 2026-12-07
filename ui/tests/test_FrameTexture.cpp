@@ -137,6 +137,16 @@ TEST(FrameTexture, ATripleRingRotatesThreeSlots) {
   EXPECT_EQ(fixture.texture->bufferCount(), 3u);
 }
 
+TEST(FrameTexture, AQuadRingRotatesFourSlots) {
+  Fixture fixture(FrameBufferCount::Quad);
+  ASSERT_NE(fixture.texture, nullptr);
+  for (int index = 0; index < 6; ++index) EXPECT_TRUE(fixture.texture->publish(makeFrame()));
+
+  const std::vector<uint32_t> expected { 0, 1, 2, 3, 0, 1 };
+  EXPECT_EQ(fixture.state->captures, expected);
+  EXPECT_EQ(fixture.texture->bufferCount(), 4u);
+}
+
 TEST(FrameTexture, ADoubleRingRotatesTwoSlots) {
   Fixture fixture(FrameBufferCount::Double);
   ASSERT_NE(fixture.texture, nullptr);
@@ -167,6 +177,77 @@ TEST(FrameTexture, ThePublishedSlotIsWhatTheViewSamples) {
   ASSERT_TRUE(sample.valid());
   EXPECT_EQ(sample.sequence, fixture.texture->frameSequence());
   EXPECT_EQ(sample.image.texture.index, 2u) << "sample() reads the same atomic front as image()";
+}
+
+TEST(FrameTexture, ProducerCanPublishAnAlreadyRenderedSlot) {
+  Fixture fixture;
+  ASSERT_NE(fixture.texture, nullptr);
+  fixture.texture->setDeferredPresentation(true);
+
+  EXPECT_TRUE(fixture.texture->publishProduced(0));
+  coral::view::FrameTextureSample sample = fixture.texture->sample();
+  ASSERT_TRUE(sample.valid());
+  EXPECT_EQ(sample.image.texture.index, 1u);
+  EXPECT_EQ(sample.sequence, 1u);
+
+  EXPECT_TRUE(fixture.texture->presentLatest());
+  EXPECT_TRUE(fixture.texture->publishProduced(1));
+  EXPECT_TRUE(fixture.texture->presentLatest());
+  sample = fixture.texture->sample();
+  ASSERT_TRUE(sample.valid());
+  EXPECT_EQ(sample.image.texture.index, 2u);
+  EXPECT_EQ(sample.sequence, 2u);
+  EXPECT_TRUE(fixture.state->captures.empty()) << "a produced slot must not be copied";
+}
+
+TEST(FrameTexture, ProducerSurfacesExposeTheRingSlots) {
+  Fixture fixture(FrameBufferCount::Triple);
+  ASSERT_NE(fixture.texture, nullptr);
+  const auto surfaces = fixture.texture->producerSurfaces();
+  EXPECT_EQ(surfaces.size(), 3u);
+}
+
+TEST(FrameTexture, DeferredPresentationHoldsThePreviousSlotUntilPresented) {
+  Fixture fixture;
+  ASSERT_NE(fixture.texture, nullptr);
+  fixture.texture->setDeferredPresentation(true);
+
+  // The first publish is still presented immediately so the view never starts blank.
+  EXPECT_TRUE(fixture.texture->publish(makeFrame()));
+  coral::view::FrameTextureSample sample = fixture.texture->sample();
+  ASSERT_TRUE(sample.valid());
+  EXPECT_EQ(sample.image.texture.index, 1u);
+  EXPECT_EQ(sample.sequence, 1u);
+
+  // The second publish is captured into the ring but not shown until the host presents it.
+  EXPECT_TRUE(fixture.texture->publish(makeFrame()));
+  sample = fixture.texture->sample();
+  ASSERT_TRUE(sample.valid());
+  EXPECT_EQ(sample.image.texture.index, 1u);
+  EXPECT_EQ(sample.sequence, 1u);
+  EXPECT_EQ(fixture.texture->frameSequence(), 2u);
+  EXPECT_EQ(fixture.texture->presentedFrameSequence(), 1u);
+
+  EXPECT_TRUE(fixture.texture->presentLatest());
+  sample = fixture.texture->sample();
+  ASSERT_TRUE(sample.valid());
+  EXPECT_EQ(sample.image.texture.index, 2u);
+  EXPECT_EQ(sample.sequence, 2u);
+  EXPECT_EQ(fixture.texture->presentedFrameSequence(), 2u);
+}
+
+TEST(FrameTexture, DisablingDeferredPresentationShowsTheLatestFrame) {
+  Fixture fixture;
+  ASSERT_NE(fixture.texture, nullptr);
+  fixture.texture->setDeferredPresentation(true);
+  EXPECT_TRUE(fixture.texture->publish(makeFrame()));
+  EXPECT_TRUE(fixture.texture->publish(makeFrame()));
+
+  fixture.texture->setDeferredPresentation(false);
+  const coral::view::FrameTextureSample sample = fixture.texture->sample();
+  ASSERT_TRUE(sample.valid());
+  EXPECT_EQ(sample.image.texture.index, 2u);
+  EXPECT_EQ(sample.sequence, 2u);
 }
 
 TEST(FrameTexture, ASampleOfAnEmptyTextureIsInvalid) {
