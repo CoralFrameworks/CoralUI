@@ -27,6 +27,10 @@
 #include <memory>
 #include <utility>
 
+namespace graphics {
+class Image;
+} // namespace graphics
+
 namespace coral::view {
 
 /**
@@ -39,9 +43,13 @@ namespace coral::view {
  *   double/triple-buffered ring. This is the path a player uses: the producer publishes into the
  *   `FrameTexture`, and the view only reads the published slot;
  * - a borrowed `graphics::ExternalImage`, for a producer that already owns a stable texture and
- *   wants to hand it over directly.
+ *   wants to hand it over directly;
+ * - a CPU `graphics::Image` fallback (`setImage`), for a producer that only has decoded pixels or a
+ *   window device that cannot import the platform texture. It is drawn into the same canvas at the
+ *   same fitted rectangle, so a host keeps one video control instead of pairing this view with a
+ *   separate image layer.
  *
- * The view never copies a frame. Whichever source is current, the texture is recorded as an
+ * The view never copies a GPU frame. Whichever source is current, the texture is recorded as an
  * external-image command in the normal layer order, so the UI canvas composites it with the rest of
  * the layer tree on the same device.
  *
@@ -55,7 +63,7 @@ namespace coral::view {
 class TextureView final : public coral::ui::Layer {
 public:
   TextureView();
-  explicit TextureView(graphics::ExternalImage image, std::shared_ptr<void> owner = {},
+  explicit TextureView(const graphics::ExternalImage& image, std::shared_ptr<void> owner = {},
     coral::ui::TextureColorInfo color = {});
   ~TextureView() override;
 
@@ -68,6 +76,18 @@ public:
   void clearTexture();
 
   /**
+   * Shows a CPU image when the view has no texture source.
+   *
+   * This is the fallback for a producer that only has decoded pixels (a readback path or a backend
+   * whose window device cannot import a platform texture). The image is sampled into the canvas
+   * with the same fit/fill/stretch rule as a texture, so a host can keep one `TextureView` for
+   * every source instead of pairing it with a separate image layer. A `FrameTexture` or an
+   * external texture always wins over the fallback; passing null removes it.
+   */
+  void setImage(std::shared_ptr<const graphics::Image> image);
+  [[nodiscard]] bool hasImage() const noexcept { return mImageFallback != nullptr; }
+
+  /**
    * Creates a `FrameTexture` on this view's window renderer and makes it the current source.
    *
    * This is the preferred way to produce a frame surface: the GUI API never names a backend device,
@@ -75,8 +95,7 @@ public:
    * attached to a window, the window has no renderer device, or the backend cannot import the
    * platform surface (in which case the view keeps the direct `setTexture()` path).
    */
-  [[nodiscard]] std::shared_ptr<FrameTexture> createFrameTexture(
-    const FrameTextureDescription& description);
+  [[nodiscard]] std::shared_ptr<FrameTexture> createFrameTexture(const FrameTextureDescription& description);
 
   /**
    * Samples @p texture instead of a borrowed image.
@@ -128,8 +147,10 @@ public:
 private:
   [[nodiscard]] coral::ui::Rect contentRect() const;
   [[nodiscard]] coral::ui::Size sourceSize() const;
+  void drawFallbackImage(coral::ui::RenderContext& context);
 
   std::shared_ptr<FrameTexture> mFrameTexture;
+  std::shared_ptr<const graphics::Image> mImageFallback;
   graphics::ExternalImage mImage;
   std::shared_ptr<void> mOwner;
   coral::ui::ContentFrame mFrame;

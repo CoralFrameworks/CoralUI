@@ -18,6 +18,7 @@
 
 #include "FrameTextureInternal.h"
 
+#include <coral/graphics/Image.h>
 #include <coral/ui/ContentFrameBackend.h>
 #include <coral/ui/Window.h>
 
@@ -40,18 +41,19 @@ TextureView::TextureView() : mPlaceholder(Color::MakeRGBA8(35, 38, 46, 255)) {
   mPaint.style = Paint::Style::kFill;
 }
 
-TextureView::TextureView(graphics::ExternalImage image, std::shared_ptr<void> owner,
-        TextureColorInfo color)
-        : TextureView() {
+TextureView::TextureView(const graphics::ExternalImage& image, std::shared_ptr<void> owner,
+  const TextureColorInfo color)
+  : TextureView() {
   setTexture(image, std::move(owner), color);
 }
 
 TextureView::~TextureView() = default;
 
-void TextureView::setTexture(const graphics::ExternalImage& image,
-        std::shared_ptr<void> owner, TextureColorInfo color) {
+void TextureView::setTexture(const graphics::ExternalImage& image, std::shared_ptr<void> owner,
+  const TextureColorInfo color) {
   // A direct image and a FrameTexture are two ways of naming the same source; the newer call wins.
   mFrameTexture.reset();
+  mImageFallback.reset();
   mImage = image;
   mOwner = std::move(owner);
   mColor = color;
@@ -66,14 +68,20 @@ void TextureView::setTexture(const graphics::ExternalImage& image,
 
 void TextureView::clearTexture() {
   mFrameTexture.reset();
+  mImageFallback.reset();
   mImage = {};
   mOwner.reset();
   mFrame = coral::ui::ContentFrame{};
   setNeedsPaint();
 }
 
-std::shared_ptr<FrameTexture> TextureView::createFrameTexture(
-        const FrameTextureDescription& description) {
+void TextureView::setImage(std::shared_ptr<const graphics::Image> image) {
+  if (mImageFallback == image) return;
+  mImageFallback = std::move(image);
+  setNeedsPaint();
+}
+
+std::shared_ptr<FrameTexture> TextureView::createFrameTexture(const FrameTextureDescription& description) {
   coral::ui::Window* host = window();
   if (host == nullptr) return nullptr;
   auto texture = detail::createFrameTexture(host->rendererDevice(), description);
@@ -87,6 +95,7 @@ void TextureView::setFrameTexture(std::shared_ptr<FrameTexture> texture) {
   if (mFrameTexture != nullptr) {
     // The ring owns the pixels now; a borrowed image from an earlier producer would be stale.
     mImage = {};
+    mImageFallback.reset();
     mOwner.reset();
     mFrame = coral::ui::ContentFrame{};
     mColor = mFrameTexture->colorInfo();
@@ -94,16 +103,22 @@ void TextureView::setFrameTexture(std::shared_ptr<FrameTexture> texture) {
   setNeedsPaint();
 }
 
-FrameTexture* TextureView::frameTexture() const noexcept { return mFrameTexture.get(); }
+FrameTexture* TextureView::frameTexture() const noexcept {
+  return mFrameTexture.get();
+}
 
 void TextureView::notifyFrameAvailable() {
   setNeedsPaint();
-  if (auto* host = window()) host->requestFrame();
+  if (auto* host = window()) {
+    host->requestFrame();
+  }
 }
 
 bool TextureView::hasTexture() const noexcept {
-  if (mFrameTexture != nullptr) return mFrameTexture->hasFrame();
-  return mFrame.valid();
+  if (mFrameTexture != nullptr) {
+    return mFrameTexture->hasFrame();
+  }
+  return mFrame.valid() || mImageFallback != nullptr;
 }
 
 void TextureView::setScaleMode(const TextureScaleMode mode) {
@@ -115,15 +130,20 @@ void TextureView::setScaleMode(const TextureScaleMode mode) {
 Size TextureView::sourceSize() const {
   if (mFrameTexture != nullptr) {
     const FrameTextureDescription description = mFrameTexture->description();
-    return Size { static_cast<float>(description.width), static_cast<float>(description.height) };
+    return Size{ static_cast<float>(description.width), static_cast<float>(description.height) };
   }
-  return Size { static_cast<float>(mImage.width), static_cast<float>(mImage.height) };
+  if (mImageFallback != nullptr) {
+    return Size{ static_cast<float>(mImageFallback->width()),
+                 static_cast<float>(mImageFallback->height()) };
+  }
+  return Size{ static_cast<float>(mImage.width), static_cast<float>(mImage.height) };
 }
 
 Rect TextureView::contentRect() const {
   const Rect area = bounds();
   const Size source = sourceSize();
-  if (mScaleMode == TextureScaleMode::Stretch || source.width <= 0.0f || source.height <= 0.0f ||
+  if (mScaleMode == TextureScaleMode::Stretch ||
+      source.width <= 0.0f || source.height <= 0.0f ||
       area.getWidth() <= 0.0f || area.getHeight() <= 0.0f) {
     return area;
   }
@@ -146,17 +166,21 @@ Rect TextureView::contentRect() const {
     }
   }
   return Rect::MakeXYWH(area.getLeft() + (area.getWidth() - width) * 0.5f,
-          area.getTop() + (area.getHeight() - height) * 0.5f, width, height);
+    area.getTop() + (area.getHeight() - height) * 0.5f, width, height);
 }
 
-void TextureView::setColorInfo(TextureColorInfo color) {
+void TextureView::setColorInfo(const TextureColorInfo color) {
   mColor = color;
-  if (mFrameTexture != nullptr) mFrameTexture->setColorInfo(color);
+  if (mFrameTexture != nullptr) {
+    mFrameTexture->setColorInfo(color);
+  }
   setNeedsPaint();
 }
 
 TextureColorInfo TextureView::colorInfo() const {
-  if (mFrameTexture != nullptr) return mFrameTexture->colorInfo();
+  if (mFrameTexture != nullptr) {
+    return mFrameTexture->colorInfo();
+  }
   return mColor;
 }
 
@@ -178,17 +202,43 @@ void TextureView::setPlaceholderColor(const Color color) {
   setNeedsPaint();
 }
 
+void TextureView::drawFallbackImage(RenderContext& context) {
+  if (mImageFallback == nullptr || mImageFallback->width() <= 0 || mImageFallback->height() <= 0) {
+    return;
+  }
+  auto& canvas = context.canvas();
+  const Rect content = contentRect();
+  canvas.save();
+  if (clips()) canvas.clipRect(bounds());
+  canvas.translate(content.getLeft(), content.getTop());
+  canvas.scale(content.getWidth() / static_cast<float>(mImageFallback->width()),
+    content.getHeight() / static_cast<float>(mImageFallback->height()));
+  Paint paint = mPaint;
+  paint.style = Paint::Style::kFill;
+  canvas.drawImage(*mImageFallback, 0.0f, 0.0f, paint);
+  canvas.restore();
+}
+
 void TextureView::draw(RenderContext& context) {
-  if (!visible()) return;
+  if (!visible()) {
+    return;
+  }
+
+  // A CPU image is the fallback source: it is only used when no GPU texture was set, and it goes
+  // straight into the normal canvas at the same fitted rectangle a texture would occupy.
+  if (mFrameTexture == nullptr && !mImage.isValid() && mImageFallback != nullptr) {
+    drawFallbackImage(context);
+    drawChildren(context);
+    return;
+  }
 
   graphics::ExternalImage image = mImage;
   std::shared_ptr<void> owner = mOwner;
   TextureColorInfo color = mColor;
   if (mFrameTexture != nullptr) {
-    // The atomic front slot, colour and sequence in one read; a producer that published between
+    // The atomic front slot, color and sequence in one read; a producer that published between
     // two repaints is picked up here without the UI thread mirroring its frame state.
-    const FrameTextureSample sample = mFrameTexture->sample();
-    if (sample.valid()) {
+    if (const FrameTextureSample sample = mFrameTexture->sample(); sample.valid()) {
       image = sample.image;
       owner = mFrameTexture;
       color = sample.color;
@@ -225,8 +275,9 @@ void TextureView::draw(RenderContext& context) {
   // A FrameTexture publishes a fresh image per slot; the direct path reuses the frame built in
   // setTexture(), which is what keeps a producer that repaints the same texture cheap.
   coral::ui::ContentFrame frame =
-          mFrameTexture != nullptr ? coral::ui::detail::makeContentFrame(image, owner) : mFrame;
-  if (!frame.valid() || !context.supportsExternalImage() ||
+    mFrameTexture != nullptr ? coral::ui::detail::makeContentFrame(image, owner) : mFrame;
+  if (!frame.valid() ||
+      !context.supportsExternalImage() ||
       !context.drawContentFrame(frame, content, mPaint)) {
     Paint placeholder;
     placeholder.color = mPlaceholder;
@@ -234,7 +285,9 @@ void TextureView::draw(RenderContext& context) {
     context.canvas().drawRect(content, placeholder);
   }
   drawChildren(context);
-  if (clips()) context.canvas().restore();
+  if (clips()) {
+    context.canvas().restore();
+  }
 }
 
 void TextureView::onDeviceRecovered() {
