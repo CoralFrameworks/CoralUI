@@ -102,6 +102,17 @@ class CommandRegistry {
   void unbind(const std::string& name);
 
   /**
+   * Moves an already-bound command to @p shortcut, keeping its handler.
+   *
+   * <p>This is what an application uses when a user edits a key binding: the command table stays the
+   * single source of truth, and the previous key is released for another command. An unknown key
+   * (`Key::Unknown`) makes the command menu-only.
+   *
+   * @return false when @p name is not bound.
+   */
+  bool rebind(Shortcut shortcut, const std::string& name);
+
+  /**
    * Runs the command whose shortcut matches @p event.
    *
    * A disabled command does not consume the key: `false` lets the event continue to bubble or to a

@@ -161,6 +161,26 @@ void CommandRegistry::unbind(const std::string& name) {
   if (removed != 0) notifyChanged();
 }
 
+bool CommandRegistry::rebind(const Shortcut shortcut, const std::string& name) {
+  if (name.empty()) return false;
+  const auto source = std::find_if(mCommands.begin(), mCommands.end(),
+    [&name](const Entry& entry) { return entry.name == name; });
+  if (source == mCommands.end()) return false;
+  // The entry is copied out before the vector is rewritten: both erases can move the elements that
+  // follow the command, so `source` must not be used afterwards.
+  Entry moved = *source;
+  std::erase_if(mCommands, [&name](const Entry& entry) { return entry.name == name; });
+  if (shortcut.key != Key::Unknown) {
+    // One shortcut has one command, like `bind`: the new key must not fire two actions.
+    std::erase_if(mCommands,
+      [&shortcut](const Entry& entry) { return sameShortcut(entry.shortcut, shortcut); });
+  }
+  moved.shortcut = shortcut;
+  mCommands.push_back(std::move(moved));
+  notifyChanged();
+  return true;
+}
+
 bool CommandRegistry::dispatch(const KeyEvent& event) {
   // The most recently bound command wins, which is the usual overlay/modal precedence.
   for (auto position = mCommands.rbegin(); position != mCommands.rend(); ++position) {
