@@ -21,6 +21,8 @@
 
 #include <dbus/dbus.h>
 
+#include <minilog/log.h>
+
 #include "../DBusHandles.h"
 
 #include <algorithm>
@@ -75,6 +77,9 @@ class WaylandTrayIconBackend final : public TrayIconBackend {
 
   bool initialize() {
     loadIcon();
+    if (iconPixels.empty() && !iconPath.empty()) {
+      MINILOG_WARN("the tray icon image could not be loaded from '{}'", iconPath);
+    }
     DBusError error;
     dbus_error_init(&error);
     connection.reset(dbus_bus_get_private(DBUS_BUS_SESSION, &error));
