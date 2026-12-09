@@ -46,6 +46,31 @@ namespace coral::ui::host {
 
 namespace {
 
+#if defined(__APPLE__)
+// The render thread is a std::thread, not an AppKit thread, so it has no autorelease pool. Metal
+// creates autoreleased descriptor/wrapper objects on every frame; without a pool they accumulate
+// for the life of the process (observed as a steady MTLTextureDescriptorInternal / GPU-memory
+// growth during playback). The C entry points need no Objective-C++ translation unit.
+extern "C" void* objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void* pool);
+
+class AutoreleasePool {
+public:
+  AutoreleasePool() : mPool(objc_autoreleasePoolPush()) {}
+  ~AutoreleasePool() { objc_autoreleasePoolPop(mPool); }
+  AutoreleasePool(const AutoreleasePool&) = delete;
+  AutoreleasePool& operator=(const AutoreleasePool&) = delete;
+
+private:
+  void* mPool;
+};
+#else
+class AutoreleasePool {
+public:
+  AutoreleasePool() = default;
+};
+#endif
+
 backend::Backend toBackend(const RendererApi api) {
   switch (api) {
     case RendererApi::OpenGL: return backend::Backend::OpenGL;
@@ -418,6 +443,7 @@ void ThreadedRenderHost::Impl::run() {
   }
   renderAffinity.bindToCurrentThread();
   for (;;) {
+    AutoreleasePool framePool;
     std::map<uint64_t, FramePacket> frames;
     std::deque<std::shared_ptr<AddRequest>> adds;
     std::deque<std::shared_ptr<RemoveRequest>> removes;

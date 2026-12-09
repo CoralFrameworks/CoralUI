@@ -544,6 +544,8 @@ class CocoaPlatform final : public WindowPlatform {
     mCommandMenuItem = nil;
     if (gCoralDockMenu == mDockMenu) gCoralDockMenu = nil;
     mDockMenu = nil;
+    if (gCoralDockMenu == mNativeDockMenu) gCoralDockMenu = nil;
+    mNativeDockMenu = nil;
     if (mTitlebarTarget != nil) mTitlebarTarget.platform = nullptr;
     if (mTitlebarAccessory != nil && mWindow != nil) {
       [mWindow removeTitlebarAccessoryViewControllerAtIndex:0];
@@ -1126,7 +1128,13 @@ class CocoaPlatform final : public WindowPlatform {
       [dock addItem:groupItem];
     }
     mDockMenu = dock.itemArray.count > 0 ? dock : nil;
-    gCoralDockMenu = mDockMenu;
+    if (mDockMenu != nil) {
+      gCoralDockMenu = mDockMenu;
+    } else if (mNativeDockMenu == nil) {
+      // The command registry has no menu metadata: keep a Dock menu installed by setNativeMenuBar
+      // (the application builds one from its player menu) instead of clearing it.
+      gCoralDockMenu = nil;
+    }
   }
 
   void setTitlebarAccessoryItems(std::vector<Window::TitlebarAccessoryItem> items) override {
@@ -1372,9 +1380,25 @@ class CocoaPlatform final : public WindowPlatform {
         : [NSString stringWithUTF8String:item.title.c_str()];
       NSMenu* standard = standardMenuForGroup(title);
       if (standard != nil) {
+        const bool isApplicationMenu = mainMenu.itemArray.firstObject.submenu == standard;
         for (const Window::NativeMenuItem& child: item.children) {
-          [standard addItem:makeNativeMenuItem(child, mNativeMenuBarTarget,
-            mGeneratedNativeMenuBarItems)];
+          NSMenuItem* native = makeNativeMenuItem(child, mNativeMenuBarTarget,
+            mGeneratedNativeMenuBarItems);
+          if (!isApplicationMenu) {
+            [standard addItem:native];
+            continue;
+          }
+          // Settings belongs before the standard separator and Quit item, not after Quit.
+          NSInteger index = standard.numberOfItems;
+          for (NSInteger candidate = 0; candidate < standard.numberOfItems; ++candidate) {
+            NSString* candidateTitle = [[standard itemAtIndex:candidate] title];
+            if ([candidateTitle hasPrefix:@"Quit "]) {
+              index = candidate > 0 && [[standard itemAtIndex:candidate - 1] isSeparatorItem]
+                ? candidate - 1 : candidate;
+              break;
+            }
+          }
+          [standard insertItem:native atIndex:index];
         }
         continue;
       }
@@ -1395,6 +1419,28 @@ class CocoaPlatform final : public WindowPlatform {
       [mainMenu insertItem:top atIndex:index];
       [mGeneratedNativeMenuBarItems addObject:top];
     }
+
+    // The Dock menu mirrors the transport controls of the Playback menu. The Dock is a pointer
+    // surface, so only the four commands it shows on the Windows taskbar are copied; nested speed,
+    // repeat and track menus stay in the menu bar.
+    for (const Window::NativeMenuItem& top: items) {
+      if (top.separator || top.title != "Playback") continue;
+      NSMenu* dock = [[NSMenu alloc] initWithTitle:@"Dock"];
+      bool hasCommand = false;
+      for (const Window::NativeMenuItem& child: top.children) {
+        if (child.separator || (child.id != "play-pause" && child.id != "stop" &&
+            child.id != "previous" && child.id != "next")) {
+          continue;
+        }
+        [dock addItem:makeNativeMenuItem(child, mNativeMenuBarTarget, nil)];
+        hasCommand = true;
+      }
+      if (hasCommand) {
+        mNativeDockMenu = dock;
+        gCoralDockMenu = dock;
+      }
+      break;
+    }
   }
 
   void removeNativeMenuBarItems() {
@@ -1402,6 +1448,8 @@ class CocoaPlatform final : public WindowPlatform {
       if (item.menu != nil) [item.menu removeItem:item];
     }
     [mGeneratedNativeMenuBarItems removeAllObjects];
+    if (gCoralDockMenu == mNativeDockMenu) gCoralDockMenu = nil;
+    mNativeDockMenu = nil;
   }
 
   void setSidebarItems(std::vector<Window::SidebarItem> items) override {
@@ -3669,6 +3717,8 @@ class CocoaPlatform final : public WindowPlatform {
   bool mCommandBound = false;
   NSMenuItem* mCommandMenuItem = nil;
   NSMenu* mDockMenu = nil;
+  /** Dock menu built from setNativeMenuBar's Playback group; separate from the registry's menu. */
+  NSMenu* mNativeDockMenu = nil;
   NSMutableArray<NSMenuItem*>* mGeneratedCommandItems = nil;
   NSMutableArray<CoralCommandTarget*>* mCommandTargets = nil;
   std::vector<Window::TitlebarAccessoryItem> mTitlebarItems;

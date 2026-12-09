@@ -29,12 +29,27 @@ std::mutex gLifecycleMutex;
 std::function<void(std::vector<std::string>)> gOpenFiles;
 std::function<void()> gReopen;
 std::function<bool()> gShouldTerminate;
+/**
+ * Files that arrived before the application installed its handler.
+ *
+ * <p>AppKit can deliver `application:openFiles:` while the process is still launching, which is
+ * before `Application::run` constructs the window. Dropping those files made a Finder double-click
+ * silently start an empty player; they are held here and delivered when the handler is installed.
+ */
+std::vector<std::string> gPendingOpenFiles;
 
 } // namespace
 
 void setOpenFilesHandler(std::function<void(std::vector<std::string>)> handler) {
-  const std::lock_guard<std::mutex> lock(gLifecycleMutex);
-  gOpenFiles = std::move(handler);
+  std::vector<std::string> pending;
+  std::function<void(std::vector<std::string>)> installed;
+  {
+    const std::lock_guard<std::mutex> lock(gLifecycleMutex);
+    gOpenFiles = std::move(handler);
+    installed = gOpenFiles;
+    pending.swap(gPendingOpenFiles);
+  }
+  if (!pending.empty() && installed) installed(std::move(pending));
 }
 
 void setReopenHandler(std::function<void()> handler) {
@@ -54,8 +69,11 @@ bool dispatchOpenFiles(std::vector<std::string> files) {
   {
     const std::lock_guard<std::mutex> lock(gLifecycleMutex);
     handler = gOpenFiles;
+    if (!handler) {
+      for (std::string& file: files) gPendingOpenFiles.push_back(std::move(file));
+      return false;
+    }
   }
-  if (!handler) return false;
   handler(std::move(files));
   return true;
 }
