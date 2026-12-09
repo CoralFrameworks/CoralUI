@@ -33,10 +33,14 @@ TrayIcon::~TrayIcon() = default;
 
 std::unique_ptr<TrayIcon> TrayIcon::create(const std::string_view iconPath,
   const std::string_view tooltip) {
-  std::unique_ptr<detail::TrayIconBackend> backend;
-  if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
-    backend = detail::createWaylandTrayIconBackend(iconPath, tooltip);
-  }
+  // StatusNotifierItem (org.kde.StatusNotifierWatcher) is the desktop-independent tray protocol: KDE,
+  // GNOME with the AppIndicator extension, and every session that hosts the watcher service accept
+  // it over D-Bus, whether the session is X11 or Wayland. Try it first in both session types; the
+  // legacy XEmbed tray is the fallback for a bare X11 desktop without a StatusNotifier host. The
+  // previous order only asked for it under Wayland, so a GNOME X11 session silently lost the icon
+  // even though its AppIndicator extension could have shown it.
+  std::unique_ptr<detail::TrayIconBackend> backend =
+    detail::createWaylandTrayIconBackend(iconPath, tooltip);
   if (backend == nullptr) backend = detail::createX11TrayIconBackend(iconPath, tooltip);
   if (backend == nullptr) return nullptr;
   auto impl = std::make_unique<Impl>();
