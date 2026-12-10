@@ -452,6 +452,9 @@ struct WindowImpl final : detail::WindowHost {
   std::shared_ptr<host::ThreadedRenderHost> threadedHost;
   bool ownsThreadedHost = true;
   uint64_t renderWindowId = 0;
+  // A retained frame has no new pixels. Re-presenting it at the display rate creates a command
+  // buffer per refresh for no visible change; cap it at ~10 Hz.
+  std::chrono::steady_clock::time_point lastRetainedPresent{};
   uint64_t frameSequence = 0;
   std::shared_ptr<TextRenderCache> textCache = std::make_shared<TextRenderCache>();
   std::unique_ptr<graphics::gpu::VBlankSource> vblank;
@@ -2133,7 +2136,13 @@ struct WindowImpl final : detail::WindowHost {
     if (platform->supportsRetainedFrames() && root != nullptr && !root->subtreeNeedsPaint() &&
         (userOverlay == nullptr || !userOverlay->subtreeNeedsPaint()) &&
         !hasDamage && !root->hasRunningAnimation()) {
-      const auto retainedStart = std::chrono::steady_clock::now();
+      const auto retainedNow = std::chrono::steady_clock::now();
+      if (lastRetainedPresent != std::chrono::steady_clock::time_point{} &&
+          retainedNow - lastRetainedPresent < std::chrono::milliseconds(100)) {
+        return true;
+      }
+      lastRetainedPresent = retainedNow;
+      const auto retainedStart = retainedNow;
       if (platform->presentRetained()) {
         const auto retainedEnd = std::chrono::steady_clock::now();
         timings.update = 0.0;
