@@ -1270,6 +1270,13 @@ struct Reconciler::Impl {
       const auto& props = static_cast<const PropsElement&>(*node.element);
       if (props.props().ref != nullptr) props.props().ref->clear();
       if (!props.props().sharedElementTag.empty() && node.layer != nullptr) {
+        // Tags are user data. A tree that generates a fresh tag per row (an id, a timestamp) would
+        // otherwise grow this map forever; hero bounds are only worth keeping for the current
+        // transition, and 512 is far beyond any tree's live tags.
+        if (sharedElementBounds.size() >= 512 &&
+            sharedElementBounds.find(props.props().sharedElementTag) == sharedElementBounds.end()) {
+          sharedElementBounds.clear();
+        }
         sharedElementBounds[props.props().sharedElementTag] = node.layer->bounds();
       }
     }

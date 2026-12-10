@@ -4628,6 +4628,14 @@ NSString* accessibilityRoleFor(const coral::ui::AccessibilityRole role) {
 
 } // namespace
 
+/** Collects every path in the current tree, so the AX element cache can drop the rest. */
+void collectAXPaths(const coral::ui::AccessibilityNode& node, NSMutableSet<NSString*>* paths) {
+  NSString* key = node.path.empty() ? @"__root__"
+    : [NSString stringWithUTF8String:node.path.c_str()];
+  if (key != nil) [paths addObject:key];
+  for (const coral::ui::AccessibilityNode& child: node.children) collectAXPaths(child, paths);
+}
+
 CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSRect logicalBounds,
     CoralUIView* owner, id parent, NSMutableDictionary<NSString*, id>* cache) {
   NSString* key = node.path.empty() ? @"__root__"
@@ -5424,8 +5432,17 @@ CoralAXElement* makeCoralAXElement(const coral::ui::AccessibilityNode& node, NSR
   if (platform == nullptr) return @[];
   const coral::ui::AccessibilityNode snapshot = platform->accessibilitySnapshot();
   if (snapshot.name.empty() && snapshot.description.empty() && snapshot.children.empty()) return @[];
+  // The cache keeps one CoralAXElement per path so AppKit can hold an element and still see updated
+  // payloads. A path that left the tree must not stay forever: a dynamic list or a page switch would
+  // otherwise grow the dictionary (and its AccessibilityNode strings) for the life of the window.
+  NSMutableSet<NSString*>* livePaths = [NSMutableSet set];
+  collectAXPaths(snapshot, livePaths);
+  NSMutableDictionary<NSString*, id>* cache = self.coralAXCache;
+  for (NSString* key in [cache allKeys]) {
+    if (![livePaths containsObject:key]) [cache removeObjectForKey:key];
+  }
   const NSRect logical = NSMakeRect(0.0, 0.0, self.bounds.size.width, self.bounds.size.height);
-  return @[ makeCoralAXElement(snapshot, logical, self, self, self.coralAXCache) ];
+  return @[ makeCoralAXElement(snapshot, logical, self, self, cache) ];
 }
 
 - (id)accessibilityHitTest:(NSPoint)point {
