@@ -68,6 +68,7 @@ struct Options {
   int resizeEvery = 30;
   int recreateEvery = 30;
   int sleepMs = 0;
+  bool windowed = false;
 };
 
 #if defined(__APPLE__)
@@ -191,9 +192,9 @@ struct Stage {
   std::shared_ptr<coral::view::TextureView> view;
   std::shared_ptr<coral::view::FrameTexture> texture;
 
-  bool createWindow(const int width, const int height) {
+  bool createWindow(const int width, const int height, const bool headless = true) {
     coral::ui::Window::Options options;
-    options.headless = true;
+    options.headless = headless;
     options.width = width;
     options.height = height;
     options.frameLimit = 1;
@@ -242,12 +243,13 @@ int main(int argc, char** argv) {
     else if (argument == "--resize-every") options.resizeEvery = std::max(1, std::atoi(next().c_str()));
     else if (argument == "--recreate-every") options.recreateEvery = std::max(1, std::atoi(next().c_str()));
     else if (argument == "--sleep-ms") options.sleepMs = std::max(0, std::atoi(next().c_str()));
+    else if (argument == "--windowed") options.windowed = true;
     else if (argument == "--help" || argument == "-h") {
       std::printf("texture_soak [--mode steady|churn|resize|recreate|windows|windowview|"
-                  "windowsonly|windowsshared]\n"
+                  "windowsonly|windowsshared|background]\n"
                   "             [--frames N] [--sample N] [--warmup N] [--width W] [--height H]\n"
                   "             [--alt-width W] [--alt-height H] [--resize-every N]\n"
-                  "             [--recreate-every N] [--sleep-ms N]\n");
+                  "             [--recreate-every N] [--sleep-ms N] [--windowed]\n");
       return 0;
     } else {
       std::fprintf(stderr, "unknown argument: %s\n", argument.c_str());
@@ -286,6 +288,52 @@ int main(int argc, char** argv) {
   };
   auto pooledProducer = producerAt(options.width, options.height);
   std::shared_ptr<coral::FrameSurface> alternateProducer;
+
+  if (options.mode == "background") {
+    // Windowed on purpose: only the Cocoa platform carries an HDR background into its surface. The
+    // sequence is "video as the window background, then the view goes away" -- the surface must drop
+    // the last background owner, or the ring's IOSurfaces stay held until the window closes.
+    Stage bg;
+    if (!bg.createWindow(320, 180, false) ||
+        !bg.createView(320, 180, options.width, options.height)) {
+      std::fprintf(stderr, "texture_soak: the windowed stage could not be created\n");
+      return 1;
+    }
+    bg.view->setBackground(true);
+    Soak bgSoak(*bg.window, *bg.view, *bg.texture);
+    if (!bgSoak.publishReusing(pooledProducer, options.width, options.height)) return 1;
+    const double withBackground = footprintMiB();
+    // Keep the background hot: every frame publishes and replaces the window background owner.
+    const int warmup = std::min(options.warmup, options.frames);
+    double steadyBaseline = 0.0;
+    for (int frame = 1; frame <= options.frames; ++frame) {
+      if (!bgSoak.publishReusing(pooledProducer, options.width, options.height)) return 1;
+      if (frame == warmup) steadyBaseline = footprintMiB();
+      if (steadyBaseline > 0.0 && frame % options.sampleEvery == 0) {
+        std::printf("  background frame %6d footprint %.2f MiB (steady %+.2f)\n", frame,
+          footprintMiB(), footprintMiB() - steadyBaseline);
+        std::fflush(stdout);
+      }
+    }
+    const double backgroundSteady = footprintMiB();
+    bg.destroyView();
+    // Keep a root mounted: a real page switch replaces the video, it does not empty the window. The
+    // background owner must be dropped by the first frame that paints no background view.
+    auto blank = std::make_shared<coral::ui::Layer>();
+    blank->setBounds(coral::ui::Rect::MakeWH(320.0f, 180.0f));
+    bg.window->setRoot(blank);
+    for (int frame = 0; frame < 5; ++frame) bg.window->renderFrame();
+    bg.view.reset();
+    const double afterDestroy = footprintMiB();
+    bg.window->clearHdrBackground();
+    bg.window->renderFrame();
+    const double afterClear = footprintMiB();
+    std::printf("background: steady %+.2f MiB over %d frames; with=%.2f afterRemove=%.2f (delta %.2f) "
+                "afterClear=%.2f\n",
+      steadyBaseline > 0.0 ? backgroundSteady - steadyBaseline : 0.0, options.frames,
+      withBackground, afterDestroy, afterDestroy - withBackground, afterClear);
+    return 0;
+  }
 
   int resize = 0;
   int recreated = 0;
