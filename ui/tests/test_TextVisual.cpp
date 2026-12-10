@@ -16,6 +16,9 @@
 
 #include <gtest/gtest.h>
 
+#include <coral/ui/Window.h>
+#include <coral/ui/ProcessStats.h>
+#include <coral/ui/Layer.h>
 #include <coral/ui/TextLayer.h>
 #include <coral/ui/TextLayout.h>
 #include <coral/ui/RenderContext.h>
@@ -23,6 +26,7 @@
 #include <coral/ui/TextRendererStats.h>
 
 #include "TextPainter.h"
+#include "TextRenderCache.h"
 #include "unicode/GraphemeBreak.h"
 
 #include <coral/graphics/Bitmap.h>
@@ -32,6 +36,8 @@
 #include <coral/graphics/Typeface.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -367,4 +373,117 @@ TEST(UiTextVisual, TextRunCacheEvictsByBytesInsteadOfClearing) {
   EXPECT_LE(stats.runCacheBytes, budget) << "the budget is a byte ceiling, not a suggestion";
   EXPECT_GT(stats.runBuilds, afterFirstPass)
     << "a second pass over more text than the budget must rebuild the evicted lines";
+}
+
+// ==================================================================================================
+// TextRenderCache bounds
+// ==================================================================================================
+//
+// The per-window cache behind RenderContext::drawText used to be unbounded. Controls that draw a value
+// (slider, progress, timecode, IME candidates) produce a fresh string per interaction, so a player that
+// repaints "01:23.456" every frame kept one TextPainter and one shaped blob per frame for the life of
+// the window. The cache is now LRU-bounded.
+
+TEST(TextRenderCacheTest, DistinctStringsAreBoundedAndRepeatsReuse) {
+  const auto font = testFont(14.0f);
+  if (font == nullptr) GTEST_SKIP() << "the reference font could not be loaded";
+  graphics::Bitmap target = graphics::Bitmap::allocate(256, 64);
+  ASSERT_FALSE(target.isEmpty());
+  auto canvas = graphics::Canvas::create(target);
+  ASSERT_NE(canvas, nullptr);
+  coral::ui::Canvas uiCanvas = coral::ui::detail::makeCanvas(*canvas);
+  coral::ui::RenderContext context(uiCanvas, 1.0f);
+
+  coral::ui::TextRenderCache cache;
+  graphics::Paint paint;
+  paint.color = graphics::Color::White();
+  const std::size_t limit = coral::ui::TextRenderCache::kMaxEntries;
+  for (int index = 0; index < static_cast<int>(limit) * 4; ++index) {
+    cache.draw(context, "value " + std::to_string(index), 0.0f, 20.0f, *font, paint);
+  }
+  EXPECT_LE(cache.size(), limit);
+
+  // The same string drawn again must reuse its painter, not add another entry.
+  const std::size_t before = cache.size();
+  for (int index = 0; index < 100; ++index) {
+    cache.draw(context, "stable label", 0.0f, 20.0f, *font, paint);
+  }
+  EXPECT_LE(cache.size(), before + 1);
+}
+
+// ==================================================================================================
+// Dynamic drawText in a real window
+// ==================================================================================================
+//
+// A player overlay that repaints a timecode through RenderContext::drawText is the shape that used to
+// grow without bound: every frame's string entered the per-window TextRenderCache and stayed there.
+// This drives a real headless window and a custom layer that does exactly that.
+
+namespace {
+
+class DynamicTextLayer final : public coral::ui::Layer {
+ public:
+  explicit DynamicTextLayer(std::shared_ptr<const graphics::Font> font) : mFont(std::move(font)) {
+    setBounds(coral::ui::Rect::MakeWH(256.0f, 64.0f));
+  }
+
+  void onFrame(const std::chrono::steady_clock::time_point) override {
+    ++mFrame;
+    setNeedsPaint();
+  }
+
+  [[nodiscard]] bool hasRunningAnimation() const override { return true; }
+
+  void drawSelf(coral::ui::RenderContext& context) override {
+    graphics::Paint paint;
+    paint.color = graphics::Color::White();
+    context.drawText("t=" + std::to_string(mFrame), 4.0f, 24.0f, *mFont, paint);
+  }
+
+ private:
+  std::shared_ptr<const graphics::Font> mFont;
+  int mFrame = 0;
+};
+
+} // namespace
+
+TEST(TextRenderCacheTest, RepaintingADynamicStringDoesNotGrowTheWindow) {
+  const auto font = testFont(14.0f);
+  if (font == nullptr) GTEST_SKIP() << "the reference font could not be loaded";
+  coral::ui::Window::Options options;
+  options.headless = true;
+  options.width = 256;
+  options.height = 64;
+  auto window = coral::ui::Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "the headless window could not be created";
+  auto layer = std::make_shared<DynamicTextLayer>(font);
+  window->setRoot(layer);
+
+  const auto footprint = [] {
+    return coral::ui::processStatistics().privateBytes;
+  };
+  for (int warmup = 0; warmup < 500; ++warmup) {
+    window->requestFrame();
+    window->renderFrame();
+  }
+  const uint64_t baseline = footprint();
+  uint64_t midpoint = baseline;
+  for (int frame = 0; frame < 8000; ++frame) {
+    window->requestFrame();
+    window->renderFrame();
+    if (frame == 3999) midpoint = footprint();
+  }
+  const uint64_t end = footprint();
+  const double totalMiB = static_cast<double>(static_cast<int64_t>(end) -
+    static_cast<int64_t>(baseline)) / (1024.0 * 1024.0);
+  const double secondHalfMiB = static_cast<double>(static_cast<int64_t>(end) -
+    static_cast<int64_t>(midpoint)) / (1024.0 * 1024.0);
+  std::printf("  dynamic drawText: %.1f MiB total, %.1f MiB in the second half\n",
+    totalMiB, secondHalfMiB);
+  // The cache is bounded by the run cache (64 MiB), the image atlas pages (32 MiB) and the small-image
+  // budget (16 MiB); it must plateau long before 8k frames. Before the bound, 20k strings held 20k
+  // painters and ~750 MiB.
+  EXPECT_LT(totalMiB, 300.0) << "dynamic text grew the window without bound";
+  EXPECT_LT(secondHalfMiB, 24.0) << "dynamic text was still growing at the end of the run";
+  window->setRoot(nullptr);
 }
