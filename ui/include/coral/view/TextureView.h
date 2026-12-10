@@ -141,6 +141,15 @@ public:
   /** The fill shown when there is no valid texture or the canvas cannot sample one. */
   void setPlaceholderColor(coral::ui::Color color);
 
+  /**
+   * Reports the source's intrinsic size, not the bounds the last layout assigned.
+   *
+   * Reporting `bounds()` here made a shrink-to-fit parent feed its own output back in: the first
+   * layout shrank the view a little, the next rebuild measured the smaller bounds and shrank them
+   * again, so the picture crept smaller on every remount (every page switch in the gallery).
+   */
+  coral::ui::Size measure(const coral::ui::Size& available) override;
+
   void draw(coral::ui::RenderContext& context) override;
   void onDeviceRecovered() override;
 

@@ -75,6 +75,15 @@ void TextureView::clearTexture() {
   setNeedsPaint();
 }
 
+Size TextureView::measure(const Size& available) {
+  const Size source = sourceSize();
+  if (source.width > 0.0f && source.height > 0.0f) {
+    setMeasuredSize(source);
+    return measuredSize();
+  }
+  return Layer::measure(available);
+}
+
 void TextureView::setImage(std::shared_ptr<const graphics::Image> image) {
   if (mImageFallback == image) return;
   mImageFallback = std::move(image);
