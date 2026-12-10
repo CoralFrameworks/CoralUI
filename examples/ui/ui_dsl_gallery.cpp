@@ -55,12 +55,15 @@
 #include <coral/graphics/Image.h>
 #include <coral/graphics/Typeface.h>
 
+#include <coral/view/TextureView.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <chrono>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -230,6 +233,53 @@ class WaveformLayer final : public Layer {
   float mPlayhead = 0.0f;
   std::chrono::steady_clock::time_point mLastFrame = std::chrono::steady_clock::now();
 };
+
+// -------------------------------------------------------------------------------------------------
+// TextureView demo
+// -------------------------------------------------------------------------------------------------
+//
+// `TextureView` is the video-surface layer: it samples a `FrameTexture` ring instead of a static
+// image. On Apple the producer fills an IOSurface and `publish()` copies it into the ring's own
+// IOSurface on a private Metal queue, so the compositor never samples the surface the producer is
+// still writing. The host page is the escape-hatch page, because `TextureView` is a Layer without a
+// first-class element yet.
+//
+// The gallery shows the CPU image source here. The IOSurface-backed `FrameTexture` producer lives in
+// the FrameTexture tests, where the view is a window root: presenting a borrowed external texture from
+// inside a cached element subtree is a separate rendering path.
+
+constexpr uint32_t kTextureDemoWidth = 320;
+constexpr uint32_t kTextureDemoHeight = 180;
+
+/** The CPU image the view shows on the escape-hatch page. */
+std::shared_ptr<const graphics::Image> makeTextureDemoImage() {
+  graphics::Bitmap bitmap = graphics::Bitmap::allocate(
+    static_cast<int>(kTextureDemoWidth), static_cast<int>(kTextureDemoHeight));
+  graphics::Pixmap pixels = bitmap.lockPixels();
+  for (uint32_t y = 0; y < kTextureDemoHeight; ++y) {
+    for (uint32_t x = 0; x < kTextureDemoWidth; ++x) {
+      const float u = static_cast<float>(x) / static_cast<float>(kTextureDemoWidth - 1);
+      const float v = static_cast<float>(y) / static_cast<float>(kTextureDemoHeight - 1);
+      const auto red = static_cast<uint32_t>(255.0f * (0.25f + 0.55f * u));
+      const auto green = static_cast<uint32_t>(255.0f * (0.20f + 0.55f * v));
+      const auto blue = static_cast<uint32_t>(255.0f * (0.30f + 0.55f * (1.0f - u)));
+      pixels.setPixelARGB32(static_cast<int>(x), static_cast<int>(y),
+        0xFF000000u | (red << 16) | (green << 8) | blue);
+    }
+  }
+  return std::make_shared<const graphics::Image>(graphics::Image::fromBitmap(bitmap));
+}
+
+/** The view's configured bounds and the shape the card lays it out at. */
+std::shared_ptr<coral::view::TextureView> makeTextureDemoView() {
+  auto view = std::make_shared<coral::view::TextureView>();
+  view->setScaleMode(TextureScaleMode::Fit);
+  view->setPlaceholderColor(Color::MakeRGBA8(22, 26, 34, 255));
+  view->setBounds(Rect::MakeWH(static_cast<float>(kTextureDemoWidth),
+    static_cast<float>(kTextureDemoHeight)));
+  view->setImage(makeTextureDemoImage());
+  return view;
+}
 
 /**
  * The gallery application.
@@ -624,6 +674,21 @@ private:
 
     std::vector<ElementPtr> columnChildren;
     columnChildren.push_back(std::move(header));
+    if (state.page == 6) {
+      std::vector<ElementPtr> textureBanner;
+      ElementProps viewProps;
+      viewProps.layout.basis = static_cast<float>(kTextureDemoHeight);
+      viewProps.layout.shrink = 0.0f;
+      viewProps.layout.minHeight = static_cast<float>(kTextureDemoHeight);
+      viewProps.layout.maxHeight = static_cast<float>(kTextureDemoHeight);
+      textureBanner.push_back(dsx::WithProps(
+        dsx::Layer(mTextureView, "banner.texture.view"), viewProps, "banner.texture.view-wrap"));
+      textureBanner.push_back(label(
+        "TextureView, showing its CPU image source. The IOSurface FrameTexture path is covered by the FrameTexture tests.",
+        mFonts.small, theme.textMuted, "banner.texture.caption"));
+      columnChildren.push_back(dsl::Column(dsl::StackOptions{ .gap = 6.0f, .key = "banner.texture" },
+        std::move(textureBanner)));
+    }
     columnChildren.push_back(dsx::WithProps(std::move(scroll), scrollProps,
       "content.scroll-wrap"));
     columnChildren.push_back(footerWithRef("page: " + std::string(kPages[state.page].title) +
@@ -1437,6 +1502,7 @@ private:
     chipBody.push_back(label("Chip stays a hosted layer; Badge now has a wrapper and can still be hosted.",
       mFonts.small, theme.textMuted, "esc.chip.caption"));
     cards.push_back(card("esc.chip", "Chip & Badge", "Two hosted widgets", std::move(chipBody)));
+
     page.push_back(dsl::Grid(dsl::GridOptions{ .columns = 2, .gap = 12.0f, .key = "esc.cards" },
       std::move(cards)));
 
@@ -1515,6 +1581,7 @@ private:
   std::unique_ptr<ElementHost> mHost;
   coral::observer::Observation mBinding;
   uint32_t mRebuilds = 0;
+  std::shared_ptr<coral::view::TextureView> mTextureView = makeTextureDemoView();
   std::shared_ptr<Card> mCardWidget;
   std::shared_ptr<Chip> mChipWidget;
   std::shared_ptr<Badge> mBadgeWidget;
