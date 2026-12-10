@@ -57,6 +57,15 @@
 
 namespace coral::ui {
 
+#if defined(__APPLE__)
+// The application loop calls renderFrame() on the main thread without an autorelease pool of its
+// own. AppKit only drains the outer pool when the run loop spins, so the autoreleased
+// CAMetalDrawable from nextDrawable stayed reachable while playback rendered continuously; the layer
+// then allocated a fresh drawable instead of recycling one (2 h soak: 1.9 GiB of IOAccelerator).
+extern "C" void* objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void* pool);
+#endif
+
 namespace {
 
 Color colorFromArgb(const uint32_t argb) {
@@ -3436,7 +3445,16 @@ bool Window::pump() {
 }
 
 bool Window::renderFrame() {
+#if defined(__APPLE__)
+  // Drain per rendered frame. The pool also covers the command buffers, descriptors and drawable the
+  // Metal presentation path autoreleases while recording and presenting.
+  void* pool = objc_autoreleasePoolPush();
+  const bool rendered = mImpl != nullptr && mImpl->renderFrame();
+  objc_autoreleasePoolPop(pool);
+  return rendered;
+#else
   return mImpl != nullptr && mImpl->renderFrame();
+#endif
 }
 
 int Window::run() {
@@ -3465,7 +3483,18 @@ bool Window::tick(const bool blockOnIdle) {
     wanted = mImpl->frameWanted.exchange(false, std::memory_order_acq_rel);
   }
   if (wanted && !mImpl->occluded) {
+#if defined(__APPLE__)
+    // This is the call that reaches nextDrawable on the main thread. The application loop does not
+    // wrap each frame in an autorelease pool, so without this the drawable stayed in AppKit's outer
+    // pool until the run loop happened to spin; CAMetalLayer then allocated a new drawable every
+    // frame instead of recycling the old one.
+    void* framePool = objc_autoreleasePoolPush();
+    const bool rendered = mImpl->renderFrame();
+    objc_autoreleasePoolPop(framePool);
+    if (!rendered) {
+#else
     if (!mImpl->renderFrame()) {
+#endif
       if (mImpl->recoveryCount < 1 && recoverDevice()) return true;
       return false;
     }
