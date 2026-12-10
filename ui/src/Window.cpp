@@ -1795,6 +1795,7 @@ struct WindowImpl final : detail::WindowHost {
         });
       capabilities = std::make_shared<const RendererCapabilities>(
         threadedHost->capabilitiesFor(renderWindowId));
+      if (deviceHandle != nullptr) deviceHandle->invalidate();
       deviceHandle.reset();
       ++recoveryCount;
       running = true;
@@ -1810,6 +1811,7 @@ struct WindowImpl final : detail::WindowHost {
     ++recoveryCount;
     running = true;
     diagnostics.clear();
+    if (deviceHandle != nullptr) deviceHandle->invalidate();
     deviceHandle.reset();
     // A new device may have different limits, so the snapshot is re-probed with it rather than kept
     // from the old one.
@@ -1827,6 +1829,7 @@ struct WindowImpl final : detail::WindowHost {
     if (threadedHost == nullptr) return false;
     capabilities = std::make_shared<const RendererCapabilities>(
       threadedHost->capabilitiesFor(renderWindowId));
+    if (deviceHandle != nullptr) deviceHandle->invalidate();
     deviceHandle.reset();
     ++recoveryCount;
     running = true;
@@ -2505,6 +2508,9 @@ Window::~Window() {
   }
   mImpl->clock.reset();
   mImpl->vblank.reset();
+  // The borrowed renderer handle must be invalidated *before* the platform destroys the device:
+  // the layer tree, and the FrameTexture rings it owns, is released after this point.
+  if (mImpl->deviceHandle != nullptr) mImpl->deviceHandle->invalidate();
   mImpl->platform.reset();
   mImpl->root.reset();
   // The notifier captures this window's impl; leaving it registered would let a control notify a

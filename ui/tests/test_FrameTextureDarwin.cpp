@@ -17,11 +17,13 @@
 #include <coral/view/FrameTexture.h>
 #include <coral/view/TextureView.h>
 
+#include <coral/ui/ProcessStats.h>
 #include <coral/ui/Window.h>
 
 #include <coral/graphics/Bitmap.h>
 
 #include <gtest/gtest.h>
+
 
 #if defined(__APPLE__)
 #include <IOSurface/IOSurface.h>
@@ -173,6 +175,81 @@ TEST(FrameTextureDarwin, TheViewSamplesTheLatestPublishedSlot) {
   const uint32_t centre = bitmap.makePixmap().getPixelARGB32(16, 16);
   EXPECT_EQ((centre >> 16) & 0xFFu, 0u);
   EXPECT_EQ((centre >> 8) & 0xFFu, 255u) << "the view must sample the latest published slot";
+}
+
+// ==================================================================================================
+// IOSurface ring lifetime
+// ==================================================================================================
+//
+// The ring's slots are IOSurfaces the sink owns; each slot is imported into the window's RHI device
+// on first draw. Two things can make the process grow while a window stays alive: publishing many
+// frames into one ring (the ring must not accumulate imports), and recreating a TextureView and its
+// FrameTexture repeatedly on the same window (the retired imports must be reclaimed). Both are checked
+// against the process footprint, because an imported IOSurface is GPU memory that `heap` cannot see.
+
+TEST(FrameTextureDarwin, PublishingManyFramesThroughOneRingDoesNotGrowTheProcess) {
+  AppleStage stage;
+  if (!stage.create()) GTEST_SKIP() << "this backend cannot import an IOSurface";
+
+  const coral::view::FrameTextureFrame source = frameWithColor(32, 32, 0xFF2040C0u);
+  for (int warmup = 0; warmup < 30; ++warmup) {
+    ASSERT_TRUE(stage.texture->publish(source));
+    ASSERT_EQ(stage.window->run(), 1);
+  }
+  const uint64_t baseline = coral::ui::processStatistics().privateBytes;
+  for (int frame = 0; frame < 240; ++frame) {
+    ASSERT_TRUE(stage.texture->publish(source));
+    ASSERT_EQ(stage.window->run(), 1);
+  }
+  const uint64_t end = coral::ui::processStatistics().privateBytes;
+  const double growthMiB = static_cast<double>(static_cast<int64_t>(end) - static_cast<int64_t>(baseline)) /
+    (1024.0 * 1024.0);
+  EXPECT_LT(growthMiB, 8.0) << "240 publishes into one ring grew the process by " << growthMiB << " MiB";
+}
+
+TEST(FrameTextureDarwin, RecreatingFrameTexturesOnALiveWindowDoesNotGrowTheProcess) {
+  coral::ui::Window::Options options;
+  options.headless = true;
+  options.width = 64;
+  options.height = 64;
+  options.frameLimit = 1;
+  auto window = coral::ui::Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "the headless window could not be created";
+
+  const auto cycle = [&window]() {
+    auto view = std::make_shared<coral::view::TextureView>();
+    view->setBounds(coral::ui::Rect::MakeWH(64.0f, 64.0f));
+    window->setRoot(view);
+    coral::view::FrameTextureDescription description;
+    description.width = 640;
+    description.height = 360;
+    description.format = graphics::ColorType::kBGRA_8888;
+    auto texture = view->createFrameTexture(description);
+    if (texture == nullptr) return false;
+    if (!texture->publish(frameWithColor(640, 360, 0xFF3366CCu))) return false;
+    window->renderFrame();
+    window->setRoot(nullptr);
+    // Deliberately no explicit release(): the window is still alive, so the destructor must reclaim
+    // the imported slots itself. Before the renderer handle was invalidated on teardown, this path
+    // leaked roughly one imported 640x360 texture (~0.9 MiB) per recreation.
+    view.reset();
+    texture.reset();
+    return true;
+  };
+
+  ASSERT_TRUE(cycle());
+  ASSERT_TRUE(cycle());
+  const uint64_t baseline = coral::ui::processStatistics().privateBytes;
+  for (int attempt = 0; attempt < 16; ++attempt) ASSERT_TRUE(cycle());
+  window->renderFrame();
+  const uint64_t end = coral::ui::processStatistics().privateBytes;
+  const double growthMiB = static_cast<double>(static_cast<int64_t>(end) - static_cast<int64_t>(baseline)) /
+    (1024.0 * 1024.0);
+  // The pre-fix leak measured ~0.9 MiB per cycle, so 16 cycles are ~14 MiB: a 6 MiB ceiling fails
+  // well before the leak can hide inside allocation noise, while the fixed path stays near zero.
+  EXPECT_LT(growthMiB, 6.0)
+    << "recreating 640x360 FrameTextures grew the process by " << growthMiB
+    << " MiB; the retired slots' imported textures were not reclaimed";
 }
 
 #endif // defined(__APPLE__)

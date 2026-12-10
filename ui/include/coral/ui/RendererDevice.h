@@ -49,6 +49,15 @@ class RendererDevice {
   /** Opaque native pointer for the advanced producer bridge; not a public backend type. */
   [[nodiscard]] void* nativeHandle() const noexcept;
 
+  /**
+   * Marks a borrowed device as gone; the owner calls this before destroying it.
+   *
+   * A layer tree -- and the `FrameTexture` rings it owns -- can be released after the platform, so
+   * `valid()` has to become false at that point. Otherwise a ring's destructor would call
+   * `destroyTexture` on a dangling backend pointer.
+   */
+  void invalidate() noexcept;
+
   /** Advanced: wraps a borrowed RHI device; the caller keeps it alive. */
   static std::shared_ptr<RendererDevice> borrow(backend::Device* device);
   /** Advanced: takes ownership of an RHI device. */

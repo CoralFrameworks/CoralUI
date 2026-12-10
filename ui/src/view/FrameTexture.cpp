@@ -344,7 +344,12 @@ void FrameTexture::shutdown() {
   if (mImpl == nullptr) return;
   const std::unique_lock lock(mImpl->mutex);
   if (mImpl->sink == nullptr) return;
-  mImpl->sink->release(false);
+  // A ring retired while its window is alive -- a page switch, or a TextureView recreated in place --
+  // can destroy its imported textures here, which is what reclaims their IOSurfaces. During window
+  // teardown the handle has been invalidated first, so the weak path below leaves the imports to the
+  // device that is going away rather than touching a dangling backend pointer.
+  const bool deviceAlive = mImpl->device != nullptr && mImpl->device->valid();
+  mImpl->sink->release(deviceAlive);
   mImpl->sink.reset();
   mImpl->device.reset();
   mImpl->configured = false;

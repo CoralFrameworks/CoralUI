@@ -18,6 +18,7 @@
 
 #include <coral/backend/Device.h>
 
+#include <atomic>
 #include <utility>
 
 namespace coral::ui {
@@ -25,6 +26,8 @@ namespace coral::ui {
 struct RendererDevice::Impl {
   backend::Device* borrowed = nullptr;
   std::shared_ptr<backend::Device> owned;
+  /** Shared with the window: false once the borrowed device has been destroyed. */
+  std::shared_ptr<std::atomic<bool>> live;
 };
 
 RendererDevice::RendererDevice(std::shared_ptr<Impl> impl) : mImpl(std::move(impl)) {}
@@ -33,7 +36,13 @@ RendererDevice::RendererDevice(RendererDevice&&) noexcept = default;
 RendererDevice& RendererDevice::operator=(RendererDevice&&) noexcept = default;
 
 bool RendererDevice::valid() const noexcept {
-  return mImpl != nullptr && (mImpl->borrowed != nullptr || mImpl->owned != nullptr);
+  if (mImpl == nullptr) return false;
+  if (mImpl->owned != nullptr) return true;
+  return mImpl->borrowed != nullptr && mImpl->live != nullptr && mImpl->live->load();
+}
+
+void RendererDevice::invalidate() noexcept {
+  if (mImpl != nullptr && mImpl->live != nullptr) mImpl->live->store(false);
 }
 
 void* RendererDevice::nativeHandle() const noexcept {
@@ -46,6 +55,7 @@ std::shared_ptr<RendererDevice> RendererDevice::borrow(backend::Device* device) 
   if (device == nullptr) return nullptr;
   auto impl = std::make_shared<RendererDevice::Impl>();
   impl->borrowed = device;
+  impl->live = std::make_shared<std::atomic<bool>>(true);
   return std::shared_ptr<RendererDevice>(new RendererDevice(std::move(impl)));
 }
 

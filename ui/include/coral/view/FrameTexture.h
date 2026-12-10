@@ -263,11 +263,11 @@ public:
    * Releases the ring and destroys its imported textures. Call on the UI thread, while the window's
    * renderer device is still alive, and do not publish afterwards.
    *
-   * The destructor is deliberately weaker: it releases the platform surfaces and leaves the imported
-   * textures to the renderer's pool. A `TextureView` is part of the window's layer tree and can be
-   * destroyed after the platform (and its device) is torn down, so the destructor must not dereference
-   * it. A long-lived application that recreates `FrameTexture` instances calls this explicitly before
-   * dropping them, which is what reclaims the imported slots immediately.
+   * The destructor now reclaims the imported slots when the renderer device is still alive: a ring
+   * retired on a live window (a page switch, or a `TextureView` recreated in place) must not leak its
+   * imported IOSurfaces. During window teardown the window invalidates the borrowed renderer handle
+   * first, so the destructor takes the weak path and leaves those imports to the device that is going
+   * away. Calling `release()` explicitly is still the way to reclaim them before the window closes.
    */
   void release();
 
