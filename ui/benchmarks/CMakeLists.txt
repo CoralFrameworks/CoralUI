@@ -18,6 +18,15 @@ else ()
 endif ()
 set_target_properties(frame_benchmark PROPERTIES FOLDER Benchmarks)
 
+# Manual soak for the TextureView/FrameTexture IOSurface path; not a ctest. Run it after a change to
+# the ring, import or release code and watch the printed footprint slope.
+add_executable(texture_soak texture_soak.cpp)
+target_link_libraries(texture_soak PRIVATE coral-ui minilog)
+if (APPLE)
+  target_link_libraries(texture_soak PRIVATE ${IOSURFACE_FRAMEWORK} ${COREFOUNDATION_FRAMEWORK})
+endif ()
+set_target_properties(texture_soak PROPERTIES FOLDER Benchmarks)
+
 add_executable(idle_benchmark idle_benchmark.cpp)
 target_link_libraries(idle_benchmark PRIVATE coral-ui minilog)
 if (MSVC)
