@@ -253,3 +253,51 @@ TEST(FrameTextureDarwin, RecreatingFrameTexturesOnALiveWindowDoesNotGrowTheProce
 }
 
 #endif // defined(__APPLE__)
+
+// A resolution change reconfigures the ring in place. The old slots' imported textures used to be
+// dropped without destroying them -- invisible to `heap`, but every switch between two stream sizes
+// kept both rings' worth of IOSurface memory in the device. Ten reconfigurations leaked ~22 MiB.
+TEST(FrameTextureDarwin, ResizingTheRingReclaimsTheRetiredImports) {
+  coral::ui::Window::Options options;
+  options.headless = true;
+  options.width = 64;
+  options.height = 64;
+  options.frameLimit = 1;
+  auto window = coral::ui::Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "the headless window could not be created";
+
+  auto view = std::make_shared<coral::view::TextureView>();
+  view->setBounds(coral::ui::Rect::MakeWH(64.0f, 64.0f));
+  window->setRoot(view);
+  coral::view::FrameTextureDescription description;
+  description.width = 640;
+  description.height = 360;
+  description.format = graphics::ColorType::kBGRA_8888;
+  auto texture = view->createFrameTexture(description);
+  if (texture == nullptr) GTEST_SKIP() << "this backend cannot import an IOSurface";
+
+  const auto resize = [&](const uint32_t width, const uint32_t height) {
+    const bool sized = texture->setDefaultBufferSize(width, height);
+    const bool published = sized && texture->publish(frameWithColor(width, height, 0xFF3366CCu));
+    if (published) {
+      view->notifyFrameAvailable();
+      window->renderFrame();
+    }
+    return sized && published;
+  };
+
+  ASSERT_TRUE(resize(640, 360));
+  ASSERT_TRUE(resize(1280, 720));
+  const uint64_t baseline = coral::ui::processStatistics().privateBytes;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    ASSERT_TRUE(resize(640, 360));
+    ASSERT_TRUE(resize(1280, 720));
+  }
+  window->renderFrame();
+  const uint64_t end = coral::ui::processStatistics().privateBytes;
+  const double growthMiB = static_cast<double>(static_cast<int64_t>(end) -
+    static_cast<int64_t>(baseline)) / (1024.0 * 1024.0);
+  EXPECT_LT(growthMiB, 8.0)
+    << "ten ring resizes grew the process by " << growthMiB
+    << " MiB; the retired slots' imported textures were not destroyed";
+}

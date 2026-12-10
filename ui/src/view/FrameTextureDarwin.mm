@@ -168,6 +168,12 @@ class DarwinFrameTextureSink final : public FrameTextureSink {
     if (!isValid() || !description.isValid() || !isSupportedFormat(description.format)) {
       return false;
     }
+    // A resize retires the old ring's imported textures. They cannot be destroyed here: configure can
+    // run on the producer thread (publish auto-resize), while import/destroy are the view thread's.
+    // Hand them to `image()`, which drains them under the same lock it imports with -- otherwise every
+    // resolution change leaked three imported surfaces until the window closed.
+    const std::lock_guard lock(mImageMutex);
+    handOffImportsLocked();
     releaseSlots();
     mWidth = description.width;
     mHeight = description.height;
@@ -254,6 +260,7 @@ class DarwinFrameTextureSink final : public FrameTextureSink {
 
   [[nodiscard]] graphics::ExternalImage image(const uint32_t slot) override {
     const std::lock_guard lock(mImageMutex);
+    drainRetiredLocked();
     if (slot >= mSlots.size()) return {};
     Slot& target = mSlots[slot];
     if (target.surface == nullptr) return {};
@@ -295,6 +302,10 @@ class DarwinFrameTextureSink final : public FrameTextureSink {
         slot.imported = backend::TextureHandle::invalid();
         slot.image = {};
       }
+      drainRetiredLocked();
+    } else {
+      // The device may already be gone; its imports go with it.
+      mRetired.clear();
     }
     releaseSlots();
     mQueue = nil;
@@ -308,6 +319,23 @@ class DarwinFrameTextureSink final : public FrameTextureSink {
     backend::TextureHandle imported;
     graphics::ExternalImage image;
   };
+
+  /** Moves the current slots' imported handles into the retired list; caller holds mImageMutex. */
+  void handOffImportsLocked() {
+    for (Slot& slot: mSlots) {
+      if (slot.imported.valid()) mRetired.push_back(slot.imported);
+    }
+  }
+
+  /** Destroys retired imports; caller holds mImageMutex and runs on the view thread. */
+  void drainRetiredLocked() {
+    if (mDevice != nullptr) {
+      for (backend::TextureHandle& handle: mRetired) {
+        if (handle.valid()) mDevice->destroyTexture(handle);
+      }
+    }
+    mRetired.clear();
+  }
 
   void releaseSlots() {
     for (Slot& slot: mSlots) {
@@ -332,6 +360,8 @@ class DarwinFrameTextureSink final : public FrameTextureSink {
    *  deliberately outside this lock. */
   std::mutex mImageMutex;
   std::vector<Slot> mSlots;
+  /** Imported textures retired by a reconfigure; drained by `image()` on the view thread. */
+  std::vector<backend::TextureHandle> mRetired;
   uint32_t mWidth = 0;
   uint32_t mHeight = 0;
   graphics::ColorType mFormat = graphics::ColorType::kBGRA_8888;
