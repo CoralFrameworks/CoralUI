@@ -301,3 +301,52 @@ TEST(FrameTextureDarwin, ResizingTheRingReclaimsTheRetiredImports) {
     << "ten ring resizes grew the process by " << growthMiB
     << " MiB; the retired slots' imported textures were not destroyed";
 }
+
+// A TextureView can be the window's HDR background. Once the view goes away, the platform must drop
+// the background owner: it holds the FrameTexture (and every imported IOSurface behind it) alive.
+// The window is native on purpose -- the headless platform has no HDR background -- and skips when
+// there is no GUI session.
+TEST(FrameTextureDarwin, RemovingABackgroundViewReleasesItsRing) {
+  coral::ui::Window::Options options;
+  options.width = 320;
+  options.height = 180;
+  auto window = coral::ui::Window::create(options);
+  if (window == nullptr) GTEST_SKIP() << "no native window session";
+  auto blank = std::make_shared<coral::ui::Layer>();
+  blank->setBounds(coral::ui::Rect::MakeWH(320.0f, 180.0f));
+  window->setRoot(blank);
+  window->renderFrame();
+  const uint64_t baseline = coral::ui::processStatistics().privateBytes;
+
+  auto view = std::make_shared<coral::view::TextureView>();
+  view->setBounds(coral::ui::Rect::MakeWH(320.0f, 180.0f));
+  view->setBackground(true);
+  window->setRoot(view);
+  coral::view::FrameTextureDescription description;
+  description.width = 1280;
+  description.height = 720;
+  description.format = graphics::ColorType::kBGRA_8888;
+  auto texture = view->createFrameTexture(description);
+  if (texture == nullptr) GTEST_SKIP() << "this backend cannot import an IOSurface";
+  ASSERT_TRUE(texture->publish(frameWithColor(1280, 720, 0xFF3366CCu)));
+  view->notifyFrameAvailable();
+  window->renderFrame();
+  const uint64_t held = coral::ui::processStatistics().privateBytes;
+
+  // Replace the video with a plain page, exactly what a page switch or a stopped player does. The
+  // view/ring references go away; the only remaining owner is the surface's background.
+  window->setRoot(blank);
+  view.reset();
+  texture.reset();
+  for (int frame = 0; frame < 3; ++frame) {
+    window->requestFrame();
+    window->renderFrame();
+  }
+  const uint64_t released = coral::ui::processStatistics().privateBytes;
+  const double retainedMiB = static_cast<double>(static_cast<int64_t>(released) -
+    static_cast<int64_t>(baseline)) / (1024.0 * 1024.0);
+  EXPECT_LT(retainedMiB, 8.0)
+    << "the removed background view left " << retainedMiB << " MiB held (held peak "
+    << static_cast<double>(static_cast<int64_t>(held) - static_cast<int64_t>(baseline)) /
+         (1024.0 * 1024.0) << " MiB)";
+}

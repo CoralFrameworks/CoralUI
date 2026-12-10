@@ -152,11 +152,14 @@ public:
 
   void draw(coral::ui::RenderContext& context) override;
   void onDeviceRecovered() override;
+  void onWindowChanged(coral::ui::Window* previous, coral::ui::Window* current) override;
 
 private:
   [[nodiscard]] coral::ui::Rect contentRect() const;
   [[nodiscard]] coral::ui::Size sourceSize() const;
   void drawFallbackImage(coral::ui::RenderContext& context);
+  /** Drops the window-level background this view owns, if it is the background view. */
+  void clearHostBackground();
 
   std::shared_ptr<FrameTexture> mFrameTexture;
   std::shared_ptr<const graphics::Image> mImageFallback;

@@ -62,11 +62,13 @@ void TextureView::setTexture(const graphics::ExternalImage& image, std::shared_p
   } else {
     mFrame = coral::ui::ContentFrame{};
     mOwner.reset();
+    clearHostBackground();
   }
   setNeedsPaint();
 }
 
 void TextureView::clearTexture() {
+  clearHostBackground();
   mFrameTexture.reset();
   mImageFallback.reset();
   mImage = {};
@@ -100,6 +102,7 @@ std::shared_ptr<FrameTexture> TextureView::createFrameTexture(const FrameTexture
 
 void TextureView::setFrameTexture(std::shared_ptr<FrameTexture> texture) {
   if (mFrameTexture == texture) return;
+  if (texture == nullptr) clearHostBackground();
   mFrameTexture = std::move(texture);
   if (mFrameTexture != nullptr) {
     // The ring owns the pixels now; a borrowed image from an earlier producer would be stale.
@@ -193,12 +196,32 @@ TextureColorInfo TextureView::colorInfo() const {
   return mColor;
 }
 
+void TextureView::clearHostBackground() {
+  if (!mBackground) return;
+  if (coral::ui::Window* host = window(); host != nullptr) host->clearHdrBackground();
+}
+
 void TextureView::setBackground(const bool background) {
   if (mBackground == background) {
     return;
   }
   mBackground = background;
+  if (!mBackground) {
+    // The window-level background is sticky until replaced; clearing it here releases the owner (and
+    // the FrameTexture ring) the moment the view stops being the background instead of on the next
+    // painted frame.
+    if (coral::ui::Window* host = window(); host != nullptr) host->clearHdrBackground();
+  }
   setNeedsPaint();
+}
+
+void TextureView::onWindowChanged(coral::ui::Window* previous, coral::ui::Window* current) {
+  if (mBackground && previous != nullptr && current == nullptr) {
+    // Detached without a frame: a page switch removes the view from the tree rather than replacing
+    // the window root, so this is what releases the background owner in that path.
+    previous->clearHdrBackground();
+  }
+  coral::ui::Layer::onWindowChanged(previous, current);
 }
 
 void TextureView::setImagePaint(Paint paint) {

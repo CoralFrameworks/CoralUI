@@ -457,6 +457,8 @@ struct WindowImpl final : detail::WindowHost {
   std::chrono::steady_clock::time_point lastRetainedPresent{};
   uint64_t frameSequence = 0;
   std::shared_ptr<TextRenderCache> textCache = std::make_shared<TextRenderCache>();
+  /** True when the last presented frame took its HDR background from a layer (TextureView). */
+  bool layerBackgroundActive = false;
   std::unique_ptr<graphics::gpu::VBlankSource> vblank;
   std::unique_ptr<graphics::gpu::FrameClock> clock;
   /** The window-level undo history shared by menus, editors and inspectors. */
@@ -1985,6 +1987,13 @@ struct WindowImpl final : detail::WindowHost {
       root->draw(context);
       if (auto background = context.takeHdrBackground(); background.has_value()) {
         platform->setHdrBackground(*background);
+        layerBackgroundActive = true;
+      } else if (layerBackgroundActive) {
+        // The view that supplied the background is gone. Leaving the surface's background in place
+        // would keep its owner alive -- for a TextureView that is the FrameTexture ring, and every
+        // imported IOSurface behind it -- until the window closed.
+        platform->clearHdrBackground();
+        layerBackgroundActive = false;
       }
       if (planMode) {
         const auto collectOverlay = [&](Layer* overlay) {
@@ -2268,6 +2277,13 @@ struct WindowImpl final : detail::WindowHost {
       root->draw(context);
       if (auto background = context.takeHdrBackground(); background.has_value()) {
         platform->setHdrBackground(*background);
+        layerBackgroundActive = true;
+      } else if (layerBackgroundActive) {
+        // The view that supplied the background is gone. Leaving the surface's background in place
+        // would keep its owner alive -- for a TextureView that is the FrameTexture ring, and every
+        // imported IOSurface behind it -- until the window closed.
+        platform->clearHdrBackground();
+        layerBackgroundActive = false;
       }
       if (planMode) {
         // ## The overlays are items of their own, and the last ones
@@ -2690,6 +2706,11 @@ const platform::WindowExtension* Window::platformExtension() const noexcept {
 
 void Window::setRoot(std::shared_ptr<Layer> root) {
   if (mImpl == nullptr) return;
+  if (mImpl->root != nullptr && mImpl->root != root) {
+    // Replacing the tree must detach it from this window: a background TextureView uses the window
+    // pointer to release the window-level HDR background it owns, and the hook only runs on a change.
+    mImpl->root->attachToWindow(nullptr);
+  }
   mImpl->setFocus(nullptr);
   mImpl->root = std::move(root);
   mImpl->hovered = nullptr;
@@ -3130,11 +3151,13 @@ void Window::setHdrStaticMetadata(const uint16_t maxContentLightLevel,
 void Window::setHdrBackground(HdrBackground background) {
   if (mImpl == nullptr || mImpl->platform == nullptr) return;
   mImpl->platform->setHdrBackground(background);
+  mImpl->layerBackgroundActive = false;
 }
 
 void Window::clearHdrBackground() {
   if (mImpl == nullptr || mImpl->platform == nullptr) return;
   mImpl->platform->clearHdrBackground();
+  mImpl->layerBackgroundActive = false;
 }
 
 
