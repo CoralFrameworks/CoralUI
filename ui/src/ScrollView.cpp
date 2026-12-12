@@ -182,11 +182,18 @@ void ScrollView::setBounceLimit(const float limit) {
 
 Size ScrollView::measure(const Size& available) {
   if (mContent == nullptr) {
-    setMeasuredSize(bounds().getSize());
+    // Answer for the space that was offered; the bounds are the result of a previous layout and only
+    // stand in when the caller offers no constraint at all (0 means unbounded here).
+    const bool bounded = available.width > 0.0f && available.height > 0.0f;
+    setMeasuredSize(bounded ? available : bounds().getSize());
     return measuredSize();
   }
-  const float width = bounds().getWidth() > 0.0f ? bounds().getWidth()
-    : (available.width > 0.0f ? available.width : 0.0f);
+  // The constraint decides, not the previous bounds: a parent that measures its children with a new
+  // width -- a column the user just dragged narrower -- must get an answer for that width. Taking the
+  // bounds first made the measurement lag a layout behind, which showed up as content wider than its
+  // viewport and clipped at the panel edge.
+  const float width = available.width > 0.0f ? available.width
+    : (bounds().getWidth() > 0.0f ? bounds().getWidth() : 0.0f);
   if (mVirtualContent != nullptr) {
     // A lazy content measures itself: asking the host would measure the few rows it happens to hold.
     mContentSize = mVirtualContent->contentSize(Size{ width, available.height });
