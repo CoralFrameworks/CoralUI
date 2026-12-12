@@ -18,7 +18,9 @@
 #include <coral/ui/CanvasBackend.h>
 #include <coral/ui/ContentFrameBackend.h>
 
-#include "TextRenderCache.h"
+#include <coral/ui/TextRenderCache.h>
+
+#include "TextPainter.h"
 
 #include <utility>
 

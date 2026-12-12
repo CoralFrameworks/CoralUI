@@ -28,7 +28,7 @@
 
 #include "WindowPlatform.h"
 #include "platform/PlatformFactory.h"
-#include "TextRenderCache.h"
+#include <coral/ui/TextRenderCache.h>
 
 #include <coral/ui/Command.h>
 #include <coral/ui/TextInput.h>

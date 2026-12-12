@@ -26,7 +26,7 @@
 #include <coral/ui/TextRendererStats.h>
 
 #include "TextPainter.h"
-#include "TextRenderCache.h"
+#include <coral/ui/TextRenderCache.h>
 #include "unicode/GraphemeBreak.h"
 
 #include <coral/graphics/Bitmap.h>

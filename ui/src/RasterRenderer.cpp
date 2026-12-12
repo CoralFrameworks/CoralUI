@@ -20,7 +20,7 @@
 #include <coral/ui/RenderContext.h>
 #include <coral/ui/CanvasBackend.h>
 
-#include "TextRenderCache.h"
+#include <coral/ui/TextRenderCache.h>
 
 #include <coral/graphics/Canvas.h>
 

@@ -17,19 +17,16 @@
 #ifndef CORAL_UI_TEXTRENDERCACHE_H
 #define CORAL_UI_TEXTRENDERCACHE_H
 
-#include "TextPainter.h"
-
 #include <coral/graphics/Font.h>
 #include <coral/graphics/Paint.h>
 
 #include <cstddef>
-#include <list>
 #include <memory>
 #include <string>
-#include <unordered_map>
-#include <utility>
 
 namespace coral::ui {
+
+class RenderContext;
 
 /**
  * Per-window cache for text drawn through `RenderContext::drawText`.
@@ -44,62 +41,40 @@ namespace coral::ui {
  * produces a new string per interaction, and every distinct string kept a painter (and its shaped blob)
  * for the life of the window. A player that repaints "01:23.456" at 60 fps grew without bound. The cap
  * is per window; the visible labels of one screen are far below it.
+ *
+ * ## Why this is public
+ *
+ * `RenderContext` accepts a cache and degrades to re-shaping every call without one, which is correct
+ * but costs a full text layout per label per frame -- on a control-dense page that is tens of
+ * milliseconds. A host that builds its own `RenderContext` (CoralCut's window is one) therefore needs
+ * to construct this object; it is the difference between a live resize that keeps up and one that does
+ * not. The shaping itself stays private: this header is the cache, not the painter.
  */
-class TextRenderCache {
+class TextRenderCache final {
  public:
   static constexpr std::size_t kMaxEntries = 512;
 
+  TextRenderCache();
+  ~TextRenderCache();
+
+  TextRenderCache(const TextRenderCache&) = delete;
+  TextRenderCache& operator=(const TextRenderCache&) = delete;
+
+  /**
+   * Draws @p text through the cache.
+   *
+   * The same call `RenderContext::drawText` makes: shapes once per (font, text) and replays the
+   * wrapped painter afterwards.
+   */
   void draw(RenderContext& context, const std::string& text, float x, float baseline,
-      const graphics::Font& font, const graphics::Paint& paint) {
-    auto& byText = mEntries[&font];
-    const auto found = byText.find(text);
-    if (found != byText.end()) {
-      mOrder.splice(mOrder.end(), mOrder, found->second.order);
-      found->second.painter->draw(context, text, x, baseline, font, paint);
-      return;
-    }
-
-    while (mCount >= kMaxEntries) evictOldest();
-
-    mOrder.push_back(Key{ &font, text });
-    Entry entry;
-    entry.painter = std::make_unique<TextPainter>();
-    entry.order = std::prev(mOrder.end());
-    auto inserted = byText.emplace(text, std::move(entry));
-    ++mCount;
-    inserted.first->second.painter->draw(context, text, x, baseline, font, paint);
-  }
+      const graphics::Font& font, const graphics::Paint& paint);
 
   /** @return the number of cached painters, for a diagnostics overlay or a test. */
-  [[nodiscard]] std::size_t size() const noexcept { return mCount; }
+  [[nodiscard]] std::size_t size() const noexcept;
 
  private:
-  struct Key {
-    const graphics::Font* font = nullptr;
-    std::string text;
-  };
-
-  struct Entry {
-    std::unique_ptr<TextPainter> painter;
-    std::list<Key>::iterator order;
-  };
-
-  void evictOldest() {
-    if (mOrder.empty()) return;
-    const Key victim = std::move(mOrder.front());
-    mOrder.pop_front();
-    const auto font = mEntries.find(victim.font);
-    if (font != mEntries.end()) {
-      font->second.erase(victim.text);
-      if (font->second.empty()) mEntries.erase(font);
-    }
-    if (mCount > 0) --mCount;
-  }
-
-  std::unordered_map<const graphics::Font*,
-    std::unordered_map<std::string, Entry>> mEntries;
-  std::list<Key> mOrder;
-  std::size_t mCount = 0;
+  struct Impl;
+  std::unique_ptr<Impl> mImpl;
 };
 
 } // namespace coral::ui

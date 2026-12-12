@@ -156,6 +156,7 @@ set(PUBLIC_HDRS
     include/coral/ui/TextLayer.h
     include/coral/ui/TextBidi.h
     include/coral/ui/TextLayout.h
+    include/coral/ui/TextRenderCache.h
     include/coral/ui/TextRendererStats.h
     include/coral/ui/SystemFonts.h
     include/coral/ui/SystemImage.h
@@ -344,6 +345,7 @@ set(SRCS
     src/TitleBar.cpp
     src/ThemeFile.cpp
     src/ThemeHotReload.cpp
+    src/TextRenderCache.cpp
     src/Translation.cpp
     src/TextLayer.cpp
     src/TextBidi.cpp
