@@ -141,43 +141,14 @@ FileDialogResult showPlatformFileDialog(const FileDialogKind kind,
     [NSApp activateIgnoringOtherApps:YES];
     [panel makeKeyAndOrderFront:nil];
 
-    // If the caller named a parent and that window is the active one, run the panel as a sheet:
-    // the dialog stays attached to its window like every other macOS document panel. The public
-    // API is synchronous, so this waits for the completion handler on the main run loop; a detached
-    // app-modal panel remains the fallback for a hidden/inactive parent.
-    NSWindow* parent = nil;
-    if (options.parent != nullptr && NSApp.isActive) {
-      parent = (__bridge NSWindow*)options.parent->nativeWindowHandle();
-      if (parent == nil || !parent.isVisible) {
-        parent = [NSApp keyWindow] != nil ? [NSApp keyWindow] : [NSApp mainWindow];
-      }
-      if (parent != nil && !parent.isVisible) parent = nil;
-    }
+    // Run the panel with `runModal` rather than attaching it as a sheet and spinning the run loop
+    // ourselves. The public API is synchronous, and driving a sheet's completion handler from a
+    // hand-written nested loop did not service AppKit's event-tracking mode: in a Debug build the
+    // panel appeared but clicks on files/folders did not select anything. `runModal` owns its modal
+    // session and event loop, so selection works and the caller still receives the result
+    // synchronously. The panel is already ordered above the parent window by `activate`/`makeKey`.
     NSModalResponse response = NSModalResponseCancel;
-    if (parent != nil) {
-      __block BOOL finished = NO;
-      __block NSModalResponse sheetResponse = NSModalResponseCancel;
-      [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse value) {
-        sheetResponse = value;
-        finished = YES;
-      }];
-      while (!finished) {
-        @autoreleasepool {
-          // NSOpenPanel's directory browser runs its own modal/tracking loop. Servicing only
-          // NSDefaultRunLoopMode while the sheet is up leaves mouse tracking and the asynchronous
-          // directory load without a run-loop mode to land in, which shows up as a spinning
-          // cursor when the user clicks into a folder. Common modes include the modal-panel and
-          // event-tracking modes, and still service ordinary UI callbacks.
-          [[NSRunLoop currentRunLoop] runMode:NSModalPanelRunLoopMode
-                                   beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-          [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                   beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-        }
-      }
-      response = sheetResponse;
-    } else {
-      response = [panel runModal];
-    }
+    response = [panel runModal];
     if (response != NSModalResponseOK) return result;
 
     result.accepted = true;
